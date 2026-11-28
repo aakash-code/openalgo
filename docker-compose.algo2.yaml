@@ -1,0 +1,39 @@
+# Coolify deployment of the second instance on the Oracle server (algo2.lighthour.in).
+#
+# Same repository, branch and Dockerfile as docker-compose.coolify.yaml, so both
+# instances always run the same code. Only the data directory
+# (/var/python/openalgo2) and the host ports (5001, 8766) differ: algo2 has its
+# own login, API keys, broker and databases. nginx on the host forwards
+# algo2.lighthour.in to these two ports on 127.0.0.1.
+services:
+  openalgo:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    user: "33:33"
+    ports:
+      - "127.0.0.1:5001:5000"
+      - "127.0.0.1:8766:8765"
+    volumes:
+      - /var/python/openalgo2/db:/app/db
+      - /var/python/openalgo2/log:/app/log
+      - /var/python/openalgo2/strategies:/app/strategies
+      - /var/python/openalgo2/keys:/app/keys
+      - /var/python/openalgo2/tmp:/app/tmp
+      - /var/python/openalgo2/.env:/app/.env
+    environment:
+      - TZ=Asia/Kolkata
+      - HOME=/app/tmp
+      # .env says 127.0.0.1 for the systemd install; inside a container the
+      # proxy must listen on every interface for the published port to reach it.
+      - WEBSOCKET_HOST=0.0.0.0
+      - STRATEGY_MEMORY_LIMIT_MB=2048
+    shm_size: 1g
+    stop_grace_period: 60s
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://127.0.0.1:5000/auth/check-setup"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 90s
+    restart: unless-stopped
