@@ -212,8 +212,15 @@ def init_tf_jwt_keepalive_scheduler(interval_minutes: int = 20) -> None:
     trigger_refresh_if_needed's single _refreshing guard, so they can never
     launch two overlapping browser refreshes.
 
-    Idempotent; safe to call once at app startup."""
+    Idempotent; safe to call once at app startup.
+
+    TF_ENABLED=false in .env turns TradeFinder off for this instance: no
+    keep-alive and no browser refresh (used by the second instance on the
+    server, which has no TradeFinder login). Unset means on, as before."""
     global _scheduler
+    if os.getenv("TF_ENABLED", "true").strip().lower() == "false":
+        logger.info("TradeFinder is off for this instance (TF_ENABLED=false); keep-alive not started")
+        return
     with _scheduler_lock:
         if _scheduler is not None:
             logger.debug("tf_jwt_keepalive: scheduler already initialized, skipping")

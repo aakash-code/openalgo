@@ -41,6 +41,9 @@ def _env_default() -> bool:
 def background_enabled() -> bool:
     """Whether TradeFinder's background work may run. Read once, then from memory."""
     global _enabled
+    # TF_ENABLED=false turns TradeFinder off for the whole instance.
+    if os.getenv("TF_ENABLED", "true").strip().lower() == "false":
+        return False
     with _lock:
         if _enabled is not None:
             return _enabled
@@ -61,6 +64,8 @@ def background_enabled() -> bool:
 def set_background_enabled(on: bool) -> bool:
     """Store the switch and apply it now. Returns the value in force."""
     global _enabled
+    if os.getenv("TF_ENABLED", "true").strip().lower() == "false":
+        return False
     from database.tf_boost_db import write_tf_setting
 
     write_tf_setting(SETTING_KEY, "true" if on else "false")
