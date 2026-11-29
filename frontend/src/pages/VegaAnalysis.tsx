@@ -64,6 +64,7 @@ const DIFF_COLOR = '#8b5cf6'
 const PRICE_FORMAT = { type: 'price', precision: 2, minMove: 0.01 } as const
 
 type Metric = 'impact' | 'level' | 'stockmojo'
+const METRIC_KEY = 'oa-vega-analysis-reading'
 
 function convertExpiryForAPI(expiry: string): string {
   if (!expiry) return ''
@@ -143,7 +144,25 @@ export default function VegaAnalysis() {
   const [windowSize, setWindowSize] = useState<string>('2')
   const [strikeMode, setStrikeMode] = useState<StrikeMode>('auto')
   const [priceOn, setPriceOn] = useState<PriceOn>('spot')
-  const [metric, setMetric] = useState<Metric>('impact')
+  // Opens on the reading last used (StockMojo the first time), so the first
+  // load is the one wanted instead of an impact load followed by a second.
+  const [metric, setMetricState] = useState<Metric>(() => {
+    try {
+      const saved = localStorage.getItem(METRIC_KEY)
+      if (saved === 'impact' || saved === 'level' || saved === 'stockmojo') return saved
+    } catch {
+      // Storage blocked: fall back to the default.
+    }
+    return 'stockmojo'
+  })
+  const setMetric = useCallback((m: Metric) => {
+    setMetricState(m)
+    try {
+      localStorage.setItem(METRIC_KEY, m)
+    } catch {
+      // Storage blocked: the choice lasts for this visit only.
+    }
+  }, [])
   const [showDiff, setShowDiff] = useState(false)
   const [showFuture, setShowFuture] = useState(true)
   const [showTable, setShowTable] = useState(false)
