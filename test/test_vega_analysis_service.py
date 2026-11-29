@@ -109,3 +109,16 @@ def test_total_vega_change_starts_at_zero_and_sums_each_side():
     snap = {r["strike"]: r for r in out["strikes"]}
     assert out["ce_level"][2] == pytest.approx(sum(snap[k]["ce"]["vega"] for k in calls), abs=0.05)
     assert all(snap[k]["pe"] is None for k in calls if k not in puts)
+
+
+def test_nearest_expiry_is_the_first_listed_on_or_after_the_day():
+    from datetime import date
+
+    from services.vega_analysis_service import nearest_expiry
+
+    listed = ["08-DEC-26", "01-DEC-26", "29-DEC-26", "bad"]
+    assert nearest_expiry(listed, date(2026, 11, 27)) == "01DEC26"
+    # The expiry day itself still counts.
+    assert nearest_expiry(listed, date(2026, 12, 1)) == "01DEC26"
+    assert nearest_expiry(listed, date(2026, 12, 2)) == "08DEC26"
+    assert nearest_expiry(listed, date(2027, 1, 5)) is None

@@ -332,6 +332,14 @@ export default function VegaAnalysis() {
 
   // ── Data ───────────────────────────────────────────────────────
 
+  const clearChart = useCallback(() => {
+    dataRef.current = null
+    setData(null)
+    setUpdatedAt(null)
+    const lines = linesRef.current
+    if (lines) for (const series of Object.values(lines)) series.setData([])
+  }, [])
+
   // The latest request wins: a slower reply for settings the reader has
   // already left must not overwrite the chart, and a refresh does not stack
   // behind a load that is still running.
@@ -367,11 +375,15 @@ export default function VegaAnalysis() {
           setUpdatedAt(Date.now())
           draw(res.data)
         } else if (!quiet) {
+          // A chart left standing from the previous selection would read as this one's.
+          clearChart()
           showToast.error(res.message || 'Vega analysis could not be loaded', 'positions')
         }
       } catch (error) {
-        if (!quiet && seq === seqRef.current)
+        if (!quiet && seq === seqRef.current) {
+          clearChart()
           showToast.error(serverSentence(error, 'Vega analysis could not be loaded'), 'positions')
+        }
       } finally {
         if (seq === seqRef.current) {
           busyRef.current = false
@@ -391,6 +403,7 @@ export default function VegaAnalysis() {
       priceOn,
       method,
       draw,
+      clearChart,
     ]
   )
 

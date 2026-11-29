@@ -40,9 +40,9 @@ def vega_data():
         underlying = str(data.get("underlying", "")).strip()
         exchange = str(data.get("exchange", "")).strip()
         expiry_date = str(data.get("expiry_date", "")).strip()
-        if not underlying or not exchange or not expiry_date:
+        if not underlying or not exchange:
             return jsonify(
-                {"status": "error", "message": "Choose an underlying, exchange and expiry."}
+                {"status": "error", "message": "Choose an underlying and exchange."}
             ), 400
 
         success, response, status_code = get_vega_analysis(

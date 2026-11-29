@@ -33,6 +33,7 @@ from datetime import datetime
 import pandas as pd
 import pytz
 
+from services.expiry_service import get_expiry_dates
 from services.history_service import get_history
 from services.iv_chart_service import (
     _convert_timestamp_to_ist,
@@ -71,9 +72,12 @@ _LIVE_HISTORY = LockedTTLCache(maxsize=1024, ttl=LIVE_HISTORY_TTL)
 # Minutes taken from live quotes since the last full pull, per symbol, so the
 # minutes between two pulls stay on the chart. Replaced whole on every write.
 _LIVE_MINUTES = LockedTTLCache(maxsize=1024, ttl=LIVE_HISTORY_TTL + 120)
-# One small shared pool: the broker's own limiter paces the requests, this
-# only stops 34 of them waiting on each other's network round trip.
-_FETCH_POOL = ThreadPoolExecutor(max_workers=6, thread_name_prefix="vega-history")
+# One small shared pool. Every history request in OpenAlgo books a turn in a
+# single paced queue (about three a second), so the pace, not the pool, sets
+# the speed. Two workers keep that pace while holding at most two turns at a
+# time: with more, a 34-history load booked a dozen seconds of the queue at
+# once and the chart's own candle request timed out behind it.
+_FETCH_POOL = ThreadPoolExecutor(max_workers=2, thread_name_prefix="vega-history")
 
 
 # ---------------------------------------------------------------------------
@@ -264,6 +268,19 @@ def window_strikes(available, atm, n):
 # ---------------------------------------------------------------------------
 
 
+def nearest_expiry(listed, day):
+    """The first listed expiry (DD-MMM-YY) on or after `day`, as DDMMMYY; None if none is."""
+    best = None
+    for text in listed or []:
+        try:
+            when = datetime.strptime(text, "%d-%b-%y").date()
+        except ValueError:
+            continue
+        if when >= day and (best is None or when < best):
+            best = when
+    return best.strftime("%d%b%y").upper() if best else None
+
+
 def _history_df(symbol, exchange, interval, start, end, api_key):
     """One symbol's candles as an IST-indexed frame, from the cache when it can."""
     today = datetime.now(IST).strftime("%Y-%m-%d")
@@ -406,7 +423,7 @@ def get_vega_analysis(
         method = "stockmojo" if str(method).lower() == "stockmojo" else "impact"
 
         base = underlying.upper()
-        expiry = expiry_date.upper()
+        expiry = (expiry_date or "").strip().upper()
         quote_exchange = _get_quote_exchange(base, exchange)
         options_exchange = get_option_exchange(quote_exchange)
 
@@ -458,6 +475,22 @@ def get_vega_analysis(
                 404,
             )
         day_str = day.strftime("%Y-%m-%d")
+
+        # A blank expiry is the nearest one listed on or after the session: a
+        # weekly for NIFTY and SENSEX, the monthly for BANKNIFTY, whatever day
+        # each exchange uses.
+        if not expiry or expiry == "AUTO":
+            ok_e, resp_e, _ = get_expiry_dates(base, options_exchange, "options")
+            expiry = nearest_expiry(resp_e.get("data") if ok_e else None, day)
+            if not expiry:
+                return (
+                    False,
+                    {
+                        "status": "error",
+                        "message": f"No {base} expiry on or after {day_str} is listed. Its contracts have expired.",
+                    },
+                    404,
+                )
 
         available = get_available_strikes(base, expiry, "CE", options_exchange)
         if not available:
