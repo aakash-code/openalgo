@@ -320,6 +320,12 @@ def react_ivchart():
     return serve_react_app()
 
 
+# Vega Analysis: intraday call and put vega around ATM
+@react_bp.route("/vegaanalysis")
+def react_vegaanalysis():
+    return serve_react_app()
+
+
 # OI Tracker for open interest analysis
 @react_bp.route("/oitracker")
 def react_oitracker():

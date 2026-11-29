@@ -1,0 +1,658 @@
+"""
+Vega Analysis Service
+
+Intraday Call Vega and Put Vega for an option chain's window of strikes around
+ATM, one point per candle, the way the /vegaanalysis page and the chart
+indicator draw them.
+
+For every strike in the window (ATM +- N) each candle prices the call and the
+put on the front-month future with Black-76, solves each leg's own implied
+volatility, and works out its vega (premium points per 1 point of IV). Calls
+and puts are summed separately, so the gap between the two lines is the
+volatility skew between them. Two readings of the same legs are returned:
+
+- impact: the premium move caused by IV alone, from the session open. Each
+  candle adds, per leg, the previous candle's vega times the change in IV.
+- level: the window's total vega at that candle.
+
+The strike window is centred on the spot ATM: on the latest candle of the day
+(auto, so the whole day is drawn for the strikes that matter now) or on the
+first candle (fixed). The synthetic future (ATM strike + ATM call - ATM put)
+is returned alongside, as the price line.
+
+The maths below (`compute_vega_series`) performs no I/O; the fetch around it
+is the only part that talks to the broker.
+"""
+
+from __future__ import annotations
+
+import math
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
+
+import pandas as pd
+import pytz
+
+from services.history_service import get_history
+from services.iv_chart_service import (
+    _convert_timestamp_to_ist,
+    _get_quote_exchange,
+    calculate_time_to_expiry_at,
+)
+from services.option_greeks_service import DEFAULT_INTEREST_RATES, parse_option_symbol
+from services.option_symbol_service import (
+    NO_SPOT_EXCHANGES,
+    construct_option_symbol,
+    find_atm_strike_from_actual,
+    find_near_month_futures,
+    get_available_strikes,
+    get_option_exchange,
+)
+from services.quotes_service import get_multiquotes
+from services.strategy_chart_service import _resolve_trading_window
+from utils.logging import get_logger
+from utils.thread_safe_cache import LockedTTLCache
+
+logger = get_logger(__name__)
+
+IST = pytz.timezone("Asia/Kolkata")
+#: Widest window: 9 strikes x 2 legs plus the future and the spot stay at 20 history requests.
+MAX_WINDOW = 4
+ALLOWED_INTERVALS = ("1m", "3m", "5m", "15m")
+
+# Price histories are cached so a page refresh, a timeframe switch back or the
+# indicator asking for the same session does not spend the broker's request
+# budget again. A finished session never changes and is kept for hours; today's
+# is re-pulled at most every LIVE_HISTORY_TTL seconds, and between those pulls
+# the current minute is updated from one multi-symbol quote.
+_PAST_HISTORY = LockedTTLCache(maxsize=2048, ttl=6 * 3600)
+LIVE_HISTORY_TTL = 300
+_LIVE_HISTORY = LockedTTLCache(maxsize=1024, ttl=LIVE_HISTORY_TTL)
+# Minutes taken from live quotes since the last full pull, per symbol, so the
+# minutes between two pulls stay on the chart. Replaced whole on every write.
+_LIVE_MINUTES = LockedTTLCache(maxsize=1024, ttl=LIVE_HISTORY_TTL + 120)
+# One small shared pool: the broker's own limiter paces the requests, this
+# only stops 34 of them waiting on each other's network round trip.
+_FETCH_POOL = ThreadPoolExecutor(max_workers=6, thread_name_prefix="vega-history")
+
+
+# ---------------------------------------------------------------------------
+# Pure maths
+# ---------------------------------------------------------------------------
+
+
+def _leg_iv_vega(price, forward, strike, years, rate, flag):
+    """(iv, vega) of one leg, or (None, None) when IV cannot be solved."""
+    from opengreeks.black76 import implied_volatility as black_iv
+    from opengreeks.black76 import vega as black_vega
+
+    if not (price and price > 0 and forward and forward > 0 and years > 0):
+        return None, None
+    try:
+        iv = black_iv(price, forward, strike, rate, years, flag)
+    except Exception:
+        return None, None
+    if not iv or not math.isfinite(iv) or iv <= 0:
+        return None, None
+    try:
+        v = black_vega(flag, forward, strike, years, rate, iv)
+    except Exception:
+        return None, None
+    return iv, v
+
+
+def compute_vega_series(times, forward, legs, strikes, expiry_dt, rate):
+    """Call and put vega lines for a window of strikes.
+
+    Args:
+        times: candle datetimes (IST, naive or aware), ascending.
+        forward: underlying price per candle (None where missing).
+        legs: {(strike, "CE"|"PE"): [price or None per candle]}.
+        strikes: strikes in the window.
+        expiry_dt: expiry datetime, naive IST.
+        rate: interest rate as a decimal.
+
+    Returns:
+        dict with lists ce_impact, pe_impact, ce_level, pe_level and a
+        per-strike snapshot of the last candle.
+    """
+    n = len(times)
+    out = {
+        "ce_impact": [None] * n,
+        "pe_impact": [None] * n,
+        "ce_level": [None] * n,
+        "pe_level": [None] * n,
+    }
+    prev = {}  # (strike, side) -> (iv, vega)
+    cum = {"CE": 0.0, "PE": 0.0}
+    last_seen = {}
+    contrib = dict.fromkeys(legs, 0.0)
+    snapshot = {}
+    for i, ts in enumerate(times):
+        F = forward[i]
+        years, _ = calculate_time_to_expiry_at(ts.replace(tzinfo=None), expiry_dt)
+        level = {"CE": 0.0, "PE": 0.0}
+        seen = {"CE": False, "PE": False}
+        for k in strikes:
+            for side, flag in (("CE", "c"), ("PE", "p")):
+                series = legs.get((k, side))
+                if series is None:
+                    continue
+                p = series[i]
+                if p is None:
+                    p = last_seen.get((k, side))  # carry the last traded price
+                else:
+                    last_seen[(k, side)] = p
+                iv, v = _leg_iv_vega(p, F, k, years, rate, flag) if F else (None, None)
+                if iv is None:
+                    continue
+                seen[side] = True
+                level[side] += v
+                if (k, side) in prev:
+                    piv, pv = prev[(k, side)]
+                    step = pv * (iv - piv) * 100.0
+                    cum[side] += step
+                    contrib[(k, side)] += step
+                prev[(k, side)] = (iv, v)
+                snapshot[(k, side)] = {"price": p, "iv": round(iv * 100, 2), "vega": round(v, 2)}
+        for side, key in (("CE", "ce"), ("PE", "pe")):
+            if seen[side]:
+                out[f"{key}_impact"][i] = round(cum[side], 2)
+                out[f"{key}_level"][i] = round(level[side], 2)
+    out["strikes"] = [
+        {
+            "strike": k,
+            "ce": snapshot.get((k, "CE")),
+            "pe": snapshot.get((k, "PE")),
+            "ce_impact": round(contrib.get((k, "CE"), 0.0), 2),
+            "pe_impact": round(contrib.get((k, "PE"), 0.0), 2),
+        }
+        for k in strikes
+    ]
+    return out
+
+
+#: Strikes each side of the StockMojo-method window: ATM and this many listed
+#: strikes beyond it (calls upward, puts downward). Fitted against StockMojo's
+#: own output on four series (two expiries x Auto/Fixed): the day averages
+#: agree to 0.1 and the minute lines to under one point.
+STOCKMOJO_OTM_STRIKES = 15
+
+
+def compute_total_vega_lines(times, forward, legs, call_strikes, put_strikes, expiry_dt, rate=0.0):
+    """Total call vega and total put vega per candle, and their change since the open.
+
+    The StockMojo method: calls at ATM and above, puts at ATM and below, each
+    leg's IV solved from its own price against `forward`, vega per 1 point of
+    IV, summed per side. No I/O.
+
+    Returns:
+        dict with ce_level, pe_level, ce_change, pe_change (lists, None where a
+        side has no solvable leg yet) and a per-strike snapshot of the last candle.
+    """
+    n = len(times)
+    out = {
+        "ce_level": [None] * n,
+        "pe_level": [None] * n,
+        "ce_change": [None] * n,
+        "pe_change": [None] * n,
+    }
+    last_seen = {}
+    snapshot = {}
+    base = {"CE": None, "PE": None}
+    for i, ts in enumerate(times):
+        F = forward[i]
+        years, _ = calculate_time_to_expiry_at(ts.replace(tzinfo=None), expiry_dt)
+        for side, flag, strikes in (("CE", "c", call_strikes), ("PE", "p", put_strikes)):
+            total, seen = 0.0, False
+            for k in strikes:
+                series = legs.get((k, side))
+                if series is None:
+                    continue
+                p = series[i]
+                if p is None:
+                    p = last_seen.get((k, side))
+                else:
+                    last_seen[(k, side)] = p
+                iv, v = _leg_iv_vega(p, F, k, years, rate, flag) if F else (None, None)
+                if iv is None:
+                    continue
+                seen = True
+                total += v
+                snapshot[(k, side)] = {"price": p, "iv": round(iv * 100, 2), "vega": round(v, 2)}
+            if not seen:
+                continue
+            key = side.lower()
+            out[f"{key}_level"][i] = round(total, 2)
+            if base[side] is None:
+                base[side] = total
+            out[f"{key}_change"][i] = round(total - base[side], 2)
+    every = sorted(set(call_strikes) | set(put_strikes))
+    out["strikes"] = [
+        {
+            "strike": k,
+            "ce": snapshot.get((k, "CE")) if k in call_strikes else None,
+            "pe": snapshot.get((k, "PE")) if k in put_strikes else None,
+            "ce_impact": 0.0,
+            "pe_impact": 0.0,
+        }
+        for k in every
+    ]
+    return out
+
+
+def otm_strikes(available, atm, n):
+    """ATM and n listed strikes above it (calls), and ATM and n below it (puts)."""
+    ordered = sorted(set(available))
+    if atm not in ordered:
+        return [atm], [atm]
+    i = ordered.index(atm)
+    return ordered[i : i + n + 1], ordered[max(0, i - n) : i + 1]
+
+
+def window_strikes(available, atm, n):
+    """The ATM strike and N listed strikes either side of it."""
+    ordered = sorted(set(available))
+    if atm not in ordered:
+        return [atm]
+    i = ordered.index(atm)
+    return ordered[max(0, i - n) : i + n + 1]
+
+
+# ---------------------------------------------------------------------------
+# Fetch and assemble
+# ---------------------------------------------------------------------------
+
+
+def _history_df(symbol, exchange, interval, start, end, api_key):
+    """One symbol's candles as an IST-indexed frame, from the cache when it can."""
+    today = datetime.now(IST).strftime("%Y-%m-%d")
+    live = end >= today
+    cache = _LIVE_HISTORY if live else _PAST_HISTORY
+    key = (symbol, exchange, interval, start, end)
+    hit = cache.get(key)
+    if hit is not None:
+        return hit.copy()
+    df = _fetch_history(symbol, exchange, interval, start, end, api_key)
+    if df is not None:
+        cache[key] = df
+        return df.copy()
+    return None
+
+
+def _history_many(requests, interval, start, end, api_key):
+    """{key: frame or None} for [(key, symbol, exchange)], fetched side by side."""
+    futures = {
+        key: _FETCH_POOL.submit(_history_df, sym, exch, interval, start, end, api_key)
+        for key, sym, exch in requests
+    }
+    out = {}
+    for key, fut in futures.items():
+        try:
+            out[key] = fut.result()
+        except Exception:
+            logger.exception("Vega analysis: a price history request failed")
+            out[key] = None
+    return out
+
+
+def _live_quotes(symbols, api_key):
+    """{(symbol, exchange): ltp} from multi-symbol quotes; empty on any failure."""
+    out = {}
+    for i in range(0, len(symbols), 50):
+        chunk = [{"symbol": s, "exchange": e} for s, e in symbols[i : i + 50]]
+        try:
+            ok, resp, _ = get_multiquotes(chunk, api_key=api_key)
+        except Exception:
+            logger.exception("Vega analysis: live quotes failed")
+            return out
+        if not ok:
+            return out
+        for r in resp.get("results", []):
+            ltp = (r.get("data") or {}).get("ltp")
+            if ltp:
+                out[(r.get("symbol"), r.get("exchange"))] = float(ltp)
+    return out
+
+
+def _fetch_history(symbol, exchange, interval, start, end, api_key):
+    ok, resp, _ = get_history(
+        symbol=symbol,
+        exchange=exchange,
+        interval=interval,
+        start_date=start,
+        end_date=end,
+        api_key=api_key,
+    )
+    if not ok:
+        return None
+    df = pd.DataFrame(resp.get("data", []))
+    if df.empty:
+        return None
+    return _convert_timestamp_to_ist(df)
+
+
+def _one_day(df, day):
+    if df is None:
+        return None
+    sel = df[df.index.date == day]
+    return sel if not sel.empty else None
+
+
+def get_vega_analysis(
+    underlying,
+    exchange,
+    expiry_date,
+    interval,
+    api_key,
+    date=None,
+    window=2,
+    strike_mode="auto",
+    price_on="spot",
+    method="impact",
+):
+    """Vega Analysis for one session.
+
+    Args:
+        underlying: e.g. "NIFTY".
+        exchange: the option exchange or the index exchange (NFO, BFO, NSE_INDEX ...).
+        expiry_date: DDMMMYY, e.g. "01DEC26".
+        interval: one of ALLOWED_INTERVALS.
+        api_key: OpenAlgo API key.
+        date: "YYYY-MM-DD" for a past session; None for the latest session.
+        window: strikes either side of ATM, 0..MAX_WINDOW.
+        strike_mode: "auto" (latest-candle ATM) or "fixed" (first-candle ATM).
+        price_on: what IV is solved against: "spot" (spot carried to expiry at the
+            exchange rate), "future" (front-month future) or "synthetic"
+            (ATM strike + ATM call - ATM put, which makes call and put IV equal).
+        method: "impact" (vega x IV change and vega level over ATM +- window) or
+            "stockmojo" (total vega of ATM and the 15 strikes above for calls and
+            below for puts, minus the open, priced on the synthetic future of the
+            latest-ATM pair at rate 0; window and price_on are not used).
+
+    Returns:
+        (success, response_dict, status_code)
+    """
+    try:
+        import opengreeks.black76  # noqa: F401
+    except ImportError:
+        return (
+            False,
+            {
+                "status": "error",
+                "message": "The opengreeks library is missing. Run uv sync, then restart OpenAlgo.",
+            },
+            500,
+        )
+
+    try:
+        if interval not in ALLOWED_INTERVALS:
+            return (
+                False,
+                {
+                    "status": "error",
+                    "message": f"Choose a timeframe of {', '.join(ALLOWED_INTERVALS)}.",
+                },
+                400,
+            )
+        try:
+            window = max(0, min(MAX_WINDOW, int(window)))
+        except (TypeError, ValueError):
+            window = 2
+        strike_mode = "fixed" if str(strike_mode).lower() == "fixed" else "auto"
+        price_on = str(price_on).lower()
+        if price_on not in ("spot", "future", "synthetic"):
+            price_on = "spot"
+        method = "stockmojo" if str(method).lower() == "stockmojo" else "impact"
+
+        base = underlying.upper()
+        expiry = expiry_date.upper()
+        quote_exchange = _get_quote_exchange(base, exchange)
+        options_exchange = get_option_exchange(quote_exchange)
+
+        # The session: a chosen date, or the latest one with data.
+        if date:
+            try:
+                day = datetime.strptime(date, "%Y-%m-%d").date()
+            except ValueError:
+                return False, {"status": "error", "message": "Pick the date as YYYY-MM-DD."}, 400
+            start = end = day.strftime("%Y-%m-%d")
+        else:
+            day = None
+            start, end = _resolve_trading_window(1, IST)
+
+        # Spot (for ATM) and the front-month future (to price on).
+        fut = find_near_month_futures(base, options_exchange)
+        fut_symbol = fut["symbol"] if fut else None
+        if quote_exchange.upper() in NO_SPOT_EXCHANGES:
+            spot_symbol, spot_exchange = fut_symbol, options_exchange
+        else:
+            spot_symbol, spot_exchange = base, quote_exchange
+        if not spot_symbol:
+            return (
+                False,
+                {"status": "error", "message": f"No unexpired future found for {base}."},
+                404,
+            )
+
+        df_spot = _history_df(spot_symbol, spot_exchange, interval, start, end, api_key)
+        if df_spot is None:
+            return (
+                False,
+                {
+                    "status": "error",
+                    "message": f"No price history for {base} on that day. Check the broker is logged in.",
+                },
+                404,
+            )
+        if day is None:
+            day = df_spot.index[-1].date()
+        df_spot = _one_day(df_spot, day)
+        if df_spot is None:
+            return (
+                False,
+                {
+                    "status": "error",
+                    "message": f"No {base} candles on {day}. It may have been a holiday.",
+                },
+                404,
+            )
+        day_str = day.strftime("%Y-%m-%d")
+
+        available = get_available_strikes(base, expiry, "CE", options_exchange)
+        if not available:
+            return (
+                False,
+                {
+                    "status": "error",
+                    "message": f"No strikes listed for {base} {expiry}. The expiry may have passed.",
+                },
+                404,
+            )
+
+        ref_price = float(
+            df_spot["close"].iloc[-1] if strike_mode == "auto" else df_spot["open"].iloc[0]
+        )
+        atm = find_atm_strike_from_actual(ref_price, available)
+        # The latest candle's ATM: the strike pair the synthetic future comes from.
+        latest_atm = find_atm_strike_from_actual(float(df_spot["close"].iloc[-1]), available)
+        if method == "stockmojo":
+            call_k, put_k = otm_strikes(available, atm, STOCKMOJO_OTM_STRIKES)
+            needed = {(k, "CE") for k in call_k} | {(k, "PE") for k in put_k}
+            needed |= {(latest_atm, "CE"), (latest_atm, "PE")}
+            strikes = sorted(set(call_k) | set(put_k))
+        else:
+            strikes = window_strikes(available, atm, window)
+            needed = {(k, side) for k in strikes for side in ("CE", "PE")}
+            call_k = put_k = strikes
+
+        # Every leg (and the future, when it is used) in one parallel batch.
+        want_future = bool(fut_symbol) and method != "stockmojo"
+        requests = [
+            ((k, side), construct_option_symbol(base, expiry, k, side), options_exchange)
+            for k, side in sorted(needed)
+        ]
+        if want_future:
+            requests.append((("FUT", ""), fut_symbol, options_exchange))
+        fetched = _history_many(requests, interval, day_str, day_str, api_key)
+        df_fut = _one_day(fetched.get(("FUT", "")), day) if want_future else None
+        legs_df = {
+            key: (sym, _one_day(fetched.get(key), day))
+            for key, sym, _ in requests
+            if key != ("FUT", "")
+        }
+
+        # Live: the minute in progress comes from one multi-symbol quote, so the
+        # chart moves every refresh without pulling every history again.
+        now = datetime.now(IST)
+        if day == now.date() and now.strftime("%H:%M") <= "15:30":
+            step = {"1m": 1, "3m": 3, "5m": 5, "15m": 15}[interval]
+            open_t = now.replace(hour=9, minute=15, second=0, microsecond=0)
+            bucket = open_t + pd.Timedelta(minutes=((now - open_t).seconds // 60 // step) * step)
+            if bucket >= df_spot.index[-1] and now >= open_t:
+                want = [(spot_symbol, spot_exchange)] + [
+                    (sym, options_exchange) for sym, _ in legs_df.values()
+                ]
+                ltp = _live_quotes(want, api_key)
+
+                def overlay(df, sym, exch):
+                    mkey = (sym, exch, interval, day_str)
+                    seen = dict(_LIVE_MINUTES.get(mkey) or {})
+                    price = ltp.get((sym, exch))
+                    if price is not None:
+                        seen[bucket] = price
+                        _LIVE_MINUTES[mkey] = seen
+                    if not seen:
+                        return df
+                    # A real candle wins over a quote taken for the same minute.
+                    extra = {t: p for t, p in seen.items() if df is None or t not in df.index}
+                    if not extra:
+                        return df
+                    add = pd.DataFrame(
+                        {"close": list(extra.values())}, index=pd.DatetimeIndex(list(extra))
+                    )
+                    return add if df is None else pd.concat([df, add]).sort_index()
+
+                df_spot = overlay(df_spot, spot_symbol, spot_exchange)
+                legs_df = {
+                    key: (sym, overlay(d, sym, options_exchange))
+                    for key, (sym, d) in legs_df.items()
+                }
+        if all(d is None for _, d in legs_df.values()):
+            return (
+                False,
+                {
+                    "status": "error",
+                    "message": f"No option prices for {base} {expiry} on {day_str}. Expired contracts are not served by the broker.",
+                },
+                404,
+            )
+
+        _, expiry_dt, _, _ = parse_option_symbol(next(iter(legs_df.values()))[0], options_exchange)
+        rate = DEFAULT_INTEREST_RATES.get(options_exchange, 0) / 100.0
+
+        times = list(df_spot.index)
+
+        def aligned(df):
+            if df is None:
+                return [None] * len(times)
+            s = df["close"].reindex(times)
+            return [None if pd.isna(x) else float(x) for x in s]
+
+        fut_px = aligned(df_fut)
+        spot_px = aligned(df_spot)
+        legs = {key: aligned(d) for key, (_, d) in legs_df.items()}
+
+        # The synthetic future, carried forward. The StockMojo method takes the
+        # latest candle's ATM pair in both strike modes; the impact method the window's.
+        pair = latest_atm if method == "stockmojo" else atm
+        ce_atm, pe_atm = legs.get((pair, "CE")), legs.get((pair, "PE"))
+        synth, last_c, last_p = [], None, None
+        for i in range(len(times)):
+            last_c = ce_atm[i] if ce_atm and ce_atm[i] is not None else last_c
+            last_p = pe_atm[i] if pe_atm and pe_atm[i] is not None else last_p
+            synth.append(
+                round(pair + last_c - last_p, 2)
+                if last_c is not None and last_p is not None
+                else None
+            )
+
+        def carried(xs):
+            out, last = [], None
+            for x in xs:
+                last = x if x is not None else last
+                out.append(last)
+            return out
+
+        if method == "stockmojo":
+            price_on, rate = "synthetic", 0.0
+            forward = carried(synth)
+        elif price_on == "future" and df_fut is not None:
+            forward = carried(fut_px)
+        elif price_on == "synthetic":
+            forward = carried(synth)
+        else:
+            # Spot carried to expiry: the weekly options' own forward, without the
+            # month of carry a front-month future holds over a weekly expiry.
+            price_on = "spot"
+            forward = []
+            for ts, s in zip(times, carried(spot_px), strict=True):
+                yrs, _ = calculate_time_to_expiry_at(ts.replace(tzinfo=None), expiry_dt)
+                forward.append(s * math.exp(rate * yrs) if s else None)
+        if method == "stockmojo":
+            series = compute_total_vega_lines(times, forward, legs, call_k, put_k, expiry_dt, rate)
+            series["ce_impact"], series["pe_impact"] = series["ce_change"], series["pe_change"]
+        else:
+            series = compute_vega_series(times, forward, legs, strikes, expiry_dt, rate)
+
+        def avg(xs):
+            vals = [x for x in xs if x is not None]
+            return round(sum(vals) / len(vals), 2) if vals else None
+
+        return (
+            True,
+            {
+                "status": "success",
+                "data": {
+                    "underlying": base,
+                    "date": day_str,
+                    "expiry": expiry,
+                    "interval": interval,
+                    "atm": atm,
+                    "strike_mode": strike_mode,
+                    "method": method,
+                    "window": STOCKMOJO_OTM_STRIKES if method == "stockmojo" else window,
+                    "call_strikes": call_k,
+                    "put_strikes": put_k,
+                    "strikes": strikes,
+                    "future_symbol": fut_symbol if df_fut is not None else None,
+                    "priced_on": price_on,
+                    "rate": rate,
+                    "time": [int(t.timestamp()) for t in times],
+                    "spot": spot_px,
+                    "future": fut_px,
+                    "synthetic_future": synth,
+                    "ce_impact": series["ce_impact"],
+                    "pe_impact": series["pe_impact"],
+                    "ce_change": series.get("ce_change"),
+                    "pe_change": series.get("pe_change"),
+                    "ce_level": series["ce_level"],
+                    "pe_level": series["pe_level"],
+                    "avg_ce_vega": avg(series["ce_level"]),
+                    "avg_pe_vega": avg(series["pe_level"]),
+                    "strike_table": series["strikes"],
+                    "missing_legs": [sym for (sym, d) in legs_df.values() if d is None],
+                },
+            },
+            200,
+        )
+    except Exception:
+        logger.exception("Error building vega analysis")
+        return (
+            False,
+            {
+                "status": "error",
+                "message": "Vega analysis could not be built. The details are in the error log.",
+            },
+            500,
+        )

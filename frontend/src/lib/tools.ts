@@ -56,6 +56,13 @@ export const tools: Tool[] = [
     color: 'bg-cyan-500',
   },
   {
+    title: 'Vega Analysis',
+    description:
+      'Intraday call and put vega of the strikes around ATM: the premium move caused by implied volatility alone, live or for a past session',
+    href: '/vegaanalysis',
+    color: 'bg-indigo-500',
+  },
+  {
     title: 'Option Chain',
     description: 'Real-time option chain with live Greeks, OI data, and quick order placement',
     href: '/optionchain',
