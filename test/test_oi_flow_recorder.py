@@ -568,3 +568,58 @@ def test_each_underlying_is_announced_as_soon_as_its_own_minute_is_stored(monkey
         ("rebuild", ["BANKNIFTY"]),
         ("announce", "BANKNIFTY"),
     ]
+
+
+def test_a_past_session_is_rebuilt_from_history_on_request(fake_broker, monkeypatch):
+    # Nothing was recorded on Friday 16 Oct; asked on the Monday after.
+    friday = date(2026, 10, 16)
+    monkeypatch.setattr(rec, "PAST_DAYS_MAX", 100)
+    monkeypatch.setattr(rec._past_pool, "submit", lambda fn, *a: fn(*a))
+    rec._past_states.clear()
+    assert db.load_day("NIFTY", "19OCT26", friday) == []
+
+    assert rec.rebuild_past_day("NIFTY", "NFO", friday) == "rebuilding"
+    rows = db.load_day("NIFTY", "19OCT26", friday)
+    at_0917 = [
+        r
+        for r in rows
+        if r["sample_time"] == datetime(2026, 10, 16, 9, 17) and r["symbol"].endswith("23100CE")
+    ]
+    assert [(r["oi"], r["source"]) for r in at_0917] == [(501_000, "backfill")]
+    # Tried once: asking again answers from memory and calls no broker.
+    calls = len(fake_broker["history"])
+    assert rec.rebuild_past_day("NIFTY", "NFO", friday) == "done"
+    assert len(fake_broker["history"]) == calls
+
+
+def test_a_past_day_with_no_session_is_not_rebuilt(fake_broker, monkeypatch):
+    monkeypatch.setattr(rec, "PAST_DAYS_MAX", 100)
+    rec._past_states.clear()
+    assert rec.rebuild_past_day("NIFTY", "NFO", date(2026, 10, 17)) == "closed"  # Saturday
+    assert fake_broker["history"] == []
+
+
+def test_a_rebuild_works_from_a_chain_without_quotes(fake_broker, monkeypatch):
+    # The fill asks the chain for its contracts only (with_quotes=False), and a
+    # real broker answers those with no open interest or price. Read as "no
+    # reading", that left a cold fill with no contracts at all: 385 missed
+    # minutes, 0 filled (BHEL, 30-Nov-2026).
+    import services.option_chain_service as ocs
+
+    def bare_chain(underlying, exchange, expiry, strike_count, api_key, with_quotes=True, **_):
+        assert with_quotes is False
+        body = chain()
+        for row in body["chain"]:
+            for side in ("ce", "pe"):
+                row[side] = {"symbol": row[side]["symbol"], "lotsize": 65}
+        return True, body, 200
+
+    monkeypatch.setattr(ocs, "get_option_chain", bare_chain)
+    monkeypatch.setattr(rec, "PAST_DAYS_MAX", 100)
+    monkeypatch.setattr(rec._past_pool, "submit", lambda fn, *a: fn(*a))
+    rec._past_states.clear()
+    friday = date(2026, 10, 16)
+    rec.rebuild_past_day("NIFTY", "NFO", friday)
+    rows = db.load_day("NIFTY", "19OCT26", friday)
+    assert len({r["symbol"] for r in rows}) == 6
+    assert rec._past_states.get(("NIFTY", friday)) == "done"

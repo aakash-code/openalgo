@@ -285,7 +285,6 @@ function fetchShared(key, url, maxAgeMs) {
 export function forgetFlowAnswers() {
   answers.clear()
   pastAnswers.clear()
-  recorded.clear()
 }
 
 // ---------------------------------------------------------- past sessions
@@ -296,48 +295,45 @@ export function forgetFlowAnswers() {
 
 const pastAnswers = new Map()
 const PAST_MAX = 40
-const recorded = new Map()
-const RECORDED_MS = 10 * 60 * 1000
 
-function fetchFlowDay(underlying, step, read, date) {
+function fetchFlowDay(underlying, step, read, date, exchange = '') {
   const key = `${underlying}|${step}|${read}|${date}`
   const held = pastAnswers.get(key)
   if (held) return held
+  // rebuild=1: a day nobody recorded is rebuilt from broker history in the
+  // background, and answered { rebuilding: true } until it is there.
   const url =
     `/writerflow/api/flow?underlying=${encodeURIComponent(underlying)}` +
-    `&step=${encodeURIComponent(step)}&all_strikes=1&lite=1&read=${read}&date=${date}`
+    `&step=${encodeURIComponent(step)}&all_strikes=1&lite=1&read=${read}&date=${date}` +
+    `&rebuild=1${exchange ? `&exchange=${encodeURIComponent(exchange)}` : ''}`
   const promise = fetch(url, { credentials: 'same-origin' })
     .then((res) => res.json().catch(() => null))
-    .then((body) => (body && body.status === 'success' ? body : null))
+    .then((body) => {
+      if (body && body.status === 'success') return { body }
+      // Not cached while it is being rebuilt, so the next look asks again.
+      if (body?.rebuilding) pastAnswers.delete(key)
+      return { body: null, rebuilding: Boolean(body?.rebuilding), message: body?.message || '', closed: /No session/.test(body?.message || '') }
+    })
     .catch(() => {
       pastAnswers.delete(key) // a network failure is asked again next time
-      return null
+      return { body: null, rebuilding: false, message: '' }
     })
   pastAnswers.set(key, promise)
   while (pastAnswers.size > PAST_MAX) pastAnswers.delete(pastAnswers.keys().next().value)
   return promise
 }
 
-/** Days recorded for an underlying before today, newest first. */
-function recordedDays(underlying) {
-  const held = recorded.get(underlying)
-  if (held && Date.now() - held.at < RECORDED_MS) return held.promise
-  const today = new Date(Date.now() + 5.5 * 3600 * 1000).toISOString().slice(0, 10)
-  const promise = fetch('/writerflow/api/sessions', { credentials: 'same-origin' })
-    .then((res) => res.json().catch(() => null))
-    .then((body) => {
-      const days = []
-      for (const r of body?.sessions || []) {
-        if (r.underlying === underlying && r.trade_date < today && !days.includes(r.trade_date)) days.push(r.trade_date)
-      }
-      return days.sort().reverse()
-    })
-    .catch(() => {
-      recorded.delete(underlying)
-      return []
-    })
-  recorded.set(underlying, { at: Date.now(), promise })
-  return promise
+/** Weekdays before today, newest first: the sessions to try (a holiday answers "No session"). */
+function weekdaysBefore(count) {
+  const out = []
+  const d = new Date(Date.now() + 5.5 * 3600 * 1000)
+  d.setUTCHours(0, 0, 0, 0)
+  while (out.length < count) {
+    d.setUTCDate(d.getUTCDate() - 1)
+    const wd = d.getUTCDay()
+    if (wd !== 0 && wd !== 6) out.push(d.toISOString().slice(0, 10))
+  }
+  return out
 }
 
 function sessionsOf(settings, max) {
@@ -360,27 +356,35 @@ function dayLabel(date) {
 function watchPastDays(ctx, max, apply) {
   let cancelled = false
   let watched = ''
+  let retryAt = 0
   const check = async () => {
     const settings = ctx.settings()
     const underlying = resolveUnderlying(settings, ctx.symbol?.())
     const want = sessionsOf(settings, max) - 1
+    const exchange = String(ctx.dataContext?.()?.exchange ?? '').toUpperCase().replace(/[^A-Z_]/g, '')
     const key = `${underlying}|${stepOf(settings)}|${readOf(settings)}|${want}`
-    if (key === watched) return
+    // A day still being rebuilt is asked again every 30 seconds.
+    if (key === watched && !(retryAt && Date.now() >= retryAt)) return
     watched = key
+    retryAt = 0
     if (!underlying || want <= 0) {
       apply([])
       return
     }
-    const dates = (await recordedDays(underlying)).slice(0, want).reverse()
-    if (cancelled || key !== watched) return
     const days = []
-    for (const date of dates) {
-      const body = await fetchFlowDay(underlying, stepOf(settings), readOf(settings), date)
+    let rebuilding = false
+    // Up to a few extra weekdays, so a holiday does not cost a session.
+    for (const date of weekdaysBefore(want + 4)) {
+      if (days.length >= want) break
+      const got = await fetchFlowDay(underlying, stepOf(settings), readOf(settings), date, exchange)
       if (cancelled || key !== watched) return
-      days.push({ date, body })
+      if (got.closed) continue
+      rebuilding = rebuilding || got.rebuilding
+      days.unshift({ date, body: got.body, rebuilding: got.rebuilding })
       apply([...days])
     }
-    if (!dates.length) apply([])
+    if (rebuilding) retryAt = Date.now() + 30000
+    if (!days.length) apply([])
   }
   check()
   const timer = setInterval(() => {
@@ -396,9 +400,13 @@ function watchPastDays(ctx, max, apply) {
 function pastNote(past) {
   if (!past || !past.length) return ''
   const held = past.filter((d) => d.body)
-  const missing = past.filter((d) => !d.body).map((d) => dayLabel(d.date))
+  const building = past.filter((d) => !d.body && d.rebuilding).map((d) => dayLabel(d.date))
+  const missing = past.filter((d) => !d.body && !d.rebuilding).map((d) => dayLabel(d.date))
   const shown = held.length ? `, ${held.length + 1} sessions (from ${dayLabel(held[0].date)})` : ''
-  return missing.length ? `${shown}, ${missing.join(', ')} not recorded` : shown
+  const parts = [shown]
+  if (building.length) parts.push(`, rebuilding ${building.join(', ')} from history`)
+  if (missing.length) parts.push(`, ${missing.join(', ')} not available`)
+  return parts.join('')
 }
 
 /**

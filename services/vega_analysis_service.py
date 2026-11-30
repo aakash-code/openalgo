@@ -26,7 +26,11 @@ is the only part that talks to the broker.
 
 from __future__ import annotations
 
+import gzip
+import hashlib
+import json
 import math
+import os
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -383,6 +387,17 @@ def _live_quotes(symbols, api_key):
 
 
 def _fetch_history(symbol, exchange, interval, start, end, api_key):
+    # Past days from the local options store when it has them (and kept there
+    # when it does not); today, and anything the store does not serve, from the broker.
+    from services.options_store_service import stored_history
+
+    stored = stored_history(symbol, exchange, interval, start, end, api_key=api_key)
+    if stored is not None:
+        ok, resp, _ = stored
+        if not ok:
+            return None
+        df = pd.DataFrame(resp.get("data", []))
+        return None if df.empty else _convert_timestamp_to_ist(df)
     ok, resp, _ = get_history(
         symbol=symbol,
         exchange=exchange,
@@ -406,7 +421,90 @@ def _one_day(df, day):
     return sel if not sel.empty else None
 
 
+# Finished past days, kept on disk so a restart or deploy does not recompute
+# them (each is up to 34 histories and a full vega solve). One small gzipped
+# JSON per request; the oldest are dropped past RESULTS_MAX.
+RESULTS_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "db", "vega_results")
+RESULTS_MAX = 2000
+
+
+def _result_path(params: dict) -> str:
+    key = json.dumps(params, sort_keys=True, default=str)
+    return os.path.join(RESULTS_DIR, hashlib.sha256(key.encode()).hexdigest()[:32] + ".json.gz")
+
+
+def _load_result(path: str):
+    try:
+        with gzip.open(path, "rt", encoding="utf-8") as fh:
+            return json.load(fh)
+    except FileNotFoundError:
+        return None
+    except Exception:
+        logger.exception("Vega analysis: a kept result could not be read")
+        return None
+
+
+def _keep_result(path: str, body: dict) -> None:
+    try:
+        os.makedirs(RESULTS_DIR, exist_ok=True)
+        tmp = f"{path}.tmp"
+        with gzip.open(tmp, "wt", encoding="utf-8") as fh:
+            json.dump(body, fh)
+        os.replace(tmp, path)
+        names = [n for n in os.listdir(RESULTS_DIR) if n.endswith(".json.gz")]
+        if len(names) > RESULTS_MAX:
+            names.sort(key=lambda n: os.path.getmtime(os.path.join(RESULTS_DIR, n)))
+            for n in names[: len(names) - RESULTS_MAX]:
+                os.remove(os.path.join(RESULTS_DIR, n))
+    except Exception:
+        logger.exception("Vega analysis: a result could not be kept")
+
+
 def get_vega_analysis(
+    underlying,
+    exchange,
+    expiry_date,
+    interval,
+    api_key,
+    date=None,
+    window=2,
+    strike_mode="auto",
+    price_on="spot",
+    method="impact",
+):
+    """Vega Analysis for one session; a finished past day is computed once and kept.
+
+    See _build_vega_analysis for the arguments and the answer.
+    """
+    args = {
+        "underlying": underlying,
+        "exchange": exchange,
+        "expiry_date": expiry_date,
+        "interval": interval,
+        "date": date,
+        "window": window,
+        "strike_mode": strike_mode,
+        "price_on": price_on,
+        "method": method,
+    }
+    past = False
+    if date:
+        try:
+            past = datetime.strptime(str(date), "%Y-%m-%d").date() < datetime.now(IST).date()
+        except ValueError:
+            past = False
+    path = _result_path(args) if past else None
+    if path:
+        kept = _load_result(path)
+        if kept is not None:
+            return True, kept, 200
+    ok, body, status = _build_vega_analysis(api_key=api_key, **args)
+    if path and ok and status == 200:
+        _keep_result(path, body)
+    return ok, body, status
+
+
+def _build_vega_analysis(
     underlying,
     exchange,
     expiry_date,
@@ -476,6 +574,9 @@ def get_vega_analysis(
         expiry = (expiry_date or "").strip().upper()
         quote_exchange = _get_quote_exchange(base, exchange)
         options_exchange = get_option_exchange(quote_exchange)
+        from services.options_store_service import note_underlying
+
+        note_underlying(base, quote_exchange)
 
         # The session: a chosen date, or the latest one with data.
         if date:

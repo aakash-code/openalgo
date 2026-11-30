@@ -513,7 +513,19 @@ def get_history(
             end_date=end_date,
         )
 
-    # Source: 'api' (default) - Fetch from broker API
+    # Source: 'api' (default) - Fetch from broker API.
+    # Fork option HISTORY_PREFER_STORE=true: whole past days of one-minute-based
+    # intervals are answered from the local options store when it holds them,
+    # and kept there when it does not (services/options_store_service.py).
+    if os.getenv("HISTORY_PREFER_STORE", "").strip().strip("'\"").lower() in ("1", "true", "yes"):
+        from services.options_store_service import stored_history
+
+        hit = stored_history(
+            symbol, exchange, interval, start_date, end_date, api_key=api_key, background=background
+        )
+        if hit is not None:
+            return hit
+
     # Enforce 3 requests/second rate limit for broker history calls
     try:
         if background and stream_registry.should_stop():

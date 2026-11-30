@@ -997,6 +997,15 @@ def setup_environment(app):
                 logger.error(f"Failed to initialize signal summary scheduler: {e}")
 
             try:
+                # Keeps past option candles locally after each close, so the
+                # option and vega indicators read past days without the broker.
+                from services.options_store_service import init_options_store_scheduler
+
+                init_options_store_scheduler()
+            except Exception:
+                logger.exception("Failed to initialize the options store")
+
+            try:
                 # Loads today's Vega Analysis at 09:16:30 so the trader's first
                 # open does not wait on 34 paced history requests.
                 from services.vega_warmup_service import init_vega_warmup_scheduler

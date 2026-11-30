@@ -1,0 +1,383 @@
+"""Options store: past option, future and spot candles kept locally (Historify).
+
+The option and vega indicators used to ask the broker for every contract they
+draw, through OpenAlgo's one paced history queue (about 3 requests a second,
+2-4 s per contract measured). A cold Vega Analysis took 12-20 s, a past Writer
+Flow day 2-6 minutes, and scrolling back filled in one session every 15-20 s.
+
+Two parts:
+
+* **The read path** (`stored_history`). A request for whole past days is
+  answered from Historify's DuckDB when every trading day in it is there.
+  Otherwise the broker answers it, and when it asked for one-minute candles
+  of past days, those are stored, so the next read of that contract is local.
+  One contract is fetched once however many callers ask at the same moment.
+  Today always comes from the broker.
+
+* **The nightly fill** (`run_nightly`). After the close, one Historify job
+  downloads today's one-minute candles (with open interest) for the spot,
+  front future and the options around the ATM of the nearest expiries, for
+  every underlying that was recorded, charted or analysed today. Its progress
+  shows on the Historify page like any other job.
+
+OPTIONS_STORE_ENABLED=false turns both off: the read path then answers
+nothing and every caller goes to the broker as before.
+"""
+
+from __future__ import annotations
+
+import os
+import threading
+from contextvars import ContextVar
+from datetime import date, datetime, timedelta
+from zoneinfo import ZoneInfo
+
+import pandas as pd
+
+from utils.keyed_locks import KeyedLocks
+from utils.logging import get_logger
+from utils.thread_safe_cache import LockedTTLCache
+
+logger = get_logger(__name__)
+
+IST = ZoneInfo("Asia/Kolkata")
+NIGHTLY_JOB_ID = "options_store_nightly"
+NIGHTLY_MCX_JOB_ID = "options_store_nightly_mcx"
+CATCHUP_JOB_ID = "options_store_catchup"
+# A request spanning more days than this goes to the broker as before: the
+# store is for the sessions an indicator draws, not for long chart history.
+MAX_STORED_DAYS = 40
+
+# Set while the read path itself asks the broker, so get_history does not send
+# that call back here.
+_bypass: ContextVar[bool] = ContextVar("options_store_bypass", default=False)
+_fetch_locks = KeyedLocks(name="options-store")
+# A contract that traded nothing on a day leaves no rows, which would send
+# every read of it to the broker again: remembered for a while instead.
+_empty_days = LockedTTLCache(maxsize=4096, ttl=6 * 3600)
+# Underlyings someone looked at today (Vega Analysis, a chart), for the nightly fill.
+_asked = LockedTTLCache(maxsize=256, ttl=20 * 3600)
+
+_scheduler = None
+_scheduler_lock = threading.Lock()
+
+
+def enabled() -> bool:
+    raw = os.getenv("OPTIONS_STORE_ENABLED", "true").strip().strip("'\"").lower()
+    return raw not in ("0", "false", "no", "off")
+
+
+def _int_env(name: str, default: int, low: int, high: int) -> int:
+    try:
+        value = int(os.getenv(name, str(default)).strip().strip("'\""))
+    except ValueError:
+        return default
+    return max(low, min(high, value))
+
+
+def today_ist() -> date:
+    return datetime.now(IST).date()
+
+
+def note_underlying(underlying: str, quote_exchange: str) -> None:
+    """Remember that `underlying` was looked at today, so tonight's fill includes it."""
+    if underlying and quote_exchange:
+        _asked[(underlying.upper(), quote_exchange.upper())] = today_ist()
+
+
+# ---------------------------------------------------------------- read path
+
+
+def _trading_days(start: date, end: date) -> list[date]:
+    from utils.trading_calendar import is_trading_day
+
+    out = []
+    d = start
+    while d <= end:
+        try:
+            if is_trading_day(d):
+                out.append(d)
+        except Exception:
+            if d.weekday() < 5:
+                out.append(d)
+        d += timedelta(days=1)
+    return out
+
+
+def _epoch_range(start: date, end: date) -> tuple[int, int]:
+    first = datetime.combine(start, datetime.min.time(), tzinfo=IST)
+    last = datetime.combine(end, datetime.max.time(), tzinfo=IST)
+    return int(first.timestamp()), int(last.timestamp())
+
+
+def _stored_days(symbol: str, exchange: str, start: date, end: date) -> set[date]:
+    from database.historify_db import get_existing_dates
+
+    lo, hi = _epoch_range(start, end)
+    return get_existing_dates(symbol, exchange, "1m", lo, hi)
+
+
+def _from_store(symbol: str, exchange: str, interval: str, start: date, end: date):
+    from database.historify_db import get_ohlcv
+
+    lo, hi = _epoch_range(start, end)
+    df = get_ohlcv(symbol, exchange, interval, lo, hi)
+    rows = [] if df is None or df.empty else df.to_dict("records")
+    for r in rows:
+        r["timestamp"] = int(r["timestamp"])
+    return True, {"status": "success", "data": rows, "source": "store"}, 200
+
+
+def _store_rows(symbol: str, exchange: str, rows: list[dict], days: list[date]) -> int:
+    """Keep the broker's one-minute candles of finished days."""
+    from database.historify_db import upsert_market_data
+
+    if not rows:
+        return 0
+    df = pd.DataFrame(rows)
+    if "timestamp" not in df:
+        return 0
+    if "oi" not in df:
+        df["oi"] = 0
+    lo, hi = _epoch_range(days[0], days[-1]) if days else (0, 0)
+    df = df[(df["timestamp"] >= lo) & (df["timestamp"] <= hi)]
+    if df.empty:
+        return 0
+    return upsert_market_data(
+        df[["timestamp", "open", "high", "low", "close", "volume", "oi"]], symbol, exchange, "1m"
+    )
+
+
+def stored_history(
+    symbol: str,
+    exchange: str,
+    interval: str,
+    start_date: str,
+    end_date: str,
+    api_key: str | None = None,
+    background: bool = False,
+):
+    """Past days from the store, else from the broker and kept. None: not for the store.
+
+    Answers the same (ok, body, status) as get_history, or None when the
+    request is not one the store serves (today included, too long a range, a
+    sub-minute or daily interval, the store off): the caller then asks the
+    broker exactly as before.
+    """
+    if _bypass.get() or not enabled():
+        return None
+    try:
+        start = date.fromisoformat(str(start_date)[:10])
+        end = date.fromisoformat(str(end_date)[:10])
+    except ValueError:
+        return None
+    iv = str(interval).strip()
+    if end >= today_ist() or start > end or (end - start).days > MAX_STORED_DAYS:
+        return None
+    if not iv.endswith("m") and not iv.endswith("h"):
+        return None
+    days = _trading_days(start, end)
+    if not days:
+        return None
+    sym, exch = symbol.upper(), exchange.upper()
+    key = (sym, exch, start, end)
+
+    def wanted() -> list[date]:
+        held = _stored_days(sym, exch, start, end)
+        return [d for d in days if d not in held and (sym, exch, d) not in _empty_days]
+
+    try:
+        if not wanted():
+            return _from_store(sym, exch, iv, start, end)
+        # One fetch per contract and range: a second caller waits, then reads
+        # what the first one stored.
+        with _fetch_locks.hold(key):
+            missing = wanted()
+            if not missing:
+                return _from_store(sym, exch, iv, start, end)
+            from services.history_service import get_history
+
+            token = _bypass.set(True)
+            try:
+                ok, body, status = get_history(
+                    sym,
+                    exch,
+                    "1m",
+                    missing[0].isoformat(),
+                    missing[-1].isoformat(),
+                    api_key=api_key,
+                    background=background,
+                )
+            finally:
+                _bypass.reset(token)
+            if not ok:
+                return ok, body, status
+            rows = body.get("data") or []
+            _store_rows(sym, exch, rows, missing)
+            held = _stored_days(sym, exch, start, end)
+            for d in missing:
+                if d not in held:
+                    _empty_days[(sym, exch, d)] = True
+            return _from_store(sym, exch, iv, start, end)
+    except Exception:
+        logger.exception(f"options store: reading {sym} {exch} {start}..{end} failed")
+        return None
+
+
+# ------------------------------------------------------------- nightly fill
+
+
+def _underlyings() -> list[tuple[str, str]]:
+    """Recorded, charted or analysed today: (underlying, quote exchange)."""
+    from services.oi_flow_recorder_service import recorded_underlyings
+
+    seen: dict[str, str] = {}
+    for u, q in recorded_underlyings():
+        seen.setdefault(u, q)
+    today = today_ist()
+    for (u, q), day in list(_asked.items()):
+        if day == today:
+            seen.setdefault(u, q)
+    return sorted(seen.items())
+
+
+def _contracts(underlying: str, quote_exchange: str, api_key: str) -> list[dict]:
+    """Spot, front future and the options around the ATM of the nearest expiries."""
+    from services.expiry_service import get_expiry_dates
+    from services.oi_flow_recorder_service import chain_legs, options_exchange
+    from services.option_chain_service import get_option_chain
+    from services.option_symbol_service import find_near_month_futures
+
+    out: list[dict] = []
+    opt_exch = options_exchange(quote_exchange)
+    if quote_exchange != "MCX":
+        out.append({"symbol": underlying, "exchange": quote_exchange})
+    fut = find_near_month_futures(underlying, opt_exch)
+    if fut and fut.get("symbol"):
+        out.append({"symbol": fut["symbol"], "exchange": opt_exch})
+    ok, body, _ = get_expiry_dates(underlying, opt_exch, "options", api_key)
+    expiries = (body.get("data") or []) if ok else []
+    strikes = _int_env("OPTIONS_STORE_STRIKES", 15, 1, 50)
+    for raw in expiries[: _int_env("OPTIONS_STORE_EXPIRIES", 2, 1, 4)]:
+        expiry = str(raw).replace("-", "").upper()
+        ok, chain, _ = get_option_chain(
+            underlying, quote_exchange, expiry, strikes, api_key, with_quotes=False
+        )
+        if ok:
+            out.extend(
+                {"symbol": leg["symbol"], "exchange": leg["exchange"]}
+                for leg in chain_legs(chain, quote_exchange)
+            )
+    return out
+
+
+def run_nightly(day: date | None = None, only_mcx: bool | None = None) -> str | None:
+    """Start one Historify job for `day`'s candles. Returns its job id, or None. Never raises."""
+    if not enabled():
+        return None
+    try:
+        from database.auth_db import get_first_available_api_key
+        from services.historify_service import create_and_start_job
+
+        day = day or today_ist()
+        api_key = get_first_available_api_key()
+        if not api_key:
+            logger.info("options store: no API key, nightly fill skipped")
+            return None
+        symbols: list[dict] = []
+        for underlying, quote_exchange in _underlyings():
+            if only_mcx is not None and (quote_exchange == "MCX") != only_mcx:
+                continue
+            try:
+                symbols.extend(_contracts(underlying, quote_exchange, api_key))
+            except Exception:
+                logger.exception(f"options store: listing {underlying} contracts failed")
+        unique = list({(s["symbol"], s["exchange"]): s for s in symbols}.values())
+        if not unique:
+            return None
+        ok, body, _ = create_and_start_job(
+            "option_chain",
+            unique,
+            "1m",
+            day.isoformat(),
+            day.isoformat(),
+            api_key,
+            config={"source": "options_store"},
+            incremental=True,
+        )
+        job_id = body.get("job_id") if ok else None
+        logger.info(
+            f"options store: {day} fill started for {len(unique)} contracts"
+            if job_id
+            else f"options store: {day} fill not started: {body.get('message')}"
+        )
+        return job_id
+    except Exception:
+        logger.exception("options store: nightly fill failed")
+        return None
+
+
+def _nightly_fo() -> None:
+    from utils.trading_calendar import is_trading_day
+
+    if is_trading_day(today_ist()):
+        run_nightly(only_mcx=False)
+
+
+def _nightly_mcx() -> None:
+    from utils.trading_calendar import is_trading_day
+
+    if is_trading_day(today_ist()):
+        run_nightly(only_mcx=True)
+
+
+def _catch_up() -> None:
+    """At startup: if the last trading day was not filled (the server was down at 15:50), fill it."""
+    from utils.trading_calendar import is_trading_day
+
+    now = datetime.now(IST)
+    day = now.date() if now.hour >= 16 else now.date() - timedelta(days=1)
+    for _ in range(7):
+        if is_trading_day(day):
+            break
+        day -= timedelta(days=1)
+    from services.oi_flow_recorder_service import configured_underlyings
+
+    probe = next(iter(configured_underlyings()), None)
+    if probe and day in _stored_days(probe[0], probe[1], day, day):
+        return
+    run_nightly(day, only_mcx=False)
+
+
+def init_options_store_scheduler() -> None:
+    """Start the nightly jobs once per process. Idempotent."""
+    global _scheduler
+    if not enabled():
+        logger.debug("Options store off (OPTIONS_STORE_ENABLED)")
+        return
+    from apscheduler.schedulers.background import BackgroundScheduler
+    from apscheduler.triggers.cron import CronTrigger
+    from apscheduler.triggers.date import DateTrigger
+
+    with _scheduler_lock:
+        if _scheduler is not None:
+            return
+        scheduler = BackgroundScheduler(timezone=IST)
+        common = {"max_instances": 1, "coalesce": True, "misfire_grace_time": 3600}
+        scheduler.add_job(
+            _nightly_fo, CronTrigger(hour=15, minute=50, timezone=IST), id=NIGHTLY_JOB_ID, **common
+        )
+        scheduler.add_job(
+            _nightly_mcx,
+            CronTrigger(hour=23, minute=58, timezone=IST),
+            id=NIGHTLY_MCX_JOB_ID,
+            **common,
+        )
+        scheduler.add_job(
+            _catch_up,
+            DateTrigger(run_date=datetime.now(IST) + timedelta(minutes=3)),
+            id=CATCHUP_JOB_ID,
+        )
+        scheduler.start()
+        _scheduler = scheduler
+        logger.info("Options store: nightly fill at 15:50 (F&O) and 23:58 (MCX)")

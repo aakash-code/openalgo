@@ -206,3 +206,32 @@ def test_the_warm_up_skips_a_holiday_and_loads_a_trading_day(monkeypatch):
     monkeypatch.setattr(tc, "is_trading_day", lambda d: True)
     assert vw.warm_up() is True
     assert seen[0]["underlying"] == "NIFTY" and seen[0]["method"] == "stockmojo"
+
+
+def test_a_finished_past_day_is_computed_once_and_kept(tmp_path, monkeypatch):
+    import services.vega_analysis_service as vas
+
+    monkeypatch.setattr(vas, "RESULTS_DIR", str(tmp_path / "vega_results"))
+    built = []
+
+    def build(**kw):
+        built.append(kw)
+        return True, {"status": "success", "time": ["09:15"]}, 200
+
+    monkeypatch.setattr(vas, "_build_vega_analysis", build)
+    args = {
+        "underlying": "NIFTY",
+        "exchange": "NFO",
+        "expiry_date": "",
+        "interval": "1m",
+        "api_key": "k",
+        "method": "stockmojo",
+    }
+    for _ in range(2):
+        ok, body, _ = vas.get_vega_analysis(date="2026-11-27", **args)
+        assert ok and body["time"] == ["09:15"]
+    assert len(built) == 1  # the second answer was the kept one
+    # Today (no date) is never kept: it changes every minute.
+    vas.get_vega_analysis(**args)
+    vas.get_vega_analysis(**args)
+    assert len(built) == 3

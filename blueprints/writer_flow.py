@@ -16,6 +16,7 @@ and sent gzipped to a browser that accepts it.
 """
 
 from datetime import date, datetime
+from zoneinfo import ZoneInfo
 
 from flask import Blueprint, Response, jsonify, request
 
@@ -150,6 +151,41 @@ def flow():
     # Only the chart sends its exchange, and only for today: the page and a
     # past day read what is recorded and start nothing.
     chart_exchange = (request.args.get("exchange") or "").strip().upper()
+    # A past day nobody recorded: Load Past Sessions on a chart asks for it to
+    # be rebuilt from broker history (rebuild=1), in the background.
+    from services.oi_flow_recorder_service import past_day_rebuilding
+
+    # A day being rebuilt fills in contract by contract: answer "rebuilding"
+    # until it is all in, or a chart would keep the half-built day for good.
+    if day and past_day_rebuilding(underlying, day):
+        return jsonify(
+            {
+                "status": "empty",
+                "message": f"Rebuilding {day:%d %b} from broker history, a few minutes.",
+                "rebuilding": True,
+            }
+        )
+    if (
+        built.empty
+        and day
+        and day < datetime.now(ZoneInfo("Asia/Kolkata")).date()
+        and not expiry
+        and (request.args.get("rebuild") or "") in _TRUE
+    ):
+        from services.oi_flow_recorder_service import rebuild_past_day
+
+        past = rebuild_past_day(underlying, chart_exchange, day)
+        words = {
+            "rebuilding": f"Rebuilding {day:%d %b} from broker history, a few minutes.",
+            "empty": f"{day:%d %b} could not be rebuilt: the broker has no history for those contracts.",
+            "closed": f"No session on {day:%d %b}.",
+            "too_old": f"{day:%d %b} is too far back to rebuild.",
+            "unknown": f"{underlying} has no options to rebuild.",
+        }
+        if past in words:
+            return jsonify(
+                {"status": "empty", "message": words[past], "rebuilding": past == "rebuilding"}
+            )
     state = None
     if chart_exchange in _CHART_EXCHANGES and not day and not expiry:
         state = request_recording(underlying, chart_exchange)

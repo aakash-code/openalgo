@@ -35,6 +35,7 @@ import math
 import os
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta
 from datetime import time as dtime
 from zoneinfo import ZoneInfo
@@ -344,6 +345,35 @@ def _finite(value) -> float | None:
     return f if math.isfinite(f) else None
 
 
+def chain_legs(chain: dict, quote_exchange: str) -> list[dict]:
+    """The contracts of one option-chain answer, without needing their quotes.
+
+    The history fill asks the chain for its contracts only (with_quotes=False),
+    so a leg carries no open interest or price yet; chain_samples skips such a
+    leg as "no reading", which left every cold fill with no contracts at all
+    (30-Nov-2026: BHEL, 385 missed minutes, 0 filled). History supplies the rest.
+    """
+    legs = []
+    for row in chain.get("chain") or []:
+        strike = _finite(row.get("strike"))
+        if strike is None:
+            continue
+        for side in ("ce", "pe"):
+            leg = row.get(side) or {}
+            if not leg.get("symbol"):
+                continue
+            legs.append(
+                {
+                    "exchange": options_exchange(quote_exchange),
+                    "strike": strike,
+                    "side": side.upper(),
+                    "symbol": leg["symbol"],
+                    "lot_size": int(leg.get("lotsize") or 0) or None,
+                }
+            )
+    return legs
+
+
 def chain_samples(
     chain: dict,
     underlying: str,
@@ -608,27 +638,46 @@ def fill_gaps(now_ist: datetime | None = None) -> int:
         _fill_lock.release()
 
 
-def _fill_underlying(underlying: str, quote_exchange: str, api_key: str, now_ist: datetime) -> int:
+def _fill_underlying(
+    underlying: str,
+    quote_exchange: str,
+    api_key: str,
+    now_ist: datetime,
+    past_day: date | None = None,
+) -> int:
+    """Fill missed minutes of today, or of a whole past session when `past_day` is given."""
     from services.history_service import get_history
     from services.option_chain_service import get_option_chain
 
-    today = now_ist.date()
-    now = now_ist.replace(tzinfo=None)
+    today = past_day or now_ist.date()
     session = session_for(quote_exchange, today)
-    if session is None or now.time() < session[0]:
+    if session is None:
         return 0
-    expiry = nearest_expiry(underlying, quote_exchange, api_key, today)
+    if past_day is None:
+        now = now_ist.replace(tzinfo=None)
+        if now.time() < session[0]:
+            return 0
+    else:
+        # A finished session: every minute of it, as if asked just after the close.
+        now = datetime.combine(today, session[1]) + timedelta(minutes=GAP_SETTLE_MINUTES + 1)
+    # The nearest expiry listed now. For a past day that is the contract the
+    # broker can still serve: an expired weekly has left the symbol master.
+    expiry = nearest_expiry(underlying, quote_exchange, api_key, now_ist.date())
     if not expiry:
         return 0
-    missing = [
-        m
-        for m in missing_minutes(recorded_minutes(underlying, expiry, today), today, now, session)
-        if _gap_tries.get((underlying, m), 0) < GAP_MAX_TRIES
-    ]
+    held = recorded_minutes(underlying, expiry, today)
+    if past_day is None:
+        missing = [
+            m
+            for m in missing_minutes(held, today, now, session)
+            if _gap_tries.get((underlying, m), 0) < GAP_MAX_TRIES
+        ]
+        for m in missing:
+            _gap_tries[(underlying, m)] = _gap_tries.get((underlying, m), 0) + 1
+    else:
+        missing = missing_minutes(held, today, now, session)
     if not missing:
         return 0
-    for m in missing:
-        _gap_tries[(underlying, m)] = _gap_tries.get((underlying, m), 0) + 1
 
     margin = timedelta(minutes=GAP_MARGIN_MINUTES)
     legs = contracts_between(underlying, expiry, today, missing[0] - margin, missing[-1] + margin)
@@ -639,7 +688,7 @@ def _fill_underlying(underlying: str, quote_exchange: str, api_key: str, now_ist
         )
         if not ok:
             return 0
-        legs = chain_samples(chain, underlying, quote_exchange, expiry, now, "backfill")
+        legs = chain_legs(chain, quote_exchange)
 
     day = today.strftime("%Y-%m-%d")
     spot_symbol, spot_exchange = underlying, quote_exchange
@@ -651,9 +700,19 @@ def _fill_underlying(underlying: str, quote_exchange: str, api_key: str, now_ist
         resolved = resolve_underlying_quote(underlying, "MCX")
         if resolved:
             spot_symbol, spot_exchange = resolved
-    ok, spot_body, _ = get_history(
-        spot_symbol, spot_exchange, "1m", day, day, api_key=api_key, background=True
-    )
+    def history(symbol: str, exchange: str):
+        # A past day reads the local options store first (instant once the
+        # nightly fill has run) and keeps what the broker sends; today goes
+        # to the broker as always.
+        if past_day is not None:
+            from services.options_store_service import stored_history
+
+            hit = stored_history(symbol, exchange, "1m", day, day, api_key=api_key, background=True)
+            if hit is not None:
+                return hit
+        return get_history(symbol, exchange, "1m", day, day, api_key=api_key, background=True)
+
+    ok, spot_body, _ = history(spot_symbol, spot_exchange)
     spot_by_minute = {}
     for r in (spot_body.get("data") or []) if ok else []:
         close = _finite(r.get("close"))
@@ -680,20 +739,82 @@ def _fill_underlying(underlying: str, quote_exchange: str, api_key: str, now_ist
             "symbol": leg["symbol"],
             "lot_size": leg["lot_size"],
         }
-        ok, body, _ = get_history(
-            leg["symbol"], leg["exchange"], "1m", day, day, api_key=api_key, background=True
-        )
+        ok, body, _ = history(leg["symbol"], leg["exchange"])
         if ok:
             written += insert_samples(
                 history_samples(body.get("data") or [], base, spot_by_minute, wanted, session)
             )
-        time.sleep(FILL_REST_SECONDS)
+        if body.get("source") != "store":
+            time.sleep(FILL_REST_SECONDS)  # the rest is for the broker, not for a local read
     filled = len(wanted & recorded_minutes(underlying, expiry, today))
     logger.info(
         f"oi_flow: {underlying} {expiry} had {len(missing)} missed minutes, "
         f"filled {filled} from history"
     )
     return written
+
+
+# Past sessions rebuilt from broker history on request (Load Past Sessions on
+# a chart whose underlying was not being recorded that day). One worker, so
+# the rebuilds take their turns in the history queue one day at a time; each
+# (underlying, day) is tried once per process.
+PAST_DAYS_MAX = 10
+_past_states = LockedTTLCache(maxsize=256, ttl=6 * 3600)
+_past_lock = threading.Lock()
+_past_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="oi-flow-past")
+
+
+def rebuild_past_day(underlying: str, chart_exchange: str, day: date) -> str:
+    """Start rebuilding one past session from history. Never raises.
+
+    Answers "rebuilding" (started now or already running), "done", "empty"
+    (tried, nothing the broker could serve), "too_old", "closed" (no session
+    that day), "unknown" (no options by that name) or "off".
+    """
+    try:
+        today = datetime.now(IST).date()
+        if not (today - timedelta(days=PAST_DAYS_MAX * 2) <= day < today):
+            return "too_old"
+        quote_exchange = dict(recorded_underlyings()).get(underlying) or _quote_exchange_for(
+            underlying, chart_exchange
+        )
+        if not quote_exchange:
+            return "unknown"
+        if session_for(quote_exchange, day) is None:
+            return "closed"
+        key = (underlying, day)
+        with _past_lock:
+            state = _past_states.get(key)
+            if state is not None:
+                return state
+            _past_states[key] = "rebuilding"
+        _past_pool.submit(_rebuild_past, underlying, quote_exchange, day)
+        return "rebuilding"
+    except Exception:
+        logger.exception(f"oi_flow: starting a rebuild of {underlying} {day} failed")
+        return "off"
+
+
+def past_day_rebuilding(underlying: str, day: date) -> bool:
+    """Whether a rebuild of that day is running now: its rows are not all in yet."""
+    return _past_states.get((underlying, day)) == "rebuilding"
+
+
+def _rebuild_past(underlying: str, quote_exchange: str, day: date) -> None:
+    key = (underlying, day)
+    written = 0
+    try:
+        api_key = _api_key()
+        if api_key and not stream_registry.should_stop():
+            # insert_samples bumps the record's generation, so the next read of
+            # that day is built fresh; today's views and the market read are
+            # not touched by a past day.
+            written = _fill_underlying(underlying, quote_exchange, api_key, datetime.now(IST), day)
+    except Exception:
+        logger.exception(f"oi_flow: rebuilding {underlying} {day} from history failed")
+    finally:
+        _past_states[key] = "done" if written else "empty"
+        logger.info(f"oi_flow: rebuilt {underlying} {day} from history, {written} rows")
 
 
 def backfill_today(now_ist: datetime | None = None) -> int:
