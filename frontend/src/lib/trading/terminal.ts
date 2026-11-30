@@ -310,6 +310,7 @@ import {
   readProfileSettings,
 } from './profileSettings'
 import { profileSettingsView } from './profileSettingsView'
+import { syncPrimitiveVisibility } from './primitiveVisibility'
 import {
   VOLUME_DEFAULTS,
   volumeAverage,
@@ -2820,7 +2821,12 @@ export class TradingTerminal {
     this.chart.on('paneCollapsed', () => this.storeFoldedPanes())
     // Visibility changes made from the Objects panel stay with the pane on a
     // chart rebuild, just like settings and removal from the canvas legend.
-    this.chart.on('objects:change', () => this.syncIndicators())
+    // Hide does not reach the layers an indicator draws itself
+    // (ctx.addPrimitive): mark them as their indicator is, before the repaint.
+    this.chart.on('objects:change', () => {
+      if (this.chart) syncPrimitiveVisibility(this.chart.indicators())
+      this.syncIndicators()
+    })
     // An indicator that cannot run as set (a Timeframe at or below the chart's,
     // a higher-timeframe history that would not load, or a calc that threw)
     // publishes an error status. Nothing on the canvas shows it, so say it

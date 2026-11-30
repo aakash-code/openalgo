@@ -33,6 +33,8 @@ const HOLD_BREAK = 0.001 // a close this far through counts as broken
 const BREAK_MINUTES = 15 // a day's zone is broken once price stays through it this long
 
 // Short names, shown on the labels and explained in the settings.
+const HOVER_ID = 'confluence-zone:'
+
 export const SOURCES = {
   PW: { name: 'Put wall', weight: 3 },
   CW: { name: 'Call wall', weight: 3 },
@@ -405,6 +407,74 @@ function resolveUnderlying(settings, symbol) {
 
 const fmt = (p) => Number(p).toLocaleString('en-IN', { maximumFractionDigits: 1 })
 
+// The width OI Profile and Writer Flow hold at the pane's right edge, read
+// from the registry they share (globalThis.__oaRightEdge, keyed by the pane).
+// Read only: these labels move left of the strips rather than claiming room,
+// so the two studies' own layout is unchanged. Without this the today labels
+// and the status line printed over the OI bars and the streak labels.
+// What Option Levels holds beside the strips (globalThis.__oaRightLabels):
+// the width of its strike tags, and whether its note takes the bottom line.
+function heldRightLabels(c) {
+  const reg = globalThis.__oaRightLabels
+  const el = c && c.canvas
+  const pane = el && typeof el === 'object' ? el.parentElement : null
+  const holders = reg && pane ? reg.get(pane) : null
+  let width = 0
+  let note = false
+  for (const [, info] of holders ?? []) {
+    width = Math.max(width, Number(info?.width) || 0)
+    note = note || Boolean(info?.note)
+  }
+  return { width, note }
+}
+
+function heldRightEdge(c, rc) {
+  const reg = globalThis.__oaRightEdge
+  const el = c && c.canvas
+  const pane = el && typeof el === 'object' ? el.parentElement : null
+  const holders = reg && pane ? reg.get(pane) : null
+  let px = 0
+  for (const [, widthFor] of holders ?? []) {
+    try {
+      px = Math.max(px, Number(widthFor(rc)) || 0)
+    } catch {
+      // A holder that cannot answer holds nothing this frame.
+    }
+  }
+  return px
+}
+
+// A zone's tooltip box, beside the pointer and kept inside the pane.
+function drawTip(c, rc, x, y, lines) {
+  const dpr = rc.dpr || 1
+  const fontPx = 11
+  const pad = 6
+  c.save()
+  c.font = `${fontPx * dpr}px sans-serif`
+  const w = Math.max(...lines.map((l) => c.measureText(l.text).width / dpr)) + pad * 2
+  const h = lines.length * (fontPx + 4) + pad * 2 - 4
+  // Beside the pointer, flipped to the left near the right edge, kept inside the pane.
+  let left = x + 14
+  if (left + w > rc.plotWidth - 4) left = x - 14 - w
+  left = Math.max(4, left)
+  const top = Math.max(4, Math.min(rc.plotHeight - h - 4, y - h / 2))
+  c.globalAlpha = 0.96
+  c.fillStyle = rc.theme?.background || '#131722'
+  c.strokeStyle = rc.theme?.grid || '#2a2e39'
+  c.lineWidth = dpr
+  c.beginPath()
+  c.roundRect(left * dpr, top * dpr, w * dpr, h * dpr, 4 * dpr)
+  c.fill()
+  c.stroke()
+  c.globalAlpha = 1
+  c.textBaseline = 'top'
+  lines.forEach((l, k) => {
+    c.fillStyle = l.color || rc.theme?.axisText || '#d1d4dc'
+    c.fillText(l.text, (left + pad) * dpr, (top + pad + k * (fontPx + 4)) * dpr)
+  })
+  c.restore()
+}
+
 export default function ({ registerIndicator, nulls }) {
   registerIndicator({
     id: 'confluence-levels',
@@ -525,15 +595,34 @@ export default function ({ registerIndicator, nulls }) {
         }
       }
 
+      let point = null
       const layer = {
         zOrder() {
           return 'top'
+        },
+        hitTest(x, y) {
+          const targets = state.targets || []
+          let best = null
+          for (let k = 0; k < targets.length; k++) {
+            const t = targets[k]
+            if (x < t.x0 || x > t.x1) continue
+            const dy = Math.abs(y - t.y)
+            if (dy > (t.kind === 'label' ? 8 : 4)) continue
+            if (!best || dy < best.dy || (dy === best.dy && t.kind === 'label')) best = { k, dy }
+          }
+          if (!best) return null
+          point = { x, y }
+          return { externalId: `${HOVER_ID}${best.k}`, zOrder: 'top', distance: best.dy }
         },
         draw(c, rc) {
           const settings = ctx.settings()
           const days = ctx.store.days || []
           const dpr = rc.dpr || 1
           const width = rc.plotWidth
+          // Right limit for labels and the note: left of the strips others hold.
+          const others = heldRightLabels(c)
+          const edge = Math.max(width * 0.4, width - heldRightEdge(c, rc))
+          const right = Math.max(width * 0.4, edge - others.width)
           const all = days.flatMap((d) => d.zones)
           const top = Math.max(...all.map((z) => z.score), 1)
           const xOf = (t) => {
@@ -542,6 +631,9 @@ export default function ({ registerIndicator, nulls }) {
           }
           c.save()
           const labels = []
+          // Where each zone sits this frame, for hitTest: its line, and its label box.
+          const targets = []
+          state.targets = targets
           for (const d of days) {
             // Each day's levels over its own bars only, so a day's line stops
             // where the next day's begin.
@@ -577,10 +669,11 @@ export default function ({ registerIndicator, nulls }) {
               c.moveTo(x0 * dpr, y * dpr)
               c.lineTo(x1 * dpr, y * dpr)
               c.stroke()
+              targets.push({ kind: 'line', x0, x1, y, zone: z, today: d.today })
               const codes = settings.codes === false ? '' : `  ${z.codes.join('+')}`
               if (d.today) {
                 const held = z.hold && z.hold.n ? `  held ${z.hold.held}/${z.hold.n}` : ''
-                labels.push({ y, color, text: `${fmt(z.price)}  [${z.score}]${codes}${held}` })
+                labels.push({ y, color, zone: z, text: `${fmt(z.price)}  [${z.score}]${codes}${held}` })
               } else if (x1 - x0 > 70 && taken.every((t) => Math.abs(t - y) >= 11)) {
                 taken.push(y)
                 // A past day: its price and what it did that day, at the day's start.
@@ -602,7 +695,7 @@ export default function ({ registerIndicator, nulls }) {
             labels.map((l) => l.y),
             15,
             8,
-            rc.plotHeight - 26,
+            rc.plotHeight - (others.note ? 40 : 26),
           )
           c.font = `${10 * dpr}px sans-serif`
           c.textBaseline = 'middle'
@@ -613,7 +706,8 @@ export default function ({ registerIndicator, nulls }) {
             const y = l.y
             const w = c.measureText(l.text).width / dpr + 10
             // Right edge, by the price axis: the top left holds the legend.
-            const x = width - 6 - w
+            const x = right - 6 - w
+            targets.push({ kind: 'label', x0: x, x1: x + w, y, zone: l.zone, today: true })
             c.globalAlpha = 0.9
             c.fillStyle = rc.theme?.background || '#131722'
             c.beginPath()
@@ -642,7 +736,22 @@ export default function ({ registerIndicator, nulls }) {
             c.textBaseline = 'bottom'
             c.font = `${11 * dpr}px sans-serif`
             const tw = c.measureText(note).width / dpr
-            c.fillText(note, (width - 8 - tw) * dpr, (rc.plotHeight - 6) * dpr)
+            c.fillText(note, (edge - 8 - tw) * dpr, (rc.plotHeight - (others.note ? 20 : 6)) * dpr)
+          }
+          const hover = typeof rc.hoverId === 'string' ? rc.hoverId : ''
+          const hit = hover.startsWith(HOVER_ID) ? state.targets?.[Number(hover.slice(HOVER_ID.length))] : null
+          if (hit && point) {
+            const z = hit.zone
+            const role = z.role === 'support' ? 'Support' : z.role === 'resistance' ? 'Resistance' : 'Level'
+            const lines = [
+              { text: `${role} ${fmt(z.price)}  (${fmt(z.low)} - ${fmt(z.high)})` },
+              { text: `Score ${z.score}: ${z.codes.length} source${z.codes.length === 1 ? '' : 's'} agree here` },
+              ...z.codes.map((code) => ({ text: `  ${code}  ${SOURCES[code]?.name ?? code}` })),
+            ]
+            if (z.hold && z.hold.n) lines.push({ text: `Held ${z.hold.held} of ${z.hold.n} touches in the days shown` })
+            if (!hit.today && z.outcome) lines.push({ text: `That day: ${z.outcome}` })
+            lines.push({ text: 'Where several kinds of level meet. Not a forecast.' })
+            drawTip(c, rc, point.x, point.y, lines)
           }
           c.restore()
         },

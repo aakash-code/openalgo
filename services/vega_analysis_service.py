@@ -27,6 +27,8 @@ is the only part that talks to the broker.
 from __future__ import annotations
 
 import math
+import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 
@@ -68,7 +70,14 @@ ALLOWED_INTERVALS = ("1m", "3m", "5m", "15m")
 # the current minute is updated from one multi-symbol quote.
 _PAST_HISTORY = LockedTTLCache(maxsize=2048, ttl=6 * 3600)
 LIVE_HISTORY_TTL = 300
-_LIVE_HISTORY = LockedTTLCache(maxsize=1024, ttl=LIVE_HISTORY_TTL)
+# Today's frames are kept for the whole session as (fetched_at, frame). One
+# older than LIVE_HISTORY_TTL is still answered at once and re-pulled in the
+# background (one pull per key at a time), so only the day's very first load
+# waits on the paced broker queue. Before, every frame expired after five
+# minutes and any open after a quiet spell paid the full 12-20 s again.
+_LIVE_HISTORY = LockedTTLCache(maxsize=1024, ttl=18 * 3600)
+_REFRESHING: set = set()
+_REFRESHING_LOCK = threading.Lock()
 # Minutes taken from live quotes since the last full pull, per symbol, so the
 # minutes between two pulls stay on the chart. Replaced whole on every write.
 _LIVE_MINUTES = LockedTTLCache(maxsize=1024, ttl=LIVE_HISTORY_TTL + 120)
@@ -285,16 +294,57 @@ def _history_df(symbol, exchange, interval, start, end, api_key):
     """One symbol's candles as an IST-indexed frame, from the cache when it can."""
     today = datetime.now(IST).strftime("%Y-%m-%d")
     live = end >= today
-    cache = _LIVE_HISTORY if live else _PAST_HISTORY
     key = (symbol, exchange, interval, start, end)
-    hit = cache.get(key)
+    if not live:
+        hit = _PAST_HISTORY.get(key)
+        if hit is not None:
+            return hit.copy()
+        df = _fetch_history(symbol, exchange, interval, start, end, api_key)
+        if df is not None:
+            _PAST_HISTORY[key] = df
+            return df.copy()
+        return None
+
+    hit = _LIVE_HISTORY.get(key)
     if hit is not None:
-        return hit.copy()
+        fetched_at, frame = hit
+        if time.monotonic() - fetched_at >= LIVE_HISTORY_TTL:
+            _refresh_live_later(key, api_key)
+        return frame.copy()
+    return _pull_live(key, api_key)
+
+
+def _pull_live(key, api_key):
+    """Fetch one of today's frames now and keep it; None when the broker has none."""
+    symbol, exchange, interval, start, end = key
     df = _fetch_history(symbol, exchange, interval, start, end, api_key)
-    if df is not None:
-        cache[key] = df
-        return df.copy()
-    return None
+    if df is None:
+        return None
+    _LIVE_HISTORY[key] = (time.monotonic(), df)
+    return df.copy()
+
+
+def _refresh_live_later(key, api_key):
+    """Re-pull a stale frame on the pool, once per key however many ask."""
+    with _REFRESHING_LOCK:
+        if key in _REFRESHING:
+            return
+        _REFRESHING.add(key)
+
+    def run():
+        try:
+            _pull_live(key, api_key)
+        except Exception:
+            logger.exception("Vega analysis: a background history refresh failed")
+        finally:
+            with _REFRESHING_LOCK:
+                _REFRESHING.discard(key)
+
+    try:
+        _FETCH_POOL.submit(run)
+    except RuntimeError:  # pool shut down at exit
+        with _REFRESHING_LOCK:
+            _REFRESHING.discard(key)
 
 
 def _history_many(requests, interval, start, end, api_key):

@@ -122,3 +122,87 @@ def test_nearest_expiry_is_the_first_listed_on_or_after_the_day():
     assert nearest_expiry(listed, date(2026, 12, 1)) == "01DEC26"
     assert nearest_expiry(listed, date(2026, 12, 2)) == "08DEC26"
     assert nearest_expiry(listed, date(2027, 1, 5)) is None
+
+
+# ---------------------------------------------------------------------------
+# Today's history cache: a stale frame is answered at once and refreshed once
+# ---------------------------------------------------------------------------
+
+
+def _today_key():
+    import services.vega_analysis_service as vas
+
+    today = datetime.now(vas.IST).strftime("%Y-%m-%d")
+    return ("NIFTY", "NSE_INDEX", "1m", today, today)
+
+
+def test_a_stale_frame_answers_at_once_and_is_refreshed_once(monkeypatch):
+    import threading
+
+    import pandas as pd
+
+    import services.vega_analysis_service as vas
+
+    key = _today_key()
+    old = pd.DataFrame({"close": [1.0]})
+    new = pd.DataFrame({"close": [2.0]})
+    release = threading.Event()
+    calls = []
+
+    def fetch(*args):
+        calls.append(args)
+        release.wait(5)
+        return new
+
+    monkeypatch.setattr(vas, "_fetch_history", fetch)
+    vas._LIVE_HISTORY.clear()
+    vas._LIVE_HISTORY[key] = (vas.time.monotonic() - vas.LIVE_HISTORY_TTL - 1, old)
+    try:
+        # Three readers while the refresh is still running: all get the old
+        # frame without waiting, and only one broker request is made.
+        for _ in range(3):
+            assert vas._history_df(*key, "k")["close"].iloc[0] == 1.0
+        release.set()
+        for _ in range(50):
+            hit = vas._LIVE_HISTORY.get(key)
+            if hit and hit[1]["close"].iloc[0] == 2.0:
+                break
+            vas.time.sleep(0.05)
+        assert vas._LIVE_HISTORY.get(key)[1]["close"].iloc[0] == 2.0
+        assert len(calls) == 1
+        assert key not in vas._REFRESHING
+    finally:
+        release.set()
+        vas._LIVE_HISTORY.clear()
+
+
+def test_a_fresh_frame_makes_no_request(monkeypatch):
+    import pandas as pd
+
+    import services.vega_analysis_service as vas
+
+    key = _today_key()
+    monkeypatch.setattr(vas, "_fetch_history", lambda *a: pytest.fail("fetched a fresh frame"))
+    vas._LIVE_HISTORY.clear()
+    vas._LIVE_HISTORY[key] = (vas.time.monotonic(), pd.DataFrame({"close": [3.0]}))
+    try:
+        assert vas._history_df(*key, "k")["close"].iloc[0] == 3.0
+    finally:
+        vas._LIVE_HISTORY.clear()
+
+
+def test_the_warm_up_skips_a_holiday_and_loads_a_trading_day(monkeypatch):
+    import services.vega_analysis_service as vas
+    import services.vega_warmup_service as vw
+    import utils.trading_calendar as tc
+
+    seen = []
+    monkeypatch.setattr(vas, "get_vega_analysis", lambda **kw: (seen.append(kw), (True, {}, 200))[1])
+    monkeypatch.setattr("database.auth_db.get_first_available_api_key", lambda: "k")
+
+    monkeypatch.setattr(tc, "is_trading_day", lambda d: False)
+    assert vw.warm_up() is False and seen == []
+
+    monkeypatch.setattr(tc, "is_trading_day", lambda d: True)
+    assert vw.warm_up() is True
+    assert seen[0]["underlying"] == "NIFTY" and seen[0]["method"] == "stockmojo"

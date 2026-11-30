@@ -997,6 +997,15 @@ def setup_environment(app):
                 logger.error(f"Failed to initialize signal summary scheduler: {e}")
 
             try:
+                # Loads today's Vega Analysis at 09:16:30 so the trader's first
+                # open does not wait on 34 paced history requests.
+                from services.vega_warmup_service import init_vega_warmup_scheduler
+
+                init_vega_warmup_scheduler()
+            except Exception:
+                logger.exception("Failed to initialize the Vega Analysis warm-up")
+
+            try:
                 from services.tf_jwt_keepalive_service import init_tf_jwt_keepalive_scheduler
 
                 init_tf_jwt_keepalive_scheduler()
