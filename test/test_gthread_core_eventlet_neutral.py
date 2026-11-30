@@ -59,6 +59,15 @@ def test_the_eventlet_worker_keeps_todays_topology_and_limits():
         assert runtime.worker_class() == "eventlet", runtime.worker_class()
         assert runtime.gthread_active() is False
 
+        # The host this runs on must not decide the answer: inside a container
+        # /.dockerenv (or APP_MODE=standalone) rightly selects "external",
+        # which is Docker's topology, not the eventlet worker's.
+        import os
+        import os.path
+        os.environ.pop("APP_MODE", None)
+        _exists = os.path.exists
+        os.path.exists = lambda p: False if p == "/.dockerenv" else _exists(p)
+
         import websocket_proxy.app_integration as ai
         assert ai.resolve_proxy_mode() == "subprocess"
         assert ai._supervised() is False
