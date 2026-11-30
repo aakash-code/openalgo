@@ -6,6 +6,163 @@ Each release adds a stanza here summarising what changed and who contributed.
 The full notes for a release, with commit SHAs and the reasoning behind each
 fix, live in [docs/releases](releases/).
 
+## [2.0.3.8] - 2026-11-30
+
+### Device Sign-in HTTPS and Diagnostics Release
+
+3 commits since 2.0.3.7, excluding automated frontend build commits and
+including this release. Full notes:
+[version-2.0.3.8-released.md](releases/version-2.0.3.8-released.md).
+Nothing to migrate. Upgrade if device sign-in is on, especially in Docker or
+behind a tunnel.
+
+### Highlights
+
+- A device whose network OpenAlgo cannot tell now needs `https` to sign in or
+  renew its sign-in (#2527).
+- Device sign-in's approvals, sign-outs and settings changes show on Admin,
+  Diagnostics (#2527).
+
+### Fixed
+
+- Device sign-in: plain `http` on `/oauth/device/code` and `/oauth/device/token`
+  is allowed only from the local network. A device classed unknown (Docker's
+  gateway before it is trusted, or a proxy that does not name the device) was
+  allowed too and is now refused with "This server cannot tell which network
+  this device connects from, so it needs its https address. An admin can set
+  Trusted proxies in Admin, Device sign-in." `https`, direct or confirmed by a
+  trusted proxy, works for everyone (#2527).
+- Device sign-in's warnings (approvals, reused sign-in tokens, sign-outs, key
+  replacements, locked confirmations, settings changes) never reached Admin,
+  Diagnostics, which reads `log/errors.jsonl` and took errors only. They now
+  do; other warnings still stay out (#2527).
+- `docs/prd/remote-mcp.md` said device sign-in is on by default; it is off
+  until an admin turns it on.
+
+### Unchanged on purpose
+
+- A device's own sign-out (`/oauth/device/revoke`) stays accepted over plain
+  `http`: by then the token has crossed the network, so refusing would keep it
+  working, and accepting ends the device, including a token someone renewed
+  first (#2527).
+
+### Upgrade notes
+
+- Docker behind the host's nginx: until Trusted proxies is
+  `local,docker_gateway`, phones sign in and renew at the `https` address. A
+  phone that used plain `http` through the gateway is not signed out; it works
+  again once the gateway is trusted or it uses `https`.
+
+### Dependencies
+
+- No dependencies changed.
+
+### Contributors
+
+- **@marketcalls** - the device sign-in HTTPS rule and Diagnostics fixes
+  (#2527), the Remote MCP notes, and the release.
+
+## [2.0.3.7] - 2026-11-30
+
+### Device Sign-in and Chart Sync Release
+
+7 commits since 2.0.3.6, excluding automated frontend build commits and
+including this release; device sign-in and chart sync landed as one squashed
+commit (#2526). Full notes:
+[version-2.0.3.7-released.md](releases/version-2.0.3.7-released.md).
+Run `cd upgrade && uv run migrate_all.py`: it adds the device sign-in and chart
+sync tables (see Upgrade notes below). Device sign-in is off after the upgrade
+until an admin turns it on in **Admin → Device sign-in**. Nothing is added to
+`.env`.
+
+### Highlights
+
+- The OpenAlgo mobile and TV apps sign in with a short code you approve on the
+  web instead of your API key (#2526).
+- Admin → Device sign-in turns it on and off without a restart, and Connected
+  devices signs devices out (#2526).
+- `/trading` syncs its chart setup to signed-in devices (#2526).
+- Master contract refreshes that fail keep the existing symbols for Angel,
+  Zerodha and Fyers (#2515, #2516); Flattrade tick sizes (#2508); the Dhan feed
+  no longer freezes (#2509).
+
+### Added
+
+- **Device sign-in.** The mobile and TV apps sign in with a short code and a
+  QR code instead of the API key (an OAuth 2.0 device authorization grant).
+  The trader approves on the web at `/device`, with a password check within
+  the last 10 minutes, and ticks what the device may do: Market data, Account,
+  Trading (never ticked for you) and Charts. A request from a different network
+  than the approving browser must have its code typed in. The device never sees
+  the API key. Its 15-minute access tokens work on `/api/v1` and on the
+  WebSocket proxy, with rotating refresh tokens kept only as digests keyed to
+  `API_KEY_PEPPER`. Every `/api/v1` endpoint has a permission, and anything
+  unlisted is refused. The API key keeps working as before everywhere else.
+- **Admin → Device sign-in** (`/admin/device-sign-in`): turn device sign-in on
+  or off, allow or stop devices trading, and set trusted proxies and the
+  client IP header. The settings are kept in the database and apply without a
+  restart. Turning it off closes every device's live feed but signs no device
+  out, so they work again when it is turned back on.
+- **Connected devices** (`/devices`): every signed-in device with its
+  permissions and last use, and sign-out for one or all.
+- **Chart sync.** `/trading` saves its chart setup to the server (studies and
+  their settings, chart settings, drawings and OpenScript studies), and a
+  device given Charts reads it each time its app opens. Custom JavaScript
+  indicators stay on the web in this release. Saved setups are checked for
+  credentials before a device can read them.
+- Discovery at `/.well-known/openalgo-device` tells an app whether device
+  sign-in is on, off or not ready, and where to sign in.
+
+### Upgrade notes
+
+- Run `cd upgrade && uv run migrate_all.py`. `migrate_device_auth.py` is
+  required and the upgrade stops if it fails; `migrate_chart_sync.py` is not,
+  because OpenAlgo creates its tables at startup. Both only add tables.
+- Inside Docker behind the installer's nginx, Admin → Device sign-in offers to
+  trust the Docker gateway with one button; until then every device appears
+  to come from the gateway's address.
+- `.env` lines `DEVICE_AUTH_ENABLED`, `DEVICE_AUTH_WRITE_ENABLED`,
+  `DEVICE_AUTH_TRUSTED_PROXIES` and `DEVICE_AUTH_CLIENT_IP_HEADER` from a
+  pre-release build are ignored and may be deleted.
+
+### Changed
+
+- A password change or reset, on the web or with
+  `upgrade/reset_admin_password.py`, signs out every device.
+  `upgrade/rotate_pepper.py` does too, because device sign-ins are keyed to the
+  pepper.
+- The order logs never store an API key.
+- The installers write `http2 on;` on nginx 1.25.1 and later, so `nginx -t`
+  no longer prints a deprecation warning for each site (#2519).
+
+### Fixed
+
+- Angel: a failed master contract download keeps the existing symbols and
+  reports error; CDS, MCX and BFO option strikes keep their decimals, and CDS
+  tick sizes are right (USDINR 0.0025 read as 250) (#2515).
+- Zerodha and Fyers: a failed master contract refresh keeps the existing
+  symbols and reports error; Fyers no longer stores a blank expiry for 46
+  older indices (#2516).
+- Flattrade: tick sizes come from Shoonya's symbol files, so a contract that
+  ticks in 0.10 is no longer offered prices Flattrade rejects (#2508).
+- Dhan: a padding packet shorter than its header no longer freezes the feed
+  (#2509, issue #2502).
+
+### Dependencies
+
+- No dependencies changed.
+
+### Contributors
+
+- **@marketcalls** - device sign-in, Admin → Device sign-in, Connected devices
+  and chart sync (#2526), and the release.
+- **@Kalaiviswa** - Flattrade tick sizes (#2508), Angel (#2515), and Zerodha
+  and Fyers (#2516) master contracts.
+- **@santhiprakash (Santhi Prakash)** - the Dhan feed parser (#2509, issue
+  #2502).
+- **@aravindgandavadi (Aravind Gandavadi)** - the nginx HTTP/2 directive
+  (#2519).
+
 ## [2.0.3.6] - 2026-11-26
 
 ### OpenScript Timeframes and Sandbox Charges Release

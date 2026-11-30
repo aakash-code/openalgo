@@ -25,6 +25,8 @@ const ResetPassword = lazy(() => import('@/pages/ResetPassword'))
 const Download = lazy(() => import('@/pages/Download'))
 const ServerError = lazy(() => import('@/pages/ServerError'))
 const RateLimited = lazy(() => import('@/pages/RateLimited'))
+// Device sign-in: the approval page a device's link opens (outside Layout, for phones)
+const DeviceApprove = lazy(() => import('@/pages/DeviceApprove'))
 const NotFound = lazy(() => import('@/pages/NotFound'))
 
 // Broker auth
@@ -48,6 +50,7 @@ const AgentConfig = lazy(() => import('@/pages/agent/AgentConfig'))
 const Profile = lazy(() => import('@/pages/Profile'))
 const MasterContract = lazy(() => import('@/pages/MasterContract'))
 const ActionCenter = lazy(() => import('@/pages/ActionCenter'))
+const ConnectedDevices = lazy(() => import('@/pages/ConnectedDevices'))
 
 // Platform pages
 const Platforms = lazy(() => import('@/pages/Platforms'))
@@ -155,6 +158,7 @@ const Holidays = lazy(() => import('@/pages/admin/Holidays'))
 const MarketTimings = lazy(() => import('@/pages/admin/MarketTimings'))
 const Diagnostics = lazy(() => import('@/pages/admin/Diagnostics'))
 const RemoteMcp = lazy(() => import('@/pages/admin/RemoteMcp'))
+const DeviceSignIn = lazy(() => import('@/pages/admin/DeviceSignIn'))
 
 // Telegram pages
 const TelegramIndex = lazy(() => import('@/pages/telegram/TelegramIndex'))
@@ -199,6 +203,9 @@ function App() {
               <Route path="/download" element={<Download />} />
               <Route path="/error" element={<ServerError />} />
               <Route path="/rate-limited" element={<RateLimited />} />
+              {/* Device sign-in approval: public, so a signed-out phone keeps its
+                  code through the login and comes back here. */}
+              <Route path="/device" element={<DeviceApprove />} />
 
               {/* Broker auth routes */}
               <Route path="/broker" element={<BrokerSelect />} />
@@ -317,6 +324,7 @@ function App() {
                 <Route path="/admin/timings" element={<MarketTimings />} />
                 <Route path="/admin/diagnostics" element={<Diagnostics />} />
                 <Route path="/admin/remote-mcp" element={<RemoteMcp />} />
+                <Route path="/admin/device-sign-in" element={<DeviceSignIn />} />
                 {/* Phase 7: Telegram */}
                 <Route path="/telegram" element={<TelegramIndex />} />
                 <Route path="/telegram/config" element={<TelegramConfig />} />
@@ -338,6 +346,8 @@ function App() {
                 <Route path="/profile" element={<Profile />} />
                 <Route path="/master-contract" element={<MasterContract />} />
                 <Route path="/action-center" element={<ActionCenter />} />
+                {/* Device sign-in: phones and TVs signed in with a code */}
+                <Route path="/devices" element={<ConnectedDevices />} />
               </Route>
 
               {/* Full-width protected routes */}
