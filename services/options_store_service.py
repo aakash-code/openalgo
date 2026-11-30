@@ -22,6 +22,20 @@ Two parts:
 
 OPTIONS_STORE_ENABLED=false turns both off: the read path then answers
 nothing and every caller goes to the broker as before.
+
+Limits (all in .env):
+
+* OPTIONS_STORE_UNDERLYINGS: the underlyings the nightly fill covers, e.g.
+  "NIFTY:NSE_INDEX,BANKNIFTY:NSE_INDEX". Blank: the Writer Flow recorder's
+  list. OPTIONS_STORE_INCLUDE_CHARTED=true adds the ones charted or analysed today.
+* OPTIONS_STORE_MAX_CONTRACTS (400): at most this many contracts a night, the
+  spot and futures first, then the strikes nearest the money.
+* OPTIONS_STORE_KEEP_DAYS (60): days kept; older ones the store added are deleted.
+* OPTIONS_STORE_MAX_MB (5000): above this the oldest stored days go first.
+
+Only data the store itself added is ever deleted: every contract-day it
+stores is recorded in options_store_days, and nothing else in Historify (a
+trader's own downloads) is touched.
 """
 
 from __future__ import annotations
@@ -83,6 +97,141 @@ def note_underlying(underlying: str, quote_exchange: str) -> None:
     """Remember that `underlying` was looked at today, so tonight's fill includes it."""
     if underlying and quote_exchange:
         _asked[(underlying.upper(), quote_exchange.upper())] = today_ist()
+
+
+# ------------------------------------------------------------ ownership
+
+
+def _owned_table(conn) -> None:
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS options_store_days (
+            symbol   VARCHAR NOT NULL,
+            exchange VARCHAR NOT NULL,
+            day      DATE NOT NULL,
+            PRIMARY KEY (symbol, exchange, day)
+        )
+        """
+    )
+
+
+def _mark_owned(pairs: list[tuple[str, str]], days: list[date]) -> None:
+    """Record that the store added these contract-days (so it may delete them later)."""
+    from database import historify_db as hdb
+
+    rows = [(s.upper(), e.upper(), d) for s, e in pairs for d in days]
+    if not rows:
+        return
+
+    @hdb._serialized_write
+    def write():
+        with hdb.get_connection() as conn:
+            _owned_table(conn)
+            conn.executemany(
+                "INSERT INTO options_store_days VALUES (?, ?, ?) ON CONFLICT DO NOTHING", rows
+            )
+
+    try:
+        write()
+    except Exception:
+        logger.exception("options store: recording stored days failed")
+
+
+def _delete_owned_days(cutoff: date | None = None, oldest: int | None = None) -> int:
+    """Delete stored candles of owned days before `cutoff`, or the `oldest` owned days."""
+    from database import historify_db as hdb
+
+    @hdb._serialized_write
+    def write() -> int:
+        with hdb.get_connection() as conn:
+            _owned_table(conn)
+            if cutoff is not None:
+                days = [
+                    r[0]
+                    for r in conn.execute(
+                        "SELECT DISTINCT day FROM options_store_days WHERE day < ? ORDER BY day",
+                        [cutoff],
+                    ).fetchall()
+                ]
+            else:
+                days = [
+                    r[0]
+                    for r in conn.execute(
+                        "SELECT DISTINCT day FROM options_store_days ORDER BY day LIMIT ?",
+                        [oldest or 1],
+                    ).fetchall()
+                ]
+            removed = 0
+            for d in days:
+                lo, hi = _epoch_range(d, d)
+                before = conn.execute("SELECT count(*) FROM market_data").fetchone()[0]
+                conn.execute(
+                    """
+                    DELETE FROM market_data
+                    WHERE interval = '1m' AND timestamp BETWEEN ? AND ?
+                      AND (symbol, exchange) IN (
+                        SELECT symbol, exchange FROM options_store_days WHERE day = ?
+                      )
+                    """,
+                    [lo, hi, d],
+                )
+                removed += before - conn.execute("SELECT count(*) FROM market_data").fetchone()[0]
+                conn.execute("DELETE FROM options_store_days WHERE day = ?", [d])
+            return removed
+
+    return write()
+
+
+def _store_mb() -> float:
+    """Megabytes the store's own rows take, by their share of the Historify file."""
+    from database import historify_db as hdb
+
+    try:
+        size = os.path.getsize(hdb.get_db_path())
+        with hdb.get_connection() as conn:
+            _owned_table(conn)
+            total = conn.execute("SELECT count(*) FROM market_data").fetchone()[0] or 0
+            owned = (
+                conn.execute(
+                    """
+                SELECT count(*) FROM market_data m
+                JOIN options_store_days o
+                  ON m.symbol = o.symbol AND m.exchange = o.exchange
+                 AND CAST(to_timestamp(m.timestamp) AS DATE) = o.day
+                WHERE m.interval = '1m'
+                """
+                ).fetchone()[0]
+                or 0
+            )
+        return size / 1e6 * (owned / total) if total else 0.0
+    except Exception:
+        logger.exception("options store: measuring its size failed")
+        return 0.0
+
+
+def prune(today: date | None = None) -> dict:
+    """Apply the keep-days and size limits. Never raises; returns what it did."""
+    out = {"expired_rows": 0, "size_rows": 0, "mb": 0.0}
+    if not enabled():
+        return out
+    try:
+        today = today or today_ist()
+        keep = _int_env("OPTIONS_STORE_KEEP_DAYS", 60, 1, 3650)
+        out["expired_rows"] = _delete_owned_days(cutoff=today - timedelta(days=keep))
+        cap = _int_env("OPTIONS_STORE_MAX_MB", 5000, 50, 500000)
+        for _ in range(400):  # one oldest day at a time, bounded
+            mb = _store_mb()
+            out["mb"] = round(mb, 1)
+            if mb <= cap:
+                break
+            removed = _delete_owned_days(oldest=1)
+            out["size_rows"] += removed
+            if not removed:
+                break
+        logger.info(f"options store: limits applied {out}")
+    except Exception:
+        logger.exception("options store: applying its limits failed")
+    return out
 
 
 # ---------------------------------------------------------------- read path
@@ -213,7 +362,8 @@ def stored_history(
             if not ok:
                 return ok, body, status
             rows = body.get("data") or []
-            _store_rows(sym, exch, rows, missing)
+            if _store_rows(sym, exch, rows, missing):
+                _mark_owned([(sym, exch)], missing)
             held = _stored_days(sym, exch, start, end)
             for d in missing:
                 if d not in held:
@@ -228,17 +378,35 @@ def stored_history(
 
 
 def _underlyings() -> list[tuple[str, str]]:
-    """Recorded, charted or analysed today: (underlying, quote exchange)."""
-    from services.oi_flow_recorder_service import recorded_underlyings
+    """The nightly fill's underlyings, in priority order: (underlying, quote exchange).
+
+    OPTIONS_STORE_UNDERLYINGS if set, else the Writer Flow recorder's list;
+    plus those charted or analysed today only with OPTIONS_STORE_INCLUDE_CHARTED=true.
+    """
+    from services.oi_flow_recorder_service import configured_underlyings, recorded_underlyings
 
     seen: dict[str, str] = {}
-    for u, q in recorded_underlyings():
-        seen.setdefault(u, q)
-    today = today_ist()
-    for (u, q), day in list(_asked.items()):
-        if day == today:
+    raw = os.getenv("OPTIONS_STORE_UNDERLYINGS", "").strip().strip("'\"")
+    if raw:
+        for item in raw.split(","):
+            name, _, exch = item.strip().partition(":")
+            if name.strip():
+                seen.setdefault(name.strip().upper(), (exch or "NSE_INDEX").strip().upper())
+    else:
+        for u, q in configured_underlyings():
             seen.setdefault(u, q)
-    return sorted(seen.items())
+    if os.getenv("OPTIONS_STORE_INCLUDE_CHARTED", "").strip().strip("'\"").lower() in (
+        "1",
+        "true",
+        "yes",
+    ):
+        for u, q in recorded_underlyings():
+            seen.setdefault(u, q)
+        today = today_ist()
+        for (u, q), day in list(_asked.items()):
+            if day == today:
+                seen.setdefault(u, q)
+    return list(seen.items())
 
 
 def _contracts(underlying: str, quote_exchange: str, api_key: str) -> list[dict]:
@@ -264,9 +432,16 @@ def _contracts(underlying: str, quote_exchange: str, api_key: str) -> list[dict]
             underlying, quote_exchange, expiry, strikes, api_key, with_quotes=False
         )
         if ok:
+            spot = chain.get("underlying_ltp") or 0
+            legs = sorted(
+                chain_legs(chain, quote_exchange),
+                key=lambda leg: abs(leg["strike"] - spot) if spot else 0,
+            )
+            # Rank within this underlying (0 = nearest the money), so the
+            # nightly cap is shared fairly between a 26000 index and a 430 stock.
             out.extend(
-                {"symbol": leg["symbol"], "exchange": leg["exchange"]}
-                for leg in chain_legs(chain, quote_exchange)
+                {"symbol": leg["symbol"], "exchange": leg["exchange"], "atm_gap": n // 2}
+                for n, leg in enumerate(legs)
             )
     return out
 
@@ -293,8 +468,19 @@ def run_nightly(day: date | None = None, only_mcx: bool | None = None) -> str | 
             except Exception:
                 logger.exception(f"options store: listing {underlying} contracts failed")
         unique = list({(s["symbol"], s["exchange"]): s for s in symbols}.values())
+        # The broker allowance: at most OPTIONS_STORE_MAX_CONTRACTS a night.
+        # Spot and futures first (every indicator needs them), then the
+        # strikes nearest the money, across underlyings in priority order.
+        cap = _int_env("OPTIONS_STORE_MAX_CONTRACTS", 400, 10, 5000)
+        if len(unique) > cap:
+            base = [s for s in unique if "atm_gap" not in s]
+            opts = sorted((s for s in unique if "atm_gap" in s), key=lambda s: s["atm_gap"])
+            unique = (base + opts)[:cap]
+            logger.info(f"options store: nightly fill capped at {cap} contracts")
+        unique = [{"symbol": s["symbol"], "exchange": s["exchange"]} for s in unique]
         if not unique:
             return None
+        _mark_owned([(s["symbol"], s["exchange"]) for s in unique], [day])
         ok, body, _ = create_and_start_job(
             "option_chain",
             unique,
@@ -372,6 +558,9 @@ def init_options_store_scheduler() -> None:
             CronTrigger(hour=23, minute=58, timezone=IST),
             id=NIGHTLY_MCX_JOB_ID,
             **common,
+        )
+        scheduler.add_job(
+            prune, CronTrigger(hour=6, minute=30, timezone=IST), id="options_store_prune", **common
         )
         scheduler.add_job(
             _catch_up,

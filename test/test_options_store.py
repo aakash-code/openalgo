@@ -153,3 +153,98 @@ def test_get_history_uses_the_store_only_when_asked(monkeypatch):
     monkeypatch.setenv("HISTORY_PREFER_STORE", "true")
     ok, body, _ = hs.get_history("BHEL", "NSE", "1m", "2026-11-27", "2026-11-27", api_key="nokey")
     assert ok and body["source"] == "store" and len(seen) == 1
+
+
+# ------------------------------------------------------------------- limits
+
+
+def _put(symbol, exchange, day, n=3):
+    import pandas as pd
+
+    hdb.upsert_market_data(pd.DataFrame(candles(day, n)), symbol, exchange, "1m")
+
+
+def _rows(symbol, exchange, day):
+    lo, hi = store._epoch_range(day, day)
+    df = hdb.get_ohlcv(symbol, exchange, "1m", lo, hi)
+    return 0 if df is None else len(df)
+
+
+def test_old_days_the_store_added_are_deleted_and_nothing_else(monkeypatch):
+    monkeypatch.setenv("OPTIONS_STORE_KEEP_DAYS", "10")
+    old, recent = date(2026, 10, 1), date(2026, 11, 27)
+    _put("NIFTY01DEC2625800CE", "NFO", old)
+    _put("NIFTY01DEC2625800CE", "NFO", recent)
+    store._mark_owned([("NIFTY01DEC2625800CE", "NFO")], [old, recent])
+    # A trader's own Historify download of the same contract and day: never touched.
+    _put("NIFTY01DEC2626000CE", "NFO", old)
+    out = store.prune(today=date(2026, 11, 30))
+    assert out["expired_rows"] == 3
+    assert _rows("NIFTY01DEC2625800CE", "NFO", old) == 0
+    assert _rows("NIFTY01DEC2625800CE", "NFO", recent) == 3
+    assert _rows("NIFTY01DEC2626000CE", "NFO", old) == 3
+
+
+def test_over_the_size_cap_the_oldest_stored_days_go_first(monkeypatch):
+    monkeypatch.setenv("OPTIONS_STORE_KEEP_DAYS", "3650")
+    days = [date(2026, 11, 25), date(2026, 11, 26), date(2026, 11, 27)]
+    for d in days:
+        _put("BHEL", "NSE", d)
+    store._mark_owned([("BHEL", "NSE")], days)
+    # Pretend each stored day weighs 100 MB, against a 150 MB cap.
+    monkeypatch.setenv("OPTIONS_STORE_MAX_MB", "150")
+
+    def mb():
+        with hdb.get_connection() as conn:
+            return 100.0 * conn.execute("SELECT count(DISTINCT day) FROM options_store_days").fetchone()[0]
+
+    monkeypatch.setattr(store, "_store_mb", mb)
+    store.prune(today=date(2026, 11, 30))
+    assert [_rows("BHEL", "NSE", d) for d in days] == [0, 0, 3]
+
+
+def test_a_broker_miss_stored_by_the_read_path_is_owned(broker):
+    store.stored_history("BHEL", "NSE", "1m", "2026-11-27", "2026-11-27")
+    with hdb.get_connection() as conn:
+        owned = conn.execute("SELECT symbol, exchange, day FROM options_store_days").fetchall()
+    assert owned == [("BHEL", "NSE", DAY)]
+
+
+def test_the_nightly_fill_covers_only_the_listed_underlyings(monkeypatch):
+    import services.oi_flow_recorder_service as rec
+
+    monkeypatch.setattr(rec, "configured_underlyings", lambda: [("NIFTY", "NSE_INDEX")])
+    monkeypatch.setattr(rec, "recorded_underlyings", lambda: [("NIFTY", "NSE_INDEX"), ("BHEL", "NSE")])
+    store.note_underlying("LUPIN", "NSE")
+    monkeypatch.delenv("OPTIONS_STORE_UNDERLYINGS", raising=False)
+    monkeypatch.delenv("OPTIONS_STORE_INCLUDE_CHARTED", raising=False)
+    assert store._underlyings() == [("NIFTY", "NSE_INDEX")]
+    monkeypatch.setenv("OPTIONS_STORE_UNDERLYINGS", "SENSEX:BSE_INDEX")
+    assert store._underlyings() == [("SENSEX", "BSE_INDEX")]
+    monkeypatch.setenv("OPTIONS_STORE_INCLUDE_CHARTED", "true")
+    assert [u for u, _ in store._underlyings()] == ["SENSEX", "NIFTY", "BHEL", "LUPIN"]
+
+
+def test_the_nightly_fill_is_capped_nearest_the_money_first(monkeypatch):
+    import services.historify_service as hsvc
+
+    monkeypatch.setattr(store, "_underlyings", lambda: [("NIFTY", "NSE_INDEX"), ("BHEL", "NSE")])
+    contracts = {
+        "NIFTY": [{"symbol": "NIFTY", "exchange": "NSE_INDEX"}]
+        + [{"symbol": f"N{k}", "exchange": "NFO", "atm_gap": k} for k in range(5)],
+        "BHEL": [{"symbol": "BHEL", "exchange": "NSE"}]
+        + [{"symbol": f"B{k}", "exchange": "NFO", "atm_gap": k} for k in range(5)],
+    }
+    monkeypatch.setattr(store, "_contracts", lambda u, q, k: contracts[u])
+    monkeypatch.setattr("database.auth_db.get_first_available_api_key", lambda: "k")
+    sent = {}
+
+    def job(kind, symbols, *a, **k):
+        sent["symbols"] = [s["symbol"] for s in symbols]
+        return True, {"job_id": "j"}, 200
+
+    monkeypatch.setattr(hsvc, "create_and_start_job", job)
+    monkeypatch.setenv("OPTIONS_STORE_MAX_CONTRACTS", "10")
+    assert store.run_nightly(DAY) == "j"
+    assert sent["symbols"][:2] == ["NIFTY", "BHEL"]
+    assert sorted(sent["symbols"][2:]) == sorted(["N0", "B0", "N1", "B1", "N2", "B2", "N3", "B3"])
