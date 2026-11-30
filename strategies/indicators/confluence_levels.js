@@ -447,12 +447,15 @@ function heldRightEdge(c, rc) {
 // A zone's tooltip box, beside the pointer and kept inside the pane.
 function drawTip(c, rc, x, y, lines) {
   const dpr = rc.dpr || 1
-  const fontPx = 11
-  const pad = 6
+  // A short pane gets a tighter box, so the whole tooltip stays inside it.
+  const tight = lines.length * 15 + 8 > rc.plotHeight - 8
+  const fontPx = tight ? 9 : 11
+  const lineGap = tight ? 1 : 4
+  const pad = tight ? 3 : 6
   c.save()
   c.font = `${fontPx * dpr}px sans-serif`
   const w = Math.max(...lines.map((l) => c.measureText(l.text).width / dpr)) + pad * 2
-  const h = lines.length * (fontPx + 4) + pad * 2 - 4
+  const h = lines.length * (fontPx + lineGap) + pad * 2 - lineGap
   // Beside the pointer, flipped to the left near the right edge, kept inside the pane.
   let left = x + 14
   if (left + w > rc.plotWidth - 4) left = x - 14 - w
@@ -470,7 +473,7 @@ function drawTip(c, rc, x, y, lines) {
   c.textBaseline = 'top'
   lines.forEach((l, k) => {
     c.fillStyle = l.color || rc.theme?.axisText || '#d1d4dc'
-    c.fillText(l.text, (left + pad) * dpr, (top + pad + k * (fontPx + 4)) * dpr)
+    c.fillText(l.text, (left + pad) * dpr, (top + pad + k * (fontPx + lineGap)) * dpr)
   })
   c.restore()
 }
@@ -746,7 +749,10 @@ export default function ({ registerIndicator, nulls }) {
             const lines = [
               { text: `${role} ${fmt(z.price)}  (${fmt(z.low)} - ${fmt(z.high)})` },
               { text: `Score ${z.score}: ${z.codes.length} source${z.codes.length === 1 ? '' : 's'} agree here` },
-              ...z.codes.map((code) => ({ text: `  ${code}  ${SOURCES[code]?.name ?? code}` })),
+              ...z.codes.map((code) => {
+                const name = SOURCES[code]?.name
+                return { text: name && name !== code ? `  ${code}  ${name}` : `  ${code}` }
+              }),
             ]
             if (z.hold && z.hold.n) lines.push({ text: `Held ${z.hold.held} of ${z.hold.n} touches in the days shown` })
             if (!hit.today && z.outcome) lines.push({ text: `That day: ${z.outcome}` })
