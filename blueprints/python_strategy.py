@@ -647,7 +647,10 @@ STRATEGY_MEMORY_LIMIT_MB = int(os.environ.get("STRATEGY_MEMORY_LIMIT_MB", "1024"
 STRATEGY_CPU_TIME_LIMIT_SEC = 3600  # Max CPU time (1 hour) - resets on each run
 # The file descriptor and process limits set_resource_limits applies.
 STRATEGY_NOFILE_LIMIT = 256
-STRATEGY_NPROC_LIMIT = 256
+# Counted by the kernel per user across the machine, so the app's own threads
+# and those of a second instance running as the same user share it. 256 left
+# a strategy no thread at all on a server with two instances (30-Nov-2026).
+STRATEGY_NPROC_LIMIT = 4096
 
 
 def apply_strategy_limits_env(env: dict) -> dict:
@@ -746,9 +749,14 @@ def set_resource_limits():
         except (OSError, ValueError) as e:
             logger.debug(f"Could not set file descriptor limit: {e}")
 
-        # Limit number of processes - prevents fork bombs
+        # Limit number of processes - prevents fork bombs. The kernel counts
+        # this per user across the whole machine, not per strategy: every
+        # thread of the app itself (and of a second OpenAlgo instance running
+        # as the same user) counts against it. At 256 a strategy on a server
+        # with two instances could not start a thread at all (30-Nov-2026:
+        # OpenBLAS failed at import and a running script died mid-session).
         try:
-            resource.setrlimit(resource.RLIMIT_NPROC, (256, 256))
+            resource.setrlimit(resource.RLIMIT_NPROC, (STRATEGY_NPROC_LIMIT, STRATEGY_NPROC_LIMIT))
         except (OSError, ValueError) as e:
             logger.debug(f"Could not set process limit: {e}")
 
