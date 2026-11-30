@@ -162,6 +162,9 @@ type DrawingControllerInstance = InstanceType<typeof DrawingController>
 /** The document a pane holds when it has nothing drawn. A fresh one each time, never shared. */
 const emptyDrawings = (): DrawingsDocument => ({ version: 2, drawings: [] })
 
+/** How long after the chart opens the full indicator catalogue is imported (see completeIndicatorCatalogue). */
+const CATALOGUE_DELAY_MS = 15_000
+
 /**
  * Whether a stored value is already the 2.0 document. A 1.9.x save is a bare
  * array; anything else is garbage. The entries are not inspected: the tier's
@@ -4085,8 +4088,15 @@ export class TradingTerminal {
     // Called on the global itself: a browser refuses requestIdleCallback detached
     // from window with an illegal invocation.
     const host = globalThis as { requestIdleCallback?: (cb: () => void) => number }
-    if (typeof host.requestIdleCallback === 'function') host.requestIdleCallback(run)
-    else setTimeout(run, 0)
+    const whenIdle = () => {
+      if (typeof host.requestIdleCallback === 'function') host.requestIdleCallback(run)
+      else run()
+    }
+    // Not at the first idle moment: a folder of ~500 modules imported then
+    // competed with the restored indicators' own first data loads (their
+    // option histories), on the same connections and main thread. Opening the
+    // picker earlier still loads everything at once (indicatorCatalog).
+    setTimeout(whenIdle, CATALOGUE_DELAY_MS)
   }
 
   /** Restore sources before the evaluator validates their saved identities. */
