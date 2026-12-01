@@ -148,18 +148,77 @@ def test_interval_parser_handles_seconds():
 
 def test_resample_to_second_bars(lake):
     # 60 ticks, one per second, spanning one UTC minute.
-    base = int(datetime(2026, 11, 18, 4, 0, tzinfo=timezone.utc).timestamp() * 1000)
+    base = int(datetime(2026, 11, 18, 4, 0, tzinfo=UTC).timestamp() * 1000)
     rows = [
         lake.row_from_tick(
-            "X", "NFO", "NIFTY",
-            {"ltp": 100.0 + (i % 5), "volume": 1000 + i * 2, "oi": 5000 + i,
-             "ltt": base + i * 1000, "timestamp": base + i * 1000},
+            "X",
+            "NFO",
+            "NIFTY",
+            {
+                "ltp": 100.0 + (i % 5),
+                "volume": 1000 + i * 2,
+                "oi": 5000 + i,
+                "ltt": base + i * 1000,
+                "timestamp": base + i * 1000,
+            },
             date(2026, 11, 18),
         )
         for i in range(60)
     ]
     lake.write_batch(rows)
     s = base // 1000
-    assert len(lake.get_ohlcv("X", "NFO", "5s", s - 5, s + 120)) == 12   # 60 / 5
-    assert len(lake.get_ohlcv("X", "NFO", "15s", s - 5, s + 120)) == 4   # 60 / 15
+    assert len(lake.get_ohlcv("X", "NFO", "5s", s - 5, s + 120)) == 12  # 60 / 5
+    assert len(lake.get_ohlcv("X", "NFO", "15s", s - 5, s + 120)) == 4  # 60 / 15
     assert len(lake.get_ohlcv("X", "NFO", "1m", s - 5, s + 120)) == 1
+
+
+# --- a read never meets a file still being written (1-Dec-2026) -------------
+
+
+def test_a_half_written_compaction_file_is_not_read(lake, monkeypatch):
+    """The 1-Dec-2026 error: a history read during compaction met the temp file."""
+    import os
+
+    base = int(datetime(2026, 11, 18, 4, 0, tzinfo=UTC).timestamp() * 1000)
+    for k in range(2):
+        _write_minute(lake, "NIFTY18NOV2524000CE", base + k * 60000, 10)
+    seen = []
+    real_replace = os.replace
+
+    def replace(src, dst):
+        # Mid-compaction, before the rename: a reader must still get the rows.
+        if str(dst).endswith("compacted.parquet"):
+            with open(src, "r+b") as f:  # as if the copy were still writing it
+                f.truncate(10)
+            seen.append(len(lake.query_ticks("NIFTY18NOV2524000CE", "2026-11-18", "2026-11-18")))
+            raise OSError("stop before the rename")
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(ts.os, "replace", replace)
+    assert lake.compact_day("2026-11-18") == 0
+    # The read ran and did not raise on the half-written file.
+    assert len(seen) == 1
+
+
+def test_part_files_appear_whole_and_strays_are_cleared(lake):
+    import glob
+    import os
+
+    base = int(datetime(2026, 11, 18, 4, 0, tzinfo=UTC).timestamp() * 1000)
+    _write_minute(lake, "NIFTY18NOV2524000CE", base, 5)
+    under = _part_dir(lake)
+    assert glob.glob(os.path.join(under, "*.tmp")) == []
+    with open(os.path.join(under, "part-cutoff.parquet.tmp"), "wb") as f:
+        f.write(b"PAR")  # a write a restart cut off
+    assert len(lake.query_ticks("NIFTY18NOV2524000CE", "2026-11-18", "2026-11-18")) == 5
+    lake.compact_day("2026-11-18")
+    assert glob.glob(os.path.join(under, "*.tmp")) == []
+
+
+def _part_dir(lake):
+    import glob
+    import os
+
+    return glob.glob(os.path.join(os.environ["TICKS_DATA_DIR"], "date=2026-11-18", "underlying=*"))[
+        0
+    ]

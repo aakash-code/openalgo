@@ -303,7 +303,11 @@ def write_batch(rows: list[dict]) -> int:
             _seq += 1
             stamp = datetime.now().strftime("%H%M%S")
             path = os.path.join(part_dir, f"part-{stamp}-{_seq:05d}.parquet")
-            pq.write_table(table, path, compression=_compression())
+            # Written under a name readers' *.parquet glob does not match, then
+            # renamed into place (atomic), so a read never meets half a file.
+            tmp = f"{path}.tmp"
+            pq.write_table(table, tmp, compression=_compression())
+            os.replace(tmp, path)
             written += len(group)
         except Exception:
             logger.exception(
@@ -515,12 +519,21 @@ def compact_day(trade_date: str) -> int:
         return 0
     compacted = 0
     for under_dir in sorted(_glob.glob(os.path.join(day_dir, "underlying=*"))):
+        # A write cut off by a restart leaves its .tmp behind; nothing reads it.
+        for stray in _glob.glob(os.path.join(under_dir, "*.tmp")):
+            try:
+                os.remove(stray)
+            except OSError:
+                pass
         parts = _glob.glob(os.path.join(under_dir, "*.parquet"))
         if len(parts) <= 1 and any(p.endswith("compacted.parquet") for p in parts):
             continue
         if not parts:
             continue
-        tmp = os.path.join(under_dir, "compacted.tmp.parquet")
+        # Not "*.parquet": readers glob that, and on 1-Dec-2026 a history
+        # read during compaction met "compacted.tmp.parquet" half-written
+        # ("too small to be a Parquet file").
+        tmp = os.path.join(under_dir, "compacted.parquet.tmp")
         src_glob = os.path.join(under_dir, "*.parquet")
         try:
             with _duck() as conn:
