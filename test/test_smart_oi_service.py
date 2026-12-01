@@ -114,3 +114,41 @@ def test_the_recorder_asks_for_the_whole_chain_only_when_told(monkeypatch):
     assert rec.recorded_strikes() == 15
     monkeypatch.setenv("OI_FLOW_RECORD_FULL_CHAIN", "true")
     assert rec.recorded_strikes() == rec.FULL_CHAIN_STRIKES
+
+
+def test_minutes_taken_from_the_feed_are_windowed_like_live_ones():
+    chain = [24000.0 + 50 * i for i in range(80)]
+    rows = chain_minute(1, 25966.0, chain, source="feed")
+    assert len({r["strike"] for r in near_money(rows, 15)}) == 31
+
+
+# --- the live minute ----------------------------------------------------------
+
+
+def test_the_live_minute_needs_every_contract_and_uses_the_same_base(monkeypatch):
+    import services.live_option_book as lob
+    import services.smart_oi_service as soi
+
+    monkeypatch.setenv("OI_BOOK_ENABLED", "true")
+    view = soi.SmartOiView(underlying="NIFTY", strikes=0)
+    soi._live_anchors[("NIFTY", 0)] = {
+        "symbols": {(25900.0, "CE"): ("C", "NFO"), (25900.0, "PE"): ("P", "NFO")},
+        "previous": {(25900.0, "CE"): 1000, (25900.0, "PE"): 2000},
+        "base": {(25900.0, "CE"): 1000, (25900.0, "PE"): 2000},
+        "vol": {(25900.0, "CE"): 50, (25900.0, "PE"): 80},
+        "contracts": 2,
+        "last": None,
+    }
+    answers = {"NFO:C": {"ltp": 1.0, "oi": 1500, "volume": 60, "age": 0.3}}
+
+    class Book:
+        def quotes(self, keys, max_age, caller):
+            return {k: answers[k] for k in keys if k in answers}
+
+    monkeypatch.setattr(lob, "get_book", lambda: Book())
+    assert soi.live_point(view)["status"] == "incomplete"
+    answers["NFO:P"] = {"ltp": 2.0, "oi": 1700, "volume": 100, "age": 1.1}
+    got = soi.live_point(view)
+    assert got["status"] == "success"
+    assert got["call_chg"] == 500 and got["put_chg"] == -300
+    assert got["call_vol"] == 10 and got["put_vol"] == 20 and got["age"] == 1.1

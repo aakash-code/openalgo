@@ -380,9 +380,33 @@ class TickCapture:
         if not expiry:
             logger.warning("tick_capture: no expiry for %s this minute", underlying)
             return
-        ok, chain, _ = get_option_chain(
-            underlying, quote_exchange, expiry, strikes_around_atm(), api_key
-        )
+        chain = None
+        try:
+            # The live option book answers the window from the symbol master
+            # and the feed's price, with no broker call (OI_BOOK_ENABLED).
+            from services.live_option_book import enabled, get_book
+
+            if enabled():
+                ok, answer, _ = get_book().option_chain(
+                    underlying,
+                    quote_exchange,
+                    expiry,
+                    strikes_around_atm(),
+                    caller="tick_capture",
+                    with_quotes=False,
+                )
+                chain = answer if ok else None
+        except Exception:
+            logger.debug("tick_capture: the live option book could not answer", exc_info=True)
+        if chain is None:
+            from utils import broker_call_stats
+
+            broker_call_stats.note("tick_capture", "option_chain")
+            ok, chain, _ = get_option_chain(
+                underlying, quote_exchange, expiry, strikes_around_atm(), api_key
+            )
+        else:
+            ok = True
         if not ok or not isinstance(chain, dict):
             logger.warning("tick_capture: option chain for %s unavailable this minute", underlying)
             return

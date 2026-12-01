@@ -57,6 +57,7 @@ from services.option_symbol_service import (
 )
 from services.quotes_service import get_multiquotes
 from services.strategy_chart_service import _resolve_trading_window
+from utils import broker_call_stats
 from utils.logging import get_logger
 from utils.thread_safe_cache import LockedTTLCache
 
@@ -351,13 +352,76 @@ def _refresh_live_later(key, api_key):
             _REFRESHING.discard(key)
 
 
+# A record frame is used only when it holds at least this share of the
+# session's minutes so far; otherwise the broker's candles are asked for.
+RECORD_COMPLETE_SHARE = 0.95
+
+
+def _record_frames(requests, interval, start, end):
+    """{key: frame} for today's legs the OI Flow record holds whole (fork).
+
+    The recorder already reads every contract of the nearest expiry each
+    minute, so today's minutes need not be asked of the broker again, one
+    history call per leg per refresh. A record minute stamped t holds the
+    state at the end of minute t-1. Only minutes taken from the live feed at
+    the minute boundary (source "feed") are that candle's close: the chain
+    call's own reading comes a few seconds later and, measured on 1-Dec-2026
+    against the broker's candles over 56 contracts, was 1.2% off at the
+    median and 12% at the 99th percentile. So a leg is read from the record
+    only when every one of its minutes came from the feed. Coarser
+    intervals are the last minute of each bucket from the session open, as
+    the broker builds its candles. Only with the live option book on
+    (OI_BOOK_ENABLED); anything not held whole goes to the broker as before.
+    """
+    from services.live_option_book import enabled
+
+    today = datetime.now(IST).date()
+    if not enabled() or start != end or start != today.isoformat():
+        return {}
+    step = {"1m": 1, "3m": 3, "5m": 5, "15m": 15}.get(interval)
+    if step is None:
+        return {}
+    from database.oi_flow_db import contracts_minutes
+
+    wanted = {sym: key for key, sym, exch in requests if exch in ("NFO", "BFO", "MCX")}
+    held = contracts_minutes(list(wanted), today)
+    now = datetime.now(IST).replace(second=0, microsecond=0, tzinfo=None)
+    out = {}
+    for sym, rows in held.items():
+        rows = [r for r in rows if r[1] and r[1] > 0]
+        if not rows or any(r[4] != "feed" for r in rows):
+            continue
+        first = rows[0][0]
+        # Minutes the record could have by now: from its first to the last finished one.
+        expected = max(1, int((now - first).total_seconds() // 60))
+        if len(rows) < RECORD_COMPLETE_SHARE * expected:
+            continue
+        frame = pd.DataFrame(
+            {"close": [r[1] for r in rows], "oi": [r[2] or 0 for r in rows]},
+            index=pd.DatetimeIndex([IST.localize(r[0]) for r in rows]) - pd.Timedelta(minutes=1),
+        )
+        frame.index.name = "datetime"
+        if step > 1:
+            open_t = frame.index[0].normalize() + pd.Timedelta(hours=9, minutes=15)
+            frame = (
+                frame.resample(f"{step}min", origin=open_t, label="left", closed="left")
+                .last()
+                .dropna()
+            )
+        frame["open"] = frame["high"] = frame["low"] = frame["close"]
+        out[wanted[sym]] = frame
+    return out
+
+
 def _history_many(requests, interval, start, end, api_key):
     """{key: frame or None} for [(key, symbol, exchange)], fetched side by side."""
+    from_record = _record_frames(requests, interval, start, end)
     futures = {
         key: _FETCH_POOL.submit(_history_df, sym, exch, interval, start, end, api_key)
         for key, sym, exch in requests
+        if key not in from_record
     }
-    out = {}
+    out = dict(from_record)
     for key, fut in futures.items():
         try:
             out[key] = fut.result()
@@ -368,10 +432,16 @@ def _history_many(requests, interval, start, end, api_key):
 
 
 def _live_quotes(symbols, api_key):
-    """{(symbol, exchange): ltp} from multi-symbol quotes; empty on any failure."""
+    """{(symbol, exchange): ltp} from the live option book, or multi-symbol quotes; empty on any failure."""
+    from services.live_option_book import enabled, get_book
+
+    if enabled():
+        got = get_book().quotes([f"{e}:{s}" for s, e in symbols], caller="vega_analysis")
+        return {(s, e): q["ltp"] for s, e in symbols if (q := got.get(f"{e}:{s}")) and q.get("ltp")}
     out = {}
     for i in range(0, len(symbols), 50):
         chunk = [{"symbol": s, "exchange": e} for s, e in symbols[i : i + 50]]
+        broker_call_stats.note("vega_analysis", "multiquote", len(chunk))
         try:
             ok, resp, _ = get_multiquotes(chunk, api_key=api_key)
         except Exception:
@@ -398,6 +468,7 @@ def _fetch_history(symbol, exchange, interval, start, end, api_key):
             return None
         df = pd.DataFrame(resp.get("data", []))
         return None if df.empty else _convert_timestamp_to_ist(df)
+    broker_call_stats.note("vega_analysis", "history")
     ok, resp, _ = get_history(
         symbol=symbol,
         exchange=exchange,
@@ -424,7 +495,9 @@ def _one_day(df, day):
 # Finished past days, kept on disk so a restart or deploy does not recompute
 # them (each is up to 34 histories and a full vega solve). One small gzipped
 # JSON per request; the oldest are dropped past RESULTS_MAX.
-RESULTS_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "db", "vega_results")
+RESULTS_DIR = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "db", "vega_results"
+)
 RESULTS_MAX = 2000
 
 

@@ -123,7 +123,8 @@ def minute_totals(
                 "held": held["CE"] + held["PE"],
             }
         )
-    return {"rows": rows, "contracts": 2 * len(strikes)}
+    # Each contract's base and its last day volume, for the live minute (live_point).
+    return {"rows": rows, "contracts": 2 * len(strikes), "base": base, "vol": vol}
 
 
 @dataclass(frozen=True)
@@ -173,6 +174,21 @@ def smart_oi_payload(view: SmartOiView) -> dict:
     live = minute_totals(samples, strikes, previous)
     rows = live["rows"]
     ist = pytz.timezone("Asia/Kolkata")
+    if day == _today():
+        symbols = {
+            (float(s["strike"]), s["side"]): (s["symbol"], s.get("exchange") or "")
+            for s in samples
+            if float(s["strike"]) in set(strikes) and s.get("symbol")
+        }
+        _live_anchors[(view.underlying, view.strikes)] = {
+            "symbols": symbols,
+            "previous": previous,
+            "base": dict(live["base"]),
+            "vol": dict(live["vol"]),
+            "contracts": live["contracts"],
+            "last": rows[-1]["time"] if rows else None,
+        }
+        _pin(view.underlying, strikes)
     return {
         "status": "success",
         "underlying": view.underlying,
@@ -192,6 +208,80 @@ def smart_oi_payload(view: SmartOiView) -> dict:
             k: [r[k] for r in rows]
             for k in ("call_oi", "put_oi", "call_chg", "put_chg", "call_vol", "put_vol", "held")
         },
+    }
+
+
+# What the live minute is measured against, per (underlying, strikes): the
+# window's contracts, their base (the previous close) and their day volume
+# at the last recorded minute. Written by every payload built for today.
+_live_anchors = LockedTTLCache(maxsize=32, ttl=3600)
+
+
+def _pin(underlying: str, strikes: list[float]) -> None:
+    """Keep Smart OI's window live in the option book (when it is on)."""
+    try:
+        from services.live_option_book import enabled, get_book
+
+        if enabled():
+            get_book().pin(underlying, strikes)
+    except Exception:
+        logger.debug("Smart OI: could not pin the window", exc_info=True)
+
+
+def live_point(view: SmartOiView) -> dict:
+    """The minute in progress, from the live option book's ticks.
+
+    The same totals as a recorded minute (change from the same base, over the
+    same window), but from the feed right now, so the chart's last bar moves
+    with the market instead of once a minute. Given only when every contract
+    of the window has a fresh tick: otherwise its total would be missing a
+    strike, and nothing is returned (with the reason).
+    """
+    import pytz
+
+    from services.live_option_book import DEFAULT_MAX_AGE_S, enabled, get_book
+
+    if not enabled():
+        return {"status": "off", "message": "The live option book is off (OI_BOOK_ENABLED)."}
+    anchors = _live_anchors.get((view.underlying, view.strikes))
+    if not anchors or not anchors["symbols"]:
+        return {"status": "waiting", "message": "Smart OI has not been read for today yet."}
+    keys = {key: f"{exch}:{sym}" for key, (sym, exch) in anchors["symbols"].items()}
+    got = get_book().quotes(list(keys.values()), DEFAULT_MAX_AGE_S, caller="smart_oi_live")
+    held = {key: got.get(k) for key, k in keys.items() if got.get(k) and got[k].get("oi")}
+    if len(held) < anchors["contracts"]:
+        return {
+            "status": "incomplete",
+            "message": f"{len(held)} of {anchors['contracts']} contracts have a live reading right now.",
+        }
+    base, last_vol = anchors["base"], anchors["vol"]
+    previous = anchors["previous"]
+    tot = {"CE": 0, "PE": 0}
+    chg = {"CE": 0, "PE": 0}
+    vol = {"CE": 0, "PE": 0}
+    oldest = 0.0
+    for key, q in held.items():
+        side = key[1]
+        oi = int(q["oi"])
+        b = base.get(key, previous.get(key, 0) if previous is not None else oi)
+        tot[side] += oi
+        chg[side] += oi - b
+        vol[side] += max(0, int(q.get("volume") or 0) - last_vol.get(key, 0))
+        oldest = max(oldest, q.get("age") or 0.0)
+    ist = pytz.timezone("Asia/Kolkata")
+    now = datetime.now(ist).replace(second=0, microsecond=0)
+    return {
+        "status": "success",
+        "epoch": int(now.timestamp()),
+        "call_oi": tot["CE"],
+        "put_oi": tot["PE"],
+        "call_chg": chg["CE"],
+        "put_chg": chg["PE"],
+        # Volume since the last recorded minute: the minute in progress.
+        "call_vol": vol["CE"],
+        "put_vol": vol["PE"],
+        "held": len(held),
+        "age": round(oldest, 2),
     }
 
 

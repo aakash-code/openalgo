@@ -986,6 +986,16 @@ def setup_environment(app):
                 except Exception:
                     logger.exception("Could not start the OI Flow recorder")
 
+            # The live option book (fork): one feed subscription our own option
+            # tools read from instead of each polling the broker. No-op unless
+            # OI_BOOK_ENABLED is set.
+            try:
+                from services.live_option_book import init_live_option_book
+
+                init_live_option_book()
+            except Exception:
+                logger.exception("Could not start the live option book")
+
             # Tick-level capture of index + option contracts to the Parquet lake.
             # Opt-in and heavy: it streams every raw Depth tick for the ATM window
             # and writes it off the hub on a real thread. The init is a no-op

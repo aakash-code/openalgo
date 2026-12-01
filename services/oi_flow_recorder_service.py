@@ -53,7 +53,7 @@ from database.oi_flow_db import (
     release_writer,
     spot_between,
 )
-from utils import stream_registry
+from utils import broker_call_stats, stream_registry
 from utils.logging import get_logger
 from utils.thread_safe_cache import LockedTTLCache
 
@@ -442,7 +442,9 @@ def chain_samples(
                     "volume": int(_finite(leg.get("volume")) or 0),
                     "spot": spot if spot and spot > 0 else None,
                     "lot_size": int(leg.get("lotsize") or 0) or None,
-                    "source": source,
+                    # "feed" where _overlay_feed took the leg from the live feed
+                    # at the minute boundary, else the caller's source.
+                    "source": leg.get("_source") or source,
                 }
             )
     return rows
@@ -483,11 +485,13 @@ def record_once(now_ist: datetime | None = None, only: str | None = None) -> int
             ok, chain, _ = get_option_chain(
                 underlying, quote_exchange, expiry, recorded_strikes(), api_key
             )
+            broker_call_stats.note("oi_flow_recorder", "option_chain")
             if not ok:
                 logger.warning(
                     f"oi_flow: option chain for {underlying} was not available this minute"
                 )
                 continue
+            _overlay_feed(chain, underlying, sample_time)
             # A chain that came back after its minute ended holds a later
             # minute's open interest. Stored under this one it drew a jump that
             # never happened (19-Oct-2026, NIFTY 09:59 and 10:00, when Upstox
@@ -510,6 +514,46 @@ def record_once(now_ist: datetime | None = None, only: str | None = None) -> int
         # behind the beat on 19-Oct-2026 while four other underlyings recorded.
         _rebuild_watched({underlying})
     return written
+
+
+def _overlay_feed(chain: dict, underlying: str, sample_time: datetime) -> int:
+    """Put the live feed's state at the minute boundary over the chain's values.
+
+    The chain call answers a few seconds after the minute ends, so its open
+    interest can already hold the next minute's first update. The live option
+    book (OI_BOOK_ENABLED) copies the feed at the boundary itself; for every
+    contract the feed updated during the minute, that is the state the minute
+    ended with. Contracts the feed did not speak for keep the chain's values.
+    Returns how many legs were taken from the feed.
+    """
+    try:
+        from services.live_option_book import enabled, get_book
+    except Exception:
+        return 0
+    if not enabled():
+        return 0
+    book = get_book()
+    state = book.minute_state(underlying, sample_time)
+    if not state:
+        return 0
+    # The index at the same instant, so a premium move and the index move
+    # read against it come from one moment.
+    spot = book.minute_spot(underlying, sample_time)
+    if spot:
+        chain["underlying_ltp"] = spot
+    taken = 0
+    for row in chain.get("chain") or []:
+        for side in ("ce", "pe"):
+            leg = row.get(side) or {}
+            fed = state.get(leg.get("symbol") or "")
+            if fed:
+                leg["ltp"] = fed["ltp"]
+                leg["oi"] = fed["oi"]
+                if fed.get("volume") is not None:
+                    leg["volume"] = fed["volume"]
+                leg["_source"] = "feed"
+                taken += 1
+    return taken
 
 
 # The Socket.IO event an open chart listens for: a new minute is recorded.

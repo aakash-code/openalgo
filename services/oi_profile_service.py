@@ -671,6 +671,37 @@ def _market_open(exchange: str) -> bool:
         return False
 
 
+def _chain(underlying, exchange, expiry, strike_count, api_key):
+    """One expiry's chain: live from the option book when it is on, else the broker.
+
+    The book (services/live_option_book.py, OI_BOOK_ENABLED) answers from the
+    feed, and from one REST call shared with every other tool for what the
+    feed does not hold fresh, so a chart refresh no longer costs a multiquote
+    of every leg.
+    """
+    from utils import broker_call_stats
+
+    try:
+        from services.live_option_book import enabled, get_book
+
+        if enabled():
+            ok, resp, code = get_book().option_chain(
+                underlying, exchange, expiry, strike_count, caller="oi_profile"
+            )
+            if ok:
+                return ok, resp, code
+    except Exception:
+        logger.exception("OI Profile: the live option book could not answer; asking the broker")
+    broker_call_stats.note("oi_profile", "option_chain")
+    return get_option_chain(
+        underlying=underlying,
+        exchange=exchange,
+        expiry_date=expiry,
+        strike_count=strike_count,
+        api_key=api_key,
+    )
+
+
 def get_oi_profile_data(
     underlying: str,
     exchange: str,
@@ -751,13 +782,7 @@ def get_oi_profile_data(
         lot_size = None
 
         for expiry in expiries:
-            success, resp, status_code = get_option_chain(
-                underlying=underlying,
-                exchange=exchange,
-                expiry_date=expiry,
-                strike_count=strike_count,
-                api_key=api_key,
-            )
+            success, resp, status_code = _chain(underlying, exchange, expiry, strike_count, api_key)
 
             if not success:
                 if chain_response is None:

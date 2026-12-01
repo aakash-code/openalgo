@@ -346,3 +346,56 @@ def smart_oi():
             ), 500
         _smart_oi_answers[key] = body
     return Response(body, status=200, mimetype="application/json")
+
+
+@writer_flow_bp.route("/writerflow/api/smartoi/live", methods=["GET"])
+@check_session_validity
+def smart_oi_live():
+    """The minute in progress for the chart's Smart OI study, from the live option book.
+
+    No broker call when the feed holds the window: the chart asks every few
+    seconds so its last bar moves with the market.
+    """
+    from database.oi_flow_db import generation
+    from services.smart_oi_service import MAX_STRIKES, SmartOiView, live_point, smart_oi_json
+
+    underlying = (request.args.get("underlying") or "").strip().upper()
+    if not UNDERLYING_RE.match(underlying):
+        return jsonify({"status": "error", "message": "Choose an underlying, such as NIFTY."}), 400
+    try:
+        strikes = max(1, min(MAX_STRIKES, int(request.args.get("strikes") or 15)))
+    except ValueError:
+        return jsonify(
+            {"status": "error", "message": "Strikes should be a number, such as 15."}
+        ), 400
+    view = SmartOiView(underlying=underlying, strikes=strikes)
+    # The day's answer sets what the live minute is measured against; built
+    # once per recorded minute and shared, as the main route does.
+    key = (view, generation(underlying))
+    if _smart_oi_answers.get(key) is None:
+        try:
+            _smart_oi_answers[key] = smart_oi_json(view)
+        except Exception:
+            logger.exception(f"Smart OI: reading {underlying} failed")
+            return jsonify(
+                {"status": "error", "message": "Could not read Smart OI. Try again in a moment."}
+            ), 500
+    try:
+        return jsonify(live_point(view))
+    except Exception:
+        logger.exception(f"Smart OI: the live minute for {underlying} failed")
+        return jsonify(
+            {"status": "error", "message": "The live minute is not available right now."}
+        ), 500
+
+
+@writer_flow_bp.route("/writerflow/api/broker-calls", methods=["GET"])
+@check_session_validity
+def broker_calls():
+    """How many broker calls our own option tools made, by caller, and the live book's state."""
+    from services.live_option_book import get_book
+    from utils import broker_call_stats
+
+    return jsonify(
+        {"status": "success", "calls": broker_call_stats.snapshot(), "book": get_book().health()}
+    )

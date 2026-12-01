@@ -71,3 +71,40 @@ def test_a_bar_takes_its_last_minute_and_the_change_from_the_bar_before():
     assert out["smart"][0] == (900 - 300)  # from the previous close, where PE-CE is 0
     assert out["smart"][1] == (1800 - 600) - (900 - 300)
     assert out["callVol"][0] == 30
+
+
+def run(expr: str):
+    script = f"import * as m from {json.dumps(STUDY.as_uri())}; console.log(JSON.stringify({expr}))"
+    out = subprocess.run(
+        ["node", "--input-type=module", "-e", script],
+        capture_output=True,
+        text=True,
+        check=True,
+        encoding="utf-8",
+    )
+    return json.loads(out.stdout.strip().splitlines()[-1])
+
+
+def test_the_live_minute_is_appended_only_when_newer_than_the_record():
+    b = {**body([4, 4]), "status": "success"}
+    live = {
+        "status": "success",
+        "epoch": T0 + 120,
+        "call_oi": 1,
+        "put_oi": 2,
+        "call_chg": 900,
+        "put_chg": 50,
+        "call_vol": 3,
+        "put_vol": 4,
+        "held": 4,
+        "age": 0.4,
+    }
+    out = run(f"m.withLive({json.dumps(b)}, {json.dumps(live)})")
+    assert (
+        out["epochs"][-1] == T0 + 120
+        and out["call_chg"][-1] == 900
+        and out["live_epoch"] == T0 + 120
+    )
+    stale = {**live, "epoch": T0 + 60}
+    assert run(f"m.withLive({json.dumps(b)}, {json.dumps(stale)})")["epochs"] == b["epochs"]
+    assert run(f"m.withLive({json.dumps(b)}, {{status: 'incomplete'}})")["epochs"] == b["epochs"]

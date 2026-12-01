@@ -25,6 +25,8 @@
 
 const UPDATE_EVENT = 'writer_flow_update'
 const REFRESH_MS = 30000
+// The minute in progress, from the server's live option book: no broker call.
+const LIVE_MS = 2000
 const HOVER_ID = 'smart-oi-bar:'
 const CALL_COLOR = '#F23645'
 const PUT_COLOR = '#22AB94'
@@ -59,6 +61,21 @@ function formatQty(value, unit, signed = true) {
 function hhmm(t) {
   const d = new Date((t + 19800) * 1000)
   return `${String(d.getUTCHours()).padStart(2, '0')}:${String(d.getUTCMinutes()).padStart(2, '0')}`
+}
+
+/**
+ * The day's recorded minutes with the live minute in progress appended, when
+ * the live answer is newer than the last recorded one. Pure.
+ */
+export function withLive(body, live) {
+  if (!body || body.status !== 'success' || !live || live.status !== 'success') return body
+  const last = body.epochs?.length ? body.epochs[body.epochs.length - 1] : -Infinity
+  if (!(live.epoch > last)) return body
+  const out = { ...body, live_epoch: live.epoch, live_age: live.age }
+  for (const k of ['epochs', 'call_oi', 'put_oi', 'call_chg', 'put_chg', 'call_vol', 'put_vol', 'held']) {
+    out[k] = [...(body[k] || []), k === 'epochs' ? live.epoch : live[k]]
+  }
+  return out
 }
 
 /**
@@ -213,7 +230,7 @@ export default function ({ registerIndicator, onServerEvent }) {
     calc(bars, settings, store) {
       const n = bars.length
       const empty = () => new Array(n).fill(null)
-      const body = store?.smartOi
+      const body = withLive(store?.smartOi, store?.smartOiLive)
       if (!body || body.status !== 'success') {
         if (store) store.hover = null
         return { smart: empty(), put: empty(), call: empty(), net: empty(), pcr: empty() }
@@ -260,6 +277,23 @@ export default function ({ registerIndicator, onServerEvent }) {
           // A failed refresh keeps the last answer; the next beat tries again.
         }
       }
+      // The minute in progress, every LIVE_MS while the tab is in front.
+      const live = setInterval(async () => {
+        if (cancelled || document.hidden || !asked) return
+        const [underlying, strikes] = asked.split('|')
+        try {
+          const res = await fetch(
+            `/writerflow/api/smartoi/live?underlying=${encodeURIComponent(underlying)}&strikes=${strikes}`,
+            { credentials: 'same-origin' },
+          )
+          const data = await res.json().catch(() => null)
+          if (cancelled || !data) return
+          store.smartOiLive = data.status === 'success' ? data : null
+          ctx.requestRecompute()
+        } catch {
+          // The next tick tries again; the recorded minutes stay drawn.
+        }
+      }, LIVE_MS)
       const beat = () => {
         if (!cancelled && !document.hidden) run()
         timer = setTimeout(beat, REFRESH_MS)
@@ -308,7 +342,10 @@ export default function ({ registerIndicator, onServerEvent }) {
           const b = h.body
           if (f.last[i] == null) return
           const u = b.oi_unit
-          const span = f.first[i] === f.last[i] ? hhmm(f.first[i]) : `${hhmm(f.first[i])}-${hhmm(f.last[i])}`
+          const span0 = f.first[i] === f.last[i] ? hhmm(f.first[i]) : `${hhmm(f.first[i])}-${hhmm(f.last[i])}`
+          // The minute in progress says so, and how old its oldest tick is.
+          const forming = b.live_epoch != null && f.last[i] === b.live_epoch
+          const span = forming ? `${span0} live, ${b.live_age}s` : span0
           if (f.partial[i]) {
             drawTip(c, rc, point.x, point.y, [
               { text: `${b.underlying} ${b.expiry}  ${hhmm(f.last[i])}` },
@@ -338,6 +375,7 @@ export default function ({ registerIndicator, onServerEvent }) {
       return () => {
         cancelled = true
         clearTimeout(timer)
+        clearInterval(live)
         clearInterval(watch)
         stopHearing?.()
         if (typeof ctx.removePrimitive === 'function') ctx.removePrimitive(tip)

@@ -117,6 +117,58 @@ number is worse than a missing one.
     would read 65 times too high.
 - **Only one process writes the record.** It holds an OS file lock.
 
+### 0.2b The live option book (one live source for our tools)
+
+`services/live_option_book.py` (fork, `OI_BOOK_ENABLED=true`). One
+subscription to the broker's WebSocket feed, in Quote mode (the mode that
+carries OI), holds every tick of:
+
+- each recorded underlying's spot (MCX: front future) and front future;
+- its nearest expiry's options within ATM ±`OI_BOOK_STRIKES` (default 20),
+  plus Smart OI's window for the day.
+
+At most `OI_BOOK_MAX_SYMBOLS` (default 900) instruments, under Upstox's 2,000,
+so traders' charts keep room; the farthest strikes go first when it binds.
+
+**Reads:** `quotes()` answers from the feed when a tick is under 5 seconds old
+(any age after the close). Otherwise, or for anything outside the book, one
+REST multiquote is shared by every tool asking in the same second. A value
+is never shown stale as if it were live, and each answer carries its age and
+whether it came from the feed or REST.
+
+**What reads it (fork tools only):**
+
+| Tool | Before | Now |
+|---|---|---|
+| OI Flow recorder | Chain call each minute, read a few seconds late | Same one call for the far strikes; legs the feed updated that minute are stored as they stood at the minute boundary (`source = feed`), index price from the same instant |
+| OI Profile | Multiquote of every leg per refresh | From the book; REST only for legs outside it |
+| Vega Analysis | Multiquote of every leg per refresh, plus 1-minute history per leg | Live quotes from the book; today's minutes from the record only where every minute of a leg came from the feed |
+| Smart OI | Recorded minutes only | Plus the live minute in progress every 2 s (`/writerflow/api/smartoi/live`), shown only when all 62 contracts have a live tick |
+| Tick capture | Chain call per underlying per minute, to learn its symbols | Symbols from the book, no broker call |
+
+**Not moved:**
+
+- Upstream tools (Option Chain, GEX, IV Smile, Strike Profile, OI Tracker,
+  Max Pain and the rest) keep their own calls.
+- The market read keeps its one quote call a minute: it needs each
+  instrument's previous close and India VIX, which the book does not hold.
+- CE/PE Vega still asks history from the browser.
+
+**Checked on 1-Dec-2026, market hours:**
+
+- 418 instruments live, median tick 0.4–0.5 s old.
+- At the same instant the book's per-strike OI equalled the broker's REST
+  answer (OI Tracker) on 42 of 42 values, in three rounds.
+- The OI Profile made no broker call.
+
+**Why Vega reads only feed minutes from the record:** the chain call's own
+reading comes a few seconds after the minute. Against the broker's candle
+closes over 56 contracts it was 1.2% off at the median and 12% at the 99th
+percentile. The feed's last traded price at the boundary is the candle close.
+
+**Counter:** `/writerflow/api/broker-calls` gives the REST calls our tools
+made, by caller, and the book's state. It is also logged every 15 minutes.
+
 ### 0.3 The options store (past days)
 
 - **What it stores:** past sessions of 1-minute candles with OI, in Historify.

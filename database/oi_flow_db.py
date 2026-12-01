@@ -341,7 +341,11 @@ def near_money(rows: list[dict], strikes: int) -> list[dict]:
             # (contracts recorded around it, or ATM +-window there), and can
             # hold an edge strike or two more than this minute's own window;
             # it is kept whole, as every reader always saw it.
-            out.extend(r for r in group if r.get("source") != "live" or float(r["strike"]) in keep)
+            out.extend(
+                r
+                for r in group
+                if r.get("source") not in ("live", "feed") or float(r["strike"]) in keep
+            )
         i = j
     return out
 
@@ -408,6 +412,37 @@ def recorded_minutes(underlying: str, expiry: str, trade_date: date) -> set[date
     ordered = sorted(counts.values())
     typical = ordered[len(ordered) // 2]
     return {t for t, n in counts.items() if n >= typical * COMPLETE_MINUTE_SHARE}
+
+
+def contracts_minutes(symbols: list[str], trade_date: date) -> dict[str, list[tuple]]:
+    """{symbol: [(sample_time, ltp, oi, volume, source), ...]} for several contracts on a day, in one read."""
+    ok = [s for s in symbols if re.fullmatch(r"[A-Z0-9&.-]{1,40}", s or "")]
+    if not isinstance(trade_date, date) or not ok:
+        return {}
+    names = ", ".join(f"'{s}'" for s in sorted(set(ok)))
+    # Literals, not bound parameters (see available_sessions); each validated above.
+    with get_connection() as conn:
+        rows = conn.execute(
+            "SELECT symbol, sample_time, ltp, oi, volume, source FROM oi_flow_samples "
+            f"WHERE trade_date = DATE '{trade_date.isoformat()}' AND symbol IN ({names}) "
+            "ORDER BY sample_time"
+        ).fetchall()
+    out: dict[str, list[tuple]] = {}
+    for sym, *rest in rows:
+        out.setdefault(sym, []).append(tuple(rest))
+    return out
+
+
+def underlying_minutes(underlying: str, trade_date: date) -> list[tuple]:
+    """(sample_time, spot) of an underlying's recorded price on a day, oldest first."""
+    if not isinstance(trade_date, date) or not UNDERLYING_RE.match(underlying or ""):
+        return []
+    with get_connection() as conn:
+        return conn.execute(
+            "SELECT sample_time, max(spot) FROM oi_flow_samples "
+            f"WHERE trade_date = DATE '{trade_date.isoformat()}' AND underlying = '{underlying}' "
+            "AND spot IS NOT NULL GROUP BY sample_time ORDER BY sample_time"
+        ).fetchall()
 
 
 def spot_between(
