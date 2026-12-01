@@ -247,7 +247,10 @@ def live_point(view: SmartOiView) -> dict:
     if not anchors or not anchors["symbols"]:
         return {"status": "waiting", "message": "Smart OI has not been read for today yet."}
     keys = {key: f"{exch}:{sym}" for key, (sym, exch) in anchors["symbols"].items()}
-    got = get_book().quotes(list(keys.values()), DEFAULT_MAX_AGE_S, caller="smart_oi_live")
+    book = get_book()
+    # The feed only: this is asked every two seconds per open chart, and a
+    # REST fallback here would be a broker call every two seconds.
+    got = book.quotes(list(keys.values()), DEFAULT_MAX_AGE_S, caller="smart_oi_live", rest=False)
     held = {key: got.get(k) for key, k in keys.items() if got.get(k) and got[k].get("oi")}
     if len(held) < anchors["contracts"]:
         return {
@@ -259,7 +262,6 @@ def live_point(view: SmartOiView) -> dict:
     tot = {"CE": 0, "PE": 0}
     chg = {"CE": 0, "PE": 0}
     vol = {"CE": 0, "PE": 0}
-    oldest = 0.0
     for key, q in held.items():
         side = key[1]
         oi = int(q["oi"])
@@ -267,7 +269,7 @@ def live_point(view: SmartOiView) -> dict:
         tot[side] += oi
         chg[side] += oi - b
         vol[side] += max(0, int(q.get("volume") or 0) - last_vol.get(key, 0))
-        oldest = max(oldest, q.get("age") or 0.0)
+
     ist = pytz.timezone("Asia/Kolkata")
     now = datetime.now(ist).replace(second=0, microsecond=0)
     return {
@@ -281,7 +283,8 @@ def live_point(view: SmartOiView) -> dict:
         "call_vol": vol["CE"],
         "put_vol": vol["PE"],
         "held": len(held),
-        "age": round(oldest, 2),
+        # Seconds since the feed last delivered anything: how live this is.
+        "age": book.feed_lag(),
     }
 
 

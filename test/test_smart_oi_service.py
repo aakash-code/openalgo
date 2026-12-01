@@ -142,8 +142,12 @@ def test_the_live_minute_needs_every_contract_and_uses_the_same_base(monkeypatch
     answers = {"NFO:C": {"ltp": 1.0, "oi": 1500, "volume": 60, "age": 0.3}}
 
     class Book:
-        def quotes(self, keys, max_age, caller):
+        def quotes(self, keys, max_age, caller, rest=True):
+            assert rest is False  # asked every two seconds: never the broker
             return {k: answers[k] for k in keys if k in answers}
+
+        def feed_lag(self):
+            return 0.4
 
     monkeypatch.setattr(lob, "get_book", lambda: Book())
     assert soi.live_point(view)["status"] == "incomplete"
@@ -151,4 +155,4 @@ def test_the_live_minute_needs_every_contract_and_uses_the_same_base(monkeypatch
     got = soi.live_point(view)
     assert got["status"] == "success"
     assert got["call_chg"] == 500 and got["put_chg"] == -300
-    assert got["call_vol"] == 10 and got["put_vol"] == 20 and got["age"] == 1.1
+    assert got["call_vol"] == 10 and got["put_vol"] == 20 and got["age"] == 0.4

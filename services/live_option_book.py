@@ -54,6 +54,12 @@ MODE = "Quote"
 DEFAULT_MAX_AGE_S = 5.0
 # REST answers are shared for this long, so tools asking together cost one call.
 REST_SHARE_S = 1.0
+# The feed is alive while anything at all arrived this recently. It sends a
+# contract only when it changes, so a quiet far strike can go minutes without
+# a tick and still be current; what says it is not is the whole feed going
+# quiet. Judged per contract instead, every quiet strike fell back to REST,
+# and Smart OI's two-second live bar asked the broker every two seconds.
+FEED_ALIVE_S = 5.0
 MULTIQUOTE_BATCH = 500
 
 
@@ -154,6 +160,8 @@ class LiveOptionBook:
         self._scheduler = None
         self._started = False
         self._ticks_seen = 0
+        # When the feed last delivered anything (wall seconds).
+        self._last_feed_at = 0.0
         self._rest_share = LockedTTLCache(maxsize=4096, ttl=REST_SHARE_S)
         self._rest_locks = KeyedLocks(name="live_option_book")
         # (underlying, expiry) -> {symbol: (strike, side, lotsize)} from the symbol master
@@ -235,11 +243,22 @@ class LiveOptionBook:
         if key not in self._wanted:
             return
         data = payload.get("data") if isinstance(payload.get("data"), dict) else payload
-        self.apply(key, data)
+        self.apply(key, data, fed=True)
 
-    def apply(self, key: str, data: dict, at: float | None = None) -> None:
-        """Fold one tick (or one REST quote) into the book."""
+    def feed_alive(self, now: float | None = None) -> bool:
+        """Whether the feed delivered anything in the last FEED_ALIVE_S."""
+        return ((now or time.time()) - self._last_feed_at) <= FEED_ALIVE_S
+
+    def feed_lag(self, now: float | None = None) -> float:
+        """Seconds since the feed last delivered anything."""
+        return round((now or time.time()) - self._last_feed_at, 2)
+
+    def apply(self, key: str, data: dict, at: float | None = None, fed: bool = False) -> None:
+        """Fold one tick (fed=True) or one REST quote into the book."""
         row = dict(self._ticks.get(key) or {})
+        if fed:
+            row["fed"] = True
+            self._last_feed_at = time.time()
         ltp = _number(data.get("ltp"))
         if ltp is not None and ltp > 0:
             row["ltp"] = ltp
@@ -445,9 +464,13 @@ class LiveOptionBook:
         if not row or row.get("ltp") is None:
             return None
         age = now - row.get("at", 0)
+        # A subscribed contract the feed has spoken for is current while the
+        # feed is alive, however long since it last changed.
+        if row.get("fed") and key in self._wanted and self.feed_alive(now):
+            return {**row, "age": round(age, 3), "source": "feed"}
         if age > max_age_s and self._market_open(key):
             return None
-        return {**row, "age": round(age, 3), "source": "feed"}
+        return {**row, "age": round(age, 3), "source": "feed" if row.get("fed") else "rest"}
 
     def _market_open(self, key: str) -> bool:
         from services.oi_flow_recorder_service import IST, within_session
@@ -459,7 +482,11 @@ class LiveOptionBook:
             return True
 
     def quotes(
-        self, keys: list[str], max_age_s: float = DEFAULT_MAX_AGE_S, caller: str = "unknown"
+        self,
+        keys: list[str],
+        max_age_s: float = DEFAULT_MAX_AGE_S,
+        caller: str = "unknown",
+        rest: bool = True,
     ) -> dict[str, dict]:
         """Latest {ltp, oi, volume, age, source} per "EXCHANGE:SYMBOL" key.
 
@@ -480,7 +507,9 @@ class LiveOptionBook:
                 out[k] = shared
             else:
                 missing.append(k)
-        if missing:
+        # rest=False: the feed only. For callers that ask every few seconds,
+        # where a REST fallback would be a broker call every few seconds.
+        if missing and rest:
             out.update(self._rest(missing, caller))
         return out
 
@@ -679,6 +708,7 @@ class LiveOptionBook:
             "with_ticks": len(ages),
             "ticks_seen": self._ticks_seen,
             "median_age_s": round(sorted(ages)[len(ages) // 2], 2) if ages else None,
+            "feed_lag_s": self.feed_lag(now),
             "budget": max_symbols(),
             "calls": broker_call_stats.snapshot(),
         }

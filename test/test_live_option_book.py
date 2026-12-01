@@ -77,7 +77,8 @@ def test_a_stale_tick_is_never_given_as_live_while_the_market_is_open(book, rest
 
 def test_after_the_close_the_last_tick_stands(book, rest, monkeypatch):
     monkeypatch.setattr(book, "_market_open", lambda key: False)
-    book.apply("NFO:NIFTY01DEC2625900CE", {"ltp": 200.0, "oi": 1}, at=time.time() - 3600)
+    book.apply("NFO:NIFTY01DEC2625900CE", {"ltp": 200.0, "oi": 1}, at=time.time() - 3600, fed=True)
+    book._last_feed_at = time.time() - 3600  # the feed went quiet at the close
     got = book.quotes(["NFO:NIFTY01DEC2625900CE"])["NFO:NIFTY01DEC2625900CE"]
     assert got["source"] == "feed" and got["ltp"] == 200.0 and rest == []
 
@@ -166,4 +167,26 @@ def test_a_symbols_only_chain_makes_no_broker_call(book, rest, monkeypatch):
     )
     assert ok and [r["strike"] for r in chain["chain"]] == [25850.0, 25900.0, 25950.0]
     assert chain["atm_strike"] == 25900.0
+    assert rest == []
+
+
+def test_a_quiet_contract_is_current_while_the_feed_is_alive(book, rest):
+    # The feed sends a contract only when it changes: a far strike can be
+    # minutes old and still current, while anything else keeps arriving.
+    book.apply("NFO:NIFTY01DEC2625900CE", {"ltp": 3.5, "oi": 100}, at=time.time() - 300, fed=True)
+    book.on_tick({"symbol": "NIFTY", "exchange": "NSE_INDEX", "data": {"ltp": 25916.0}})
+    got = book.quotes(["NFO:NIFTY01DEC2625900CE"])["NFO:NIFTY01DEC2625900CE"]
+    assert got["source"] == "feed" and got["ltp"] == 3.5
+    assert rest == []
+
+
+def test_when_the_whole_feed_goes_quiet_in_market_hours_rest_takes_over(book, rest):
+    book.apply("NFO:NIFTY01DEC2625900CE", {"ltp": 3.5, "oi": 100}, at=time.time() - 300, fed=True)
+    book._last_feed_at = time.time() - 60
+    got = book.quotes(["NFO:NIFTY01DEC2625900CE"])["NFO:NIFTY01DEC2625900CE"]
+    assert got["source"] == "rest" and len(rest) == 1
+
+
+def test_feed_only_reads_never_ask_the_broker(book, rest):
+    assert book.quotes(["NFO:NIFTY01DEC2626500CE"], rest=False) == {}
     assert rest == []
