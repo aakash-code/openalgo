@@ -296,10 +296,68 @@ def _day_filter(underlying: str, expiry: str, trade_date: date) -> str:
 LOAD_BATCH = 2000
 
 
+def window_strikes() -> int:
+    """Strikes either side of ATM that the readers see (OI_FLOW_STRIKES_AROUND_ATM)."""
+    try:
+        return max(1, min(50, int(os.getenv("OI_FLOW_STRIKES_AROUND_ATM", "15"))))
+    except ValueError:
+        return 15
+
+
+def near_money(rows: list[dict], strikes: int) -> list[dict]:
+    """Each minute's rows within `strikes` listed strikes of that minute's ATM. Pure.
+
+    The record may hold the whole chain (OI_FLOW_RECORD_FULL_CHAIN), while
+    Writer Flow, Option Levels and the market read are tuned to the window
+    the recorder used to fetch: ATM +-15, ATM being the strike nearest the
+    underlying's price at that minute, chosen by index among the listed
+    strikes, as option_chain_service does. This gives them that window again,
+    so recording more changes none of their readings. On a record that only
+    ever held the window it returns the rows unchanged (checked on every
+    session of the record to 1-Dec-2026: 213 of 213). `rows` are ordered by
+    sample_time, as load_day returns them.
+    """
+    listed = sorted({float(r["strike"]) for r in rows})
+    if not listed:
+        return rows
+    out: list[dict] = []
+    spot = None
+    i = 0
+    while i < len(rows):
+        t = rows[i]["sample_time"]
+        j = i
+        while j < len(rows) and rows[j]["sample_time"] == t:
+            j += 1
+        group = rows[i:j]
+        price = next((r["spot"] for r in group if r.get("spot")), None) or spot
+        spot = price
+        if price is None:
+            out.extend(group)
+        else:
+            # The first nearest on a tie, as find_atm_strike_from_actual picks.
+            atm = min(range(len(listed)), key=lambda k: abs(listed[k] - price))
+            keep = set(listed[max(0, atm - strikes) : atm + strikes + 1])
+            # A gap fill is already the window around the price at the gap
+            # (contracts recorded around it, or ATM +-window there), and can
+            # hold an edge strike or two more than this minute's own window;
+            # it is kept whole, as every reader always saw it.
+            out.extend(r for r in group if r.get("source") != "live" or float(r["strike"]) in keep)
+        i = j
+    return out
+
+
 def load_day(
-    underlying: str, expiry: str, trade_date: date, pause: Callable[[], None] | None = None
+    underlying: str,
+    expiry: str,
+    trade_date: date,
+    pause: Callable[[], None] | None = None,
+    full_chain: bool = False,
 ) -> list[dict]:
     """Every sample for one underlying and expiry on one day, oldest first.
+
+    Each minute's ATM +-window_strikes() only (near_money), unless
+    `full_chain`: Smart OI sums a fixed window over the whole day and needs
+    every strike the record holds.
 
     With `pause`, rows are read LOAD_BATCH at a time and `pause` is called
     between batches. A whole day (38,000 rows for CRUDEOIL by evening) read in
@@ -316,12 +374,13 @@ def load_day(
             """
         )
         if pause is None:
-            return [dict(zip(SAMPLE_COLUMNS, row, strict=True)) for row in cur.fetchall()]
-        out: list[dict] = []
-        while batch := cur.fetchmany(LOAD_BATCH):
-            out.extend(dict(zip(SAMPLE_COLUMNS, row, strict=True)) for row in batch)
-            pause()
-        return out
+            out = [dict(zip(SAMPLE_COLUMNS, row, strict=True)) for row in cur.fetchall()]
+        else:
+            out = []
+            while batch := cur.fetchmany(LOAD_BATCH):
+                out.extend(dict(zip(SAMPLE_COLUMNS, row, strict=True)) for row in batch)
+                pause()
+    return out if full_chain else near_money(out, window_strikes())
 
 
 # A minute holding fewer contracts than this share of the day's typical minute
@@ -349,6 +408,26 @@ def recorded_minutes(underlying: str, expiry: str, trade_date: date) -> set[date
     ordered = sorted(counts.values())
     typical = ordered[len(ordered) // 2]
     return {t for t, n in counts.items() if n >= typical * COMPLETE_MINUTE_SHARE}
+
+
+def spot_between(
+    underlying: str, expiry: str, trade_date: date, start: datetime, end: datetime
+) -> float | None:
+    """The underlying's last recorded price between two times on a day, or None."""
+    where = _day_filter(underlying, expiry, trade_date)
+    if not (isinstance(start, datetime) and isinstance(end, datetime)):
+        raise ValueError("start and end must be datetimes")
+    with get_connection() as conn:
+        row = conn.execute(
+            f"""
+            SELECT spot FROM oi_flow_samples
+            WHERE {where} AND spot IS NOT NULL
+              AND sample_time BETWEEN TIMESTAMP '{start.isoformat(sep=" ")}'
+                                  AND TIMESTAMP '{end.isoformat(sep=" ")}'
+            ORDER BY sample_time DESC LIMIT 1
+            """
+        ).fetchone()
+    return float(row[0]) if row else None
 
 
 def contracts_between(

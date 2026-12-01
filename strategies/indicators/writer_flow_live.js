@@ -11,7 +11,8 @@
  *   covering). The stronger the colour, the more open interest moved.
  * - At the right edge, each strike's current streak: a bar as long as the open
  *   interest it has moved, coloured the same way, with how many minutes it has
- *   run. Hover a strike for the reading in words.
+ *   run. Hover a strike for the reading in words, or a block of the heat
+ *   map for that minute's call and put readings and the open interest moved.
  * - Diamonds where a writing or covering streak reached 10, 15 and 20 minutes.
  *
  * Writer Flow Totals, in its own pane: the call and put open interest change
@@ -120,6 +121,12 @@ export function drawTotalsHelp(c, rc, open, unit) {
   c.restore()
 }
 const EVENT_ID = 'writer-flow-event:'
+// A heat-map block under the pointer: `${HEAT_ID}${day}:${strike index}:${step}`.
+const HEAT_ID = 'writer-flow-heat:'
+// The reading of each block, as the server codes it (writer_flow_service.CLASS_CODE).
+const CLASS_OF = { W: 'writing', C: 'covering', B: 'buying', U: 'unwinding', A: 'adding', R: 'reducing', S: 'steady' }
+// Readings in which open interest went down; the heat value carries only its size.
+const OI_DOWN = new Set(['covering', 'unwinding', 'reducing'])
 const REFRESH_MS = 60 * 1000
 const SETTINGS_POLL_MS = 1000
 // A symbol that is not recorded yet starts recording only once the chart has
@@ -242,7 +249,7 @@ const ANSWERS_MAX = 8
 function fetchFlow(underlying, step, maxAgeMs, exchange = '', read = 'net') {
   const url =
     `/writerflow/api/flow?underlying=${encodeURIComponent(underlying)}` +
-    `&step=${encodeURIComponent(step)}&all_strikes=1&lite=1&read=${read}` +
+    `&step=${encodeURIComponent(step)}&all_strikes=1&read=${read}` +
     // The chart's own exchange: an underlying it shows that is not being
     // recorded yet starts recording, with the day so far filled from history.
     (exchange ? `&exchange=${encodeURIComponent(exchange)}` : '')
@@ -304,7 +311,7 @@ function fetchFlowDay(underlying, step, read, date, exchange = '') {
   // background, and answered { rebuilding: true } until it is there.
   const url =
     `/writerflow/api/flow?underlying=${encodeURIComponent(underlying)}` +
-    `&step=${encodeURIComponent(step)}&all_strikes=1&lite=1&read=${read}&date=${date}` +
+    `&step=${encodeURIComponent(step)}&all_strikes=1&read=${read}&date=${date}` +
     `&rebuild=1${exchange ? `&exchange=${encodeURIComponent(exchange)}` : ''}`
   const promise = fetch(url, { credentials: 'same-origin' })
     .then((res) => res.json().catch(() => null))
@@ -888,6 +895,70 @@ export default function ({ registerIndicator, nulls, onServerEvent: listen }) {
         return best
       }
 
+      // The days drawn behind the candles, oldest first; today is the last.
+      const heatDays = () => [...state.past.map((d) => d.body).filter(Boolean), state.body].filter(Boolean)
+
+      // The heat-map block under (x, y), or null: which day, strike row and step.
+      const heatAt = (rc, settings, x, y) => {
+        if (settings.heatmap === false || !state.body) return null
+        if (x > rc.plotWidth - state.edgeHeld) return null
+        const view = String(settings.view || 'both')
+        const half = rc.timeScale.barSpacing / 2
+        const days = heatDays()
+        for (let d = days.length - 1; d >= 0; d--) {
+          const body = days[d]
+          const times = body.times_epoch
+          if (!Array.isArray(times) || !times.length) continue
+          const stepS = Number(body.step_seconds) || 60
+          if (x < timeX(rc, times[0]) - half || x >= timeX(rc, times[times.length - 1] + stepS) - half) continue
+          let lo = 0
+          let hi = times.length - 1
+          while (lo < hi) {
+            const mid = (lo + hi + 1) >> 1
+            if (timeX(rc, times[mid]) - half <= x) lo = mid
+            else hi = mid - 1
+          }
+          // The strike whose strips hold y; between strikes, nothing.
+          const b = bands(rc, body).find((r) => y >= r.top && y <= r.bottom)
+          if (!b) return null
+          if (view === 'calls' && y > b.y) return null
+          if (view === 'puts' && y < b.y) return null
+          return { day: d, i: b.i, j: lo }
+        }
+        return null
+      }
+
+      const cellText = (label, body, side, i, j) => {
+        const v = body.heat?.[side]?.[i]?.[j]
+        const code = body.heat_cls?.[side]?.[i]?.[j]
+        if (v == null && !code) return `${label}: not recorded this minute`
+        const cls = CLASS_OF[code] ?? (v ? null : 'steady')
+        const size = Math.abs(Number(v) || 0)
+        if (cls === 'steady' || (!cls && !size)) return `${label}: no change`
+        const moved = cls ? (OI_DOWN.has(cls) ? -size : size) : null
+        const reading = cls ? READING[cls] : Number(v) > 0 ? 'helps the index' : 'weighs on the index'
+        return `${label}: ${reading}${moved != null ? `, ${formatOi(moved, body.oi_unit)}` : `, ${formatOi(size, body.oi_unit).replace('+', '')} moved`}`
+      }
+
+      const heatTooltip = (id) => {
+        const [d, i, j] = id.slice(HEAT_ID.length).split(':').map(Number)
+        const body = heatDays()[d]
+        if (!body) return null
+        const times = body.times_epoch
+        const stepS = Number(body.step_seconds) || 60
+        const at = (t) => {
+          const z = new Date((t + 19800) * 1000)
+          return `${String(z.getUTCHours()).padStart(2, '0')}:${String(z.getUTCMinutes()).padStart(2, '0')}`
+        }
+        const span = stepS > 60 ? `${at(times[j])}-${at(times[j] + stepS)}` : at(times[j])
+        const strike = body.strikes[i]
+        const view = String(ctx.settings().view || 'both')
+        const lines = [`${strike}  ${span}${body === state.body ? '' : `  (${body.date})`}`]
+        if (view !== 'puts') lines.push(cellText('Calls', body, 'ce', i, j))
+        if (view !== 'calls') lines.push(cellText('Puts', body, 'pe', i, j))
+        return lines
+      }
+
       const streakColor = (settings, side, s) =>
         settings.colours === 'direction' ? biasColor(s.bias) : actionColor(side, s.cls)
 
@@ -904,11 +975,17 @@ export default function ({ registerIndicator, nulls, onServerEvent: listen }) {
             return { externalId: `${EVENT_ID}${ev.index}`, zOrder: 'top', distance: ev.distance }
           }
           const geom = streakLayout(rc, settings)
-          if (!geom || x < geom.left || x > geom.right) return null
-          const hit = geom.rows.find((r) => y >= r.top && y <= r.bottom)
-          if (!hit) return null
+          if (geom && x >= geom.left && x <= geom.right) {
+            const hit = geom.rows.find((r) => y >= r.top && y <= r.bottom)
+            if (!hit) return null
+            hoverPoint = { x, y }
+            return { externalId: `${HOVER_ID}${hit.strike}`, zOrder: 'top', distance: Math.abs(y - hit.y) }
+          }
+          // A heat-map block names its strike, minute, reading and open interest moved.
+          const cell = heatAt(rc, settings, x, y)
+          if (!cell) return null
           hoverPoint = { x, y }
-          return { externalId: `${HOVER_ID}${hit.strike}`, zOrder: 'top', distance: Math.abs(y - hit.y) }
+          return { externalId: `${HEAT_ID}${cell.day}:${cell.i}:${cell.j}`, zOrder: 'top', distance: 0 }
         },
         draw(c, rc) {
           const settings = ctx.settings()
@@ -1008,6 +1085,9 @@ export default function ({ registerIndicator, nulls, onServerEvent: listen }) {
               'Marker size: small 10 min, medium 15 min, large 20 min',
             ])
           }
+
+          const heatHover = rc.hoverId && String(rc.hoverId).startsWith(HEAT_ID) ? heatTooltip(String(rc.hoverId)) : null
+          if (heatHover) drawTooltip(c, rc, heatHover)
 
           // The colour key, just above the status line.
           if (body && settings.legend !== false) {

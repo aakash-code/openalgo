@@ -550,6 +550,36 @@ that minute, so the bar is green (+18.49 lakh).
 - **After 14:30** the green line eased (put writers booking profit) but stayed
   near +970 lakh.
 
+### Smart OI (its own pane)
+
+A second totals pane, built to the same definitions as StockMojo's Smart OI
+page and checked against it.
+
+- **Window:** the strike nearest the latest price and N either side
+  (default 15), fixed for the whole day, so a strike never enters or leaves
+  the totals as the price moves.
+- **Call OI change / Put OI change:** OI now less the previous session's
+  **official** close (NSE's bhavcopy), summed over the window. The record's
+  last live reading at 15:40 is not final: NSE settles OI after it (3.5% off
+  on 1-Dec-2026).
+- **PE-CE:** put change less call change. **Smart OI bar:** each bar's change
+  in PE-CE. **Volume PCR:** the day's put volume over call volume.
+- **Minutes are labelled by the candle they close:** the recorder reads a
+  minute's final state just after it ends.
+- **Nothing partial is shown.** A bar is blank when any contract of the
+  window was not recorded by then, and its tooltip says so; the volume PCR,
+  a sum since the open, stays blank for the rest of the day after one.
+- **The record holds the whole chain** (`OI_FLOW_RECORD_FULL_CHAIN=true`), so
+  any window is complete all day; Writer Flow, Option Levels and the market
+  read still see ATM ±`OI_FLOW_STRIKES_AROUND_ATM` (checked identical on all
+  213 recorded sessions).
+- **Checked against StockMojo on 1-Dec-2026** (NIFTY, range 15): previous
+  close identical; every bar drawn within 0.76 lakh on 1m, 3m, 5m and 15m,
+  Smart OI bars included. The 0.76 lakh is one strike's OI update landing
+  between the two readings of the same minute.
+- **Not from the broker's 1-minute candles:** their OI is another series (7
+  lakh from Smart OI at the median, 177 at worst, at every alignment).
+
 ---
 
 ## 4. Writer Trend

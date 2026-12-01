@@ -26,6 +26,7 @@ from services.tick_trade_flow import read_trades_default
 from services.writer_flow_service import STEPS, FlowView, flow_answer, recorder_enabled
 from utils.logging import get_logger
 from utils.session import check_session_validity
+from utils.thread_safe_cache import LockedTTLCache
 
 logger = get_logger(__name__)
 
@@ -304,3 +305,44 @@ def market_read_settings():
         return jsonify(
             {"status": "error", "message": "Could not save the setting. Try again in a moment."}
         ), 500
+
+
+# Answers per (view, record generation): built once per recorded minute,
+# however many charts ask. Bounded: a handful of underlyings and ranges.
+_smart_oi_answers = LockedTTLCache(maxsize=32, ttl=300)
+
+
+@writer_flow_bp.route("/writerflow/api/smartoi", methods=["GET"])
+@check_session_validity
+def smart_oi():
+    """Call and put open interest totals over a strike window, for the chart's Smart OI study."""
+    from database.oi_flow_db import generation
+    from services.smart_oi_service import MAX_STRIKES, SmartOiView, smart_oi_json
+
+    underlying = (request.args.get("underlying") or "").strip().upper()
+    day_text = (request.args.get("date") or "").strip()
+    if not UNDERLYING_RE.match(underlying):
+        return jsonify({"status": "error", "message": "Choose an underlying, such as NIFTY."}), 400
+    try:
+        strikes = max(1, min(MAX_STRIKES, int(request.args.get("strikes") or 15)))
+    except ValueError:
+        return jsonify(
+            {"status": "error", "message": "Strikes should be a number, such as 15."}
+        ), 400
+    try:
+        day = date.fromisoformat(day_text) if day_text else None
+    except ValueError:
+        return jsonify({"status": "error", "message": "The date should look like 2026-10-21."}), 400
+    view = SmartOiView(underlying=underlying, strikes=strikes, day=day)
+    key = (view, generation(underlying))
+    body = _smart_oi_answers.get(key)
+    if body is None:
+        try:
+            body = smart_oi_json(view)
+        except Exception:
+            logger.exception(f"Smart OI: reading {underlying} failed")
+            return jsonify(
+                {"status": "error", "message": "Could not read Smart OI. Try again in a moment."}
+            ), 500
+        _smart_oi_answers[key] = body
+    return Response(body, status=200, mimetype="application/json")

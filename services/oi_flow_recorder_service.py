@@ -51,6 +51,7 @@ from database.oi_flow_db import (
     insert_samples,
     recorded_minutes,
     release_writer,
+    spot_between,
 )
 from utils import stream_registry
 from utils.logging import get_logger
@@ -247,6 +248,30 @@ def strikes_around_atm() -> int:
         return max(1, min(50, int(os.getenv("OI_FLOW_STRIKES_AROUND_ATM", "15"))))
     except ValueError:
         return 15
+
+
+# Strikes asked of the chain when recording the whole of it: more than any
+# listed chain has either side (SENSEX lists 243 strikes a weekly).
+FULL_CHAIN_STRIKES = 500
+
+
+def record_full_chain() -> bool:
+    """Whether each minute records every listed strike (OI_FLOW_RECORD_FULL_CHAIN).
+
+    Smart OI sums a window fixed for the whole day around the latest price.
+    Recording only ATM +-15 around each minute's own price left strikes of
+    that window unrecorded for part of the day (1-Dec-2026: NIFTY 25150 until
+    10:30), so its totals for those minutes could not be given. The whole
+    nearest-expiry chain is one quote call per underlying either way (Upstox
+    takes 500 contracts a call; the largest, SENSEX, is 486). Readers still
+    see ATM +-OI_FLOW_STRIKES_AROUND_ATM (database.oi_flow_db.near_money).
+    """
+    return os.getenv("OI_FLOW_RECORD_FULL_CHAIN", "false").strip().lower() in ("1", "true", "yes")
+
+
+def recorded_strikes() -> int:
+    """Strikes either side of ATM asked of the chain each minute."""
+    return FULL_CHAIN_STRIKES if record_full_chain() else strikes_around_atm()
 
 
 def options_exchange(quote_exchange: str) -> str:
@@ -456,7 +481,7 @@ def record_once(now_ist: datetime | None = None, only: str | None = None) -> int
                 )
                 continue
             ok, chain, _ = get_option_chain(
-                underlying, quote_exchange, expiry, strikes_around_atm(), api_key
+                underlying, quote_exchange, expiry, recorded_strikes(), api_key
             )
             if not ok:
                 logger.warning(
@@ -681,6 +706,17 @@ def _fill_underlying(
 
     margin = timedelta(minutes=GAP_MARGIN_MINUTES)
     legs = contracts_between(underlying, expiry, today, missing[0] - margin, missing[-1] + margin)
+    if legs and record_full_chain():
+        # The whole chain is recorded, but a gap is filled for the window
+        # around the price then: every listed strike would be a history call
+        # each (316 for NIFTY) for minutes no reader needs whole.
+        price = spot_between(underlying, expiry, today, missing[0] - margin, missing[-1] + margin)
+        if price is not None:
+            listed = sorted({float(leg["strike"]) for leg in legs})
+            atm = min(range(len(listed)), key=lambda k: abs(listed[k] - price))
+            n = strikes_around_atm()
+            keep = set(listed[max(0, atm - n) : atm + n + 1])
+            legs = [leg for leg in legs if float(leg["strike"]) in keep]
     if not legs:
         # Nothing recorded near the gap (a cold start): the window as it is now.
         ok, chain, _ = get_option_chain(
@@ -700,6 +736,7 @@ def _fill_underlying(
         resolved = resolve_underlying_quote(underlying, "MCX")
         if resolved:
             spot_symbol, spot_exchange = resolved
+
     def history(symbol: str, exchange: str):
         # A past day reads the local options store first (instant once the
         # nightly fill has run) and keeps what the broker sends; today goes
@@ -876,7 +913,12 @@ def init_oi_flow_recorder() -> None:
         _scheduler.start()
         logger.info(
             f"OI Flow recorder started: {', '.join(u for u, _ in configured_underlyings())}, "
-            f"ATM +-{strikes_around_atm()} strikes, every minute each one's market is open"
+            + (
+                "the whole chain"
+                if record_full_chain()
+                else f"ATM +-{strikes_around_atm()} strikes"
+            )
+            + ", every minute each one's market is open"
         )
 
 
