@@ -7,11 +7,11 @@ indicators run, and writes:
 - docs/images/oi-guide/*.png  (one picture per indicator)
 - docs/images/oi-guide/examples.json  (every number the guide quotes)
 
-The record's index price is stuck from 15:15 to 15:29 on every NIFTY day
-recorded (26, 27 and 30-Nov-2026), and reads 26,150.55 from 15:30 on 30-Nov
-while put-call parity puts the index near 26,040. So everything here is cut
-at CUTOFF (15:14), the last minute whose index price can be trusted: the
-services run on a copy of the record with the later minutes removed.
+The cash market stops continuous trading at 15:15 for SEBI's Closing
+Auction Session and sets its close by auction at 15:30, while index options
+trade to 15:40, so NIFTY has no traded price from 15:15. Everything here is
+cut at CUTOFF (15:14), the last minute the index traded: the services run on
+a copy of the record with the later minutes removed.
 
 Run: OI_GUIDE_RECORD=/path/to/server/oi_flow.duckdb uv run python scripts/oi_guide_examples.py
 Needs node on PATH for the Confluence step (it runs the indicator's own file).

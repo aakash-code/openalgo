@@ -284,6 +284,28 @@ DEFAULT_EXPIRY_CLOSE = (15, 30)
 # Under this many minutes to expiry, delta swings too fast to trust.
 MIN_MINUTES_TO_EXPIRY = 20
 
+# SEBI's Closing Auction Session (from 3-Aug-2026, database/market_calendar_db)
+# pauses the equity cash market at 15:15 and sets its close by auction at
+# 15:30, while index options trade on to 15:40. So from 15:15 an NSE or BSE
+# index has no price of its own: NIFTY read 25,971.55 every minute from 15:15
+# to 15:29 on 30-Nov-2026, then the auction's 26,150.55, while the 26000 call
+# and put put the forward near 26,040. Read against that index, the net
+# premium had no index move for fifteen minutes and then a 179-point one.
+# In that window the forward put-call parity gives is the price the options
+# move against, so the index move is read from it (index_paused).
+CASH_AUCTION_SINCE = date(2026, 8, 3)
+CASH_AUCTION_FROM = (15, 15)
+CASH_AUCTION_EXCHANGES = frozenset({"NFO", "BFO", "NSE_INDEX", "BSE_INDEX", "NSE", "BSE"})
+
+
+def index_paused(t: datetime, exchange: str | None) -> bool:
+    """Whether an index underlying has no traded price at `t` (the cash auction)."""
+    if str(exchange or "").upper() not in CASH_AUCTION_EXCHANGES:
+        return False
+    if t.date() < CASH_AUCTION_SINCE:
+        return False
+    return (t.hour, t.minute) >= CASH_AUCTION_FROM
+
 
 def _ncdf(x: float) -> float:
     return 0.5 * (1.0 + math.erf(x / math.sqrt(2.0)))
@@ -532,7 +554,7 @@ def analyse(
     # nearest the price, kept as its gap to spot so a step without a pair
     # carries the last one forward. Delta is taken on the forward.
     basis_at: dict[datetime, float] = {}
-    if settings.net_of_underlying:
+    if settings.net_of_underlying or settings.index_out:
         by_step: dict[datetime, dict[float, dict[str, dict]]] = defaultdict(
             lambda: defaultdict(dict)
         )
@@ -563,6 +585,26 @@ def analyse(
                             if abs(fwd / spot_t - 1.0) < 0.03:
                                 basis = fwd - spot_t
             basis_at[t] = basis
+
+    def underlying_move(before: dict, now: dict, spot_before: float, spot_now: float) -> float:
+        """The underlying's move between two samples: the index's, or in the
+        cash auction the forward's (index_paused), so a frozen index and its
+        15:30 jump are not read as moves the options made."""
+        if index_paused(now["sample_time"], now.get("exchange")) or index_paused(
+            before["sample_time"], before.get("exchange")
+        ):
+            f_now = spot_now + basis_at.get(_step_start(now["sample_time"], step), 0.0)
+            f_before = spot_before + basis_at.get(_step_start(before["sample_time"], step), 0.0)
+            return f_now - f_before
+        return spot_now - spot_before
+
+    # The price the trend measures the index's move by: the index, or the
+    # forward while the cash auction leaves the index without a price.
+    exchange = next((s.get("exchange") for s in samples), None)
+    move_at = {
+        t: v + (basis_at.get(t, 0.0) if index_paused(t, exchange) else 0.0)
+        for t, v in spot_at.items()
+    }
 
     cells: list[dict] = []
     totals = {t: {"ce_change": 0, "pe_change": 0} for t in steps}
@@ -642,7 +684,7 @@ def analyse(
                 and ltp is not None
                 and prev_ltp is not None
             ):
-                d_read = d_ltp - prev_delta * (spot_now - spot_before)
+                d_read = d_ltp - prev_delta * underlying_move(prev, s, spot_before, spot_now)
             cls = classify(d_oi, d_read, prev_oi, lot, settings)
             cell = {
                 "time": t,
@@ -787,7 +829,7 @@ def analyse(
         for r in rows:
             r["atm"] = r["strike"] == atm
     trend = trend_read(
-        cells, steps, spot_at, settings, step_minutes, last, opening_oi, opening_spot
+        cells, steps, spot_at, settings, step_minutes, last, opening_oi, opening_spot, move_at
     )
     return {
         "trend": trend,
@@ -885,6 +927,7 @@ def trend_read(
     readings: dict[tuple[float, str], dict[datetime, dict]] | None = None,
     opening_oi: dict[tuple[float, str], int] | None = None,
     opening_spot: float | None = None,
+    move_at: dict[datetime, float] | None = None,
 ) -> dict | None:
     """Which way writers are leaning, step by step from the first one.
 
@@ -969,8 +1012,9 @@ def trend_read(
     if settings.index_out:
         moves = []
         prev_spot = None
+        ref = move_at if move_at is not None else spot_at
         for t in steps:
-            s_t = spot_at.get(t)
+            s_t = ref.get(t)
             moves.append(s_t - prev_spot if s_t is not None and prev_spot is not None else None)
             prev_spot = s_t if s_t is not None else prev_spot
         pressure = remove_index_move(pressure, moves)

@@ -39,12 +39,14 @@ live, every minute from 09:15.
   The pictures in `docs/images/oi-guide/` and every number quoted
   (`examples.json` beside them) come from that one run, so they can be
   reproduced.
-- **Everything stops at 15:14.** The record's NIFTY price stopped moving at
-  15:15 (25,971.55 every minute to 15:29) and read 26,150.55 from 15:30, while
-  the 26000 call and put still put the index near 26,040 by put-call parity.
-  The same freeze is in the 26-Nov and 27-Nov records. So the examples use
-  15:14, the last minute whose index price can be trusted. Option OI and
-  premiums were not affected.
+- **Everything stops at 15:14.** Since SEBI's Closing Auction Session
+  (3-Aug-2026), the cash market stops continuous trading at 15:15 and sets
+  its close by auction at 15:30, while index options trade on to 15:40.
+  So NIFTY has no price from 15:15 to 15:29 (the record holds 25,971.55 every
+  minute), and at 15:30 it shows the auction's close, 26,150.55. Options
+  price off the forward meanwhile, which put-call parity put near 26,040.
+  The examples stop at 15:14, the last minute the index itself traded, so
+  every index-based number in them is a traded price.
 - **The pictures are drawn from the indicator's numbers**, not screenshots of
   the chart, so the colours and layout differ from `/trading`. The numbers are
   what the chart shows.
@@ -331,6 +333,14 @@ together:
     moves and 38% of BANKNIFTY moves.
 - **Fallback:** where delta cannot be known (no spot, IV not solvable, the
   last minutes before expiry), the raw premium is used.
+
+**In the cash auction (15:15 to 15:40 on NSE and BSE F&O):** the index has
+no traded price, so the index move is read from the forward instead
+(`index_paused` in `services/oi_flow_analysis.py`). Before this, the reading
+saw no index move for fifteen minutes and then the auction's whole jump at
+15:30 (179 points on 30-Nov-2026). On that day the change altered 354 of
+the 1,604 readings between 15:15 and 15:40, and none before 15:15. Writer
+Trend's "index out" option reads the move the same way.
 
 **Noise floor:** the larger of 0.5% of the strike side's OI and 5 lots. Smaller
 moves are "steady".

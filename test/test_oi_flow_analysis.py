@@ -444,3 +444,71 @@ def test_a_strike_fades_out_of_the_near_money_window_instead_of_dropping():
     assert abs(near_weight(24200, 23901, 50, 6) - inside) < 0.01
     assert near_weight(24250, 23900, 50, 6) == 0.0
     assert near_weight(23900, 23900, 0, 6) == 0.0
+
+
+# --- the cash auction: no index price from 15:15 (Dec 2026) ------------------
+
+from services.oi_flow_analysis import _black, index_paused  # noqa: E402
+
+
+def test_the_index_is_paused_only_in_the_cash_auction():
+    after = datetime(2026, 11, 30, 15, 15)
+    assert index_paused(after, "NFO") and index_paused(after, "BFO")
+    assert not index_paused(datetime(2026, 11, 30, 15, 14), "NFO")
+    # MCX has no cash auction, and before 3-Aug-2026 the cash market ran to 15:30.
+    assert not index_paused(after, "MCX")
+    assert not index_paused(datetime(2026, 7, 31, 15, 20), "NFO")
+
+
+def _auction_day():
+    """NIFTY 30-Nov-2026 15:05-15:35 as the record holds it: the index stuck
+    at 25,971.55 from 15:15, then the auction's close 180 points higher at
+    15:30, while the options trade on a forward rising 2 points a minute. The
+    25950 call's OI falls every minute and its premium is 0.5 below what the
+    forward's move explains each minute: call buyers leaving, not writers."""
+    rows = []
+    vol = 0.15
+    expiry_close = datetime(2026, 12, 1, 15, 30)
+    for m in range(31):
+        t = datetime(2026, 11, 30, 15, 5) + timedelta(minutes=m)
+        fwd = 25990.0 + 2.0 * m
+        if t.minute >= 30 and t.hour == 15:
+            spot = 25971.55 + 180.0
+        elif (t.hour, t.minute) >= (15, 15):
+            spot = 25971.55
+        else:
+            spot = fwd - 20.0
+        years = (expiry_close - t).total_seconds() / (365 * 86400)
+
+        def price(k, side, fwd=fwd, years=years):
+            return round(_black(fwd, k, years, vol, side)[0], 2)
+
+        for k, side, oi, ltp in (
+            (26000.0, "CE", 2_000_000, price(26000.0, "CE")),
+            (26000.0, "PE", 2_000_000, price(26000.0, "PE")),
+            (25950.0, "CE", 5_000_000 - 100_000 * m, round(price(25950.0, "CE") - 0.5 * m, 2)),
+        ):
+            rows.append(
+                {
+                    "sample_time": t,
+                    "strike": k,
+                    "side": side,
+                    "symbol": f"NIFTY01DEC26{int(k)}{side}",
+                    "oi": oi,
+                    "ltp": ltp,
+                    "spot": spot,
+                    "lot_size": LOT,
+                    "expiry": "01DEC26",
+                    "exchange": "NFO",
+                }
+            )
+    return rows
+
+
+def test_in_the_cash_auction_the_move_is_read_from_the_forward():
+    out = analyse(_auction_day(), settings=ONE_MIN)
+    cells = {t.strftime("%H:%M"): c["cls"] for t, c in _cells(out, 25950.0).items()}
+    # Before the auction the index moves with the forward, and after it the
+    # frozen index and its 15:30 jump must not decide the reading: every
+    # minute is the buyers leaving.
+    assert set(cells.values()) == {UNWINDING}, cells
