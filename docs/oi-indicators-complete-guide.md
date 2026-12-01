@@ -27,6 +27,29 @@ Indicators covered:
 
 Section 0 covers the shared data layer. Every indicator above stands on it.
 
+### The worked examples in this guide
+
+Every section ends with a **worked example using real numbers** from one day:
+**NIFTY, expiry 01DEC26, on Monday 30-Nov-2026**, as the server recorded it
+live, every minute from 09:15.
+
+- **How they were made:** `scripts/oi_guide_examples.py` runs the same server
+  code (Writer Flow, Option Levels, Vega) and the same chart file
+  (`confluence_levels.js`) the indicators run, on a copy of the server's record.
+  The pictures in `docs/images/oi-guide/` and every number quoted
+  (`examples.json` beside them) come from that one run, so they can be
+  reproduced.
+- **Everything stops at 15:14.** The record's NIFTY price stopped moving at
+  15:15 (25,971.55 every minute to 15:29) and read 26,150.55 from 15:30, while
+  the 26000 call and put still put the index near 26,040 by put-call parity.
+  The same freeze is in the 26-Nov and 27-Nov records. So the examples use
+  15:14, the last minute whose index price can be trusted. Option OI and
+  premiums were not affected.
+- **The pictures are drawn from the indicator's numbers**, not screenshots of
+  the chart, so the colours and layout differ from `/trading`. The numbers are
+  what the chart shows.
+- **NIFTY lot size is 65**, and OI is quantity, so 1 lakh = 1,00,000 units.
+
 ---
 
 ## 0. The shared data layer
@@ -201,6 +224,57 @@ the chart. Each strike has a call bar and a put bar, with:
 - **Max pain** is where option buyers lose the most. Near expiry, price is
   often pulled toward it, but this is a tendency, not a rule.
 
+### Worked example: NIFTY, 30-Nov-2026 at 15:14
+
+![OI Profile, NIFTY 01DEC26, 30-Nov-2026 15:14](images/oi-guide/1-oi-profile.png)
+
+NIFTY was at **25,966.10**, so ATM was the **25,950** strike. Four strikes
+from the profile (OI in lakh quantity):
+
+| Strike | Call OI now | Call OI 27-Nov close | Change in OI | Put OI now | Put OI 27-Nov close | Change in OI |
+|---|---|---|---|---|---|---|
+| 25,800 | 73.13 | 135.19 | **−62.06** | **204.10** | 46.95 | **+157.14** |
+| 25,900 | 85.15 | 115.14 | −29.99 | 155.78 | 28.59 | +127.19 |
+| 26,000 | **200.19** | 181.39 | +18.80 | 96.71 | 25.85 | +70.86 |
+| 26,200 | 103.79 | 97.74 | +6.05 | 5.63 | 2.68 | +2.95 |
+
+**Change in OI**, worked for the 25,800 put:
+`20,409,805 − 4,695,340 = +15,714,465`, which is +157.14 lakh. So more than
+three quarters of today's 25,800 put OI was written today.
+
+**Walls:**
+- **Support** = the strike at or below ATM (25,950) with the most put OI:
+  **25,800** with 204.10 lakh.
+- **Resistance** = the strike at or above ATM with the most call OI:
+  **26,000** with 200.19 lakh.
+
+**Max pain**, worked for three candidate settlement prices *S* (pain in
+quantity × points, so in rupees):
+
+| S | pain(S) | In crore |
+|---|---|---|
+| 25,800 | 10,577,654,750 | 1,057.8 |
+| **25,900** | **8,139,345,500** | **813.9** (smallest) |
+| 26,000 | 9,879,158,250 | 987.9 |
+
+So **max pain is 25,900**. Here is how the 25,800 figure is built: every call
+below 25,800 pays (25,800 − strike) × its OI, and every put above 25,800 pays
+(strike − 25,800) × its OI. The 25,900 put alone adds 15,578,095 × 100 =
+1,557,809,500.
+
+**How to read this day:**
+- Puts were written heavily below the price (+157 lakh at 25,800 and +127
+  lakh at 25,900), and the 25,800 calls were cut by almost half. That is a
+  floor being built under a rising market.
+- The 26,000 call wall, 34 points above the price, is the ceiling for
+  tomorrow's expiry, and max pain at 25,900 sits between the two walls.
+
+**About the example:**
+- The "27-Nov close" column is the last 27-Nov reading in the record. On the
+  chart the anchor is NSE's bhavcopy (section 1, Data).
+- Max pain here covers the recorded window (strikes 25,000 to 26,900). On NSE
+  the chart takes the whole chain.
+
 ---
 
 ## 2. Writer Flow (heat map behind the candles)
@@ -353,6 +427,63 @@ This mode uses tick capture and is turned on with `WRITER_FLOW_READ_TRADES=true`
 - **On a futures chart** the strikes sit one futures premium below the
   candles. The index chart reads best.
 
+### Worked example: the 25,800 call, 13:03 to 13:25
+
+Between 13:00 and 13:25 NIFTY rose from about 25,916 to 25,950, and the
+25,800 call writers covered.
+
+**The whole day as a heat map** (only the strikes near the price are shown):
+
+![Writer Flow heat map, NIFTY 30-Nov-2026](images/oi-guide/2a-writer-flow-heatmap.png)
+
+**The one strike side** (diamonds are the 10, 15 and 20 minute covering marks
+the server raised):
+
+![Writer Flow example: 25800 CE](images/oi-guide/2b-writer-flow-strike.png)
+
+**One minute worked by hand, 13:15 to 13:16:**
+
+| Item | Value |
+|---|---|
+| Call OI | 10,799,165 → 10,663,380, so **ΔOI = −135,785** |
+| Premium | 196.10 → 212.95, so **Δpremium = +16.85** |
+| NIFTY | 25,931.35 → 25,949.70, so **Δindex = +18.35** |
+| Delta at 13:15 (Black-76, forward from parity) | 0.724 |
+| Part of the premium move the index explains | 0.724 × 18.35 = 13.29 |
+| **Net premium change** | 16.85 − 13.29 = **+3.56** |
+| Noise floor | max(0.5% × 10,799,165, 5 lots × 65) = max(53,996, 325) = **53,996** |
+| Reading | OI fell by more than the floor, and the net premium rose: **covering** |
+
+**The minute where the net reading changes the answer, 13:17 to 13:18:**
+
+| Item | Value |
+|---|---|
+| ΔOI | 9,705,540 → 9,443,850 = **−261,690** |
+| Δpremium | 218.00 → 218.75 = **+0.75** |
+| Δindex | +3.60, delta 0.754, so the index explains +2.71 |
+| Net premium change | 0.75 − 2.71 = **−1.96** |
+| Raw reading | OI down, premium up: covering |
+| **Net reading** | OI down, net premium down: **unwinding** (call buyers exiting) |
+
+The premium rose only because the index rose. The call was cheaper than the
+index move called for, which is buyers selling, not writers buying back.
+
+**What the server reported** (from its streak, which reads the premium across
+the whole streak, not minute by minute):
+
+| Time | Mark | OI moved in the streak |
+|---|---|---|
+| 13:16 | Covering, 10 minutes (small diamond) | −11.75 lakh |
+| 13:17 | Covering, 15 minutes | −21.33 lakh |
+| 13:24 | Covering, 20 minutes (big diamond) | −27.67 lakh |
+
+From 13:03 to 13:24 the 25,800 call OI fell from 116.23 to 90.71 lakh.
+
+**How to read it:** writers who had sold the 25,800 call (now 150 points in the
+money) gave up through the rise, and the heat map shows the same green on the
+calls at 25,850 to 25,950. The writers were not defending 25,800 to 25,950.
+NIFTY then held above 25,900 for the rest of the afternoon.
+
 ---
 
 ## 3. Writer Flow Totals
@@ -378,6 +509,36 @@ Both lines start at 0 at 09:15, or when recording began.
 - **Use it to check a single strike's signal.** If one strike is covering but
   the totals keep showing more call writing, that strike is being rolled to
   another one; the writers have not changed their minds.
+
+### Worked example: NIFTY, 30-Nov-2026
+
+![Writer Flow Totals, NIFTY 30-Nov-2026](images/oi-guide/3-writer-flow-totals.png)
+
+Each line is the sum of every recorded strike's OI change since the first
+reading (09:15), in lakh quantity:
+
+| Time | NIFTY | Call OI added (red) | Put OI added (green) | Put − call |
+|---|---|---|---|---|
+| 09:30 | 25,820.25 | +177.42 | +407.57 | +230.15 |
+| 10:00 | 25,806.00 | +282.02 | +628.16 | +346.14 |
+| 12:00 | 25,846.25 | +388.08 | +900.15 | +512.07 |
+| 13:00 | 25,916.50 | +124.74 | +1,021.58 | +896.84 |
+| 14:00 | 25,952.65 | +18.23 | +1,200.78 | +1,182.55 |
+| 15:14 | 25,966.10 | **−126.17** | **+971.39** | +1,097.56 |
+
+**One bar worked:** at 15:14 put OI rose 1,848,990 more than call OI did in
+that minute, so the bar is green (+18.49 lakh).
+
+**How to read this day:**
+- **Morning:** both lines rose, puts about twice as fast. Writers sold both
+  sides, with more weight below the price.
+- **From 12:30:** the red line fell from +388 to −126 lakh while the price
+  climbed 120 points. Call writers were covering into the rise (the 25,800
+  call in section 2 is one of them).
+- **The green line stayed far above the red all day.** That is a supportive
+  backdrop, and it matches the day closing near its high.
+- **After 14:30** the green line eased (put writers booking profit) but stayed
+  near +970 lakh.
 
 ---
 
@@ -439,6 +600,46 @@ The price move since the open is shown beside the verdict for comparison.
 - **When the price rises but the verdict says down or sideways,** the rise is
   not backed by writers. Be cautious about chasing it.
 - **"Turning"** is an early warning that the day's lean is reversing.
+
+### Worked example: NIFTY, 30-Nov-2026 at 15:14
+
+![Writer Trend, NIFTY 30-Nov-2026](images/oi-guide/4-writer-trend.png)
+
+**Weights** for the pressure window at 15:14. NIFTY was at 25,966.10, the
+strike gap is 50 and `trend_strikes` is 6, so reach = (6 + 1) × 50 = 350
+points:
+
+| Strike | Distance | Weight `1 − distance/350` |
+|---|---|---|
+| 25,950 | 16.1 | 0.954 |
+| 26,000 | 33.9 | 0.903 |
+| 25,900 | 66.1 | 0.811 |
+| 25,800 | 166.1 | 0.525 |
+| 26,200 | 233.9 | 0.332 |
+| 25,650 | 316.1 | 0.097 |
+| 25,600 | 366.1 | 0 (beyond the reach) |
+
+**The three votes:**
+
+| Vote | Open | 15:14 | Rule | Vote |
+|---|---|---|---|---|
+| 1. Writers' lean | | strength **+0.033** | needs ±0.15 | **0** (sideways) |
+| 2. PCR change | 0.275 | 0.973 | +0.698, more than +0.05 | **+1** |
+| 3. Walls moved | support 25,000, resistance 26,000 | support 25,800, resistance 26,000 | support moved up by OI | **+1** |
+
+**Score = 0 + 1 + 1 = +2, so the verdict is UP.** NIFTY was +0.81% since the
+open, so the price and the positioning agree.
+
+**Why the writers' lean was only +0.033:** the cumulative line ended at
++112.37 lakh (weighted), but writers moved a lot of OI both ways during the
+day, so the signed total was small next to the total moved. The last 15
+minutes leaned **+0.298**, which is not "turning", because turning needs a
+lean against an established direction and the day had none.
+
+**How to read it:** two of three votes, both independent of the price, back
+the rise. Put writers kept adding (PCR from 0.28 to 0.97) and the support wall
+climbed 800 points by OI. The writers' own lean was mixed, so this was a
+steady grind up, not a one-sided squeeze.
 
 ---
 
@@ -502,6 +703,49 @@ The Writer Flow record, through `/writerflow/api/levels`, updated every minute.
   structure of the day, not as buy or sell signals. They are strongest when
   they line up with a price level from another study (see Confluence).
 
+### Worked example: NIFTY, 30-Nov-2026 at 15:14
+
+![Option Levels, NIFTY 30-Nov-2026](images/oi-guide/5-option-levels.png)
+
+What `/writerflow/api/levels` answered at 15:14, with NIFTY at 25,966.10:
+
+| Level | Strikes | OI | Share of biggest | From its peak today | Last 10 min | State |
+|---|---|---|---|---|---|---|
+| **Support** zone | 25,800 (anchor), 25,850, 25,900 | 490.34 lakh | 0.455 | −18.7% | −11.26 lakh | **weakening** (dashed) |
+| **Resistance** | 26,000 | 200.19 lakh | 0.212 | −17.8% | −17.33 lakh | **weakening** (dashed) |
+| Next support | 25,500 | 119.27 lakh | | | | |
+| Next resistance | 26,100 | 116.76 lakh | | | | |
+
+**How the support anchor moved during the day:**
+
+| Time | Change |
+|---|---|
+| 09:23 | Moved 25,500 → 25,800 (25,800 put OI led by 10% for the hold time) |
+| 10:08 | Turned back to 25,500 (NIFTY dipped to about 25,765) |
+| 10:12 | Moved to 25,800 again, where it stayed |
+
+**Gamma** (every 5 minutes, latest 15:14):
+- **Forward** = 25,994.85, from put-call parity at the money.
+- **Gamma flip** = **25,937.0**. NIFTY was 29 points above it, so dealers were
+  long gamma ("long" regime), which tends to damp moves.
+- **Gamma walls:** 26,000 (+1.11 × 10^11), 25,800 (−1.02 × 10^11) and 26,100
+  (+1.01 × 10^11).
+- **Expected move:** the ATM 26,000 straddle cost 199.4, so one standard
+  deviation to expiry ≈ 0.8 × 199.4 = **159.5 points**. Expiry was the next
+  day, so the day's move and the expiry move are the same.
+
+**Hold rates** (measured over 20 days of the record):
+- Zones while holding: 22 of 31 touches held, **71%**.
+- Round-strike baseline: 95 of 186, **51%**.
+- Zones while weakening: 7 of 8, which is too few to show (it needs 20).
+
+**How to read it:**
+- Both walls were thinning (dashed): writers were leaving 26,000 calls and
+  booking puts at 25,800 to 25,900.
+- With the price above the flip and the 26,000 call wall weakening, a push
+  through 26,000 was more likely than a rejection. The next ceiling was
+  26,100.
+
 ---
 
 ## 6. Confluence Levels
@@ -548,6 +792,79 @@ with labels naming their sources.
 - **The label codes** name the sources, so you can see why a zone exists.
 - **The hold rate** shows how this zone has actually behaved on this chart. It
   is a measurement, not a promise.
+
+### Worked example: NIFTY, 30-Nov-2026 at 15:14
+
+![Confluence Levels, NIFTY 30-Nov-2026](images/oi-guide/6-confluence.png)
+
+This example runs the indicator's own file, `confluence_levels.js`, on NIFTY's
+minutes from 16-Nov to 30-Nov-2026 and on the Option Levels answer above.
+
+**Step 1: the merge band** = 0.12% × 25,966.10 = **31.16 points**.
+
+**Step 2: walls must be within reach** = 2 × the day's expected move =
+2 × 159.5 = 319 points, so only walls between 25,647 and 26,285 count.
+
+**Step 3: every source and its price.** NIFTY has no volume, so POC, VAH and
+VAL come from time at price, and there is no VWAP.
+
+| Code | Price | Weight | Where it came from |
+|---|---|---|---|
+| PWL | 25,352.30 | 2 | Lowest price of the week 23–27 Nov |
+| PDL | 25,573.30 | 2 | Lowest price on 27-Nov |
+| PDC | 25,580.95 | 1 | 27-Nov's last reading |
+| VAL | 25,616.51 | 1.5 | 27-Nov value area low |
+| POC | 25,684.02 | 2 | 27-Nov point of control |
+| VAH | 25,762.33 | 1.5 | 27-Nov value area high |
+| PW | 25,800 | 3 | Biggest put wall within reach |
+| GW | 25,800 | 2 | Gamma wall |
+| EML | 25,806.60 | 1.5 | 25,966.10 − 159.5 |
+| PDH | 25,897.35 | 2 | Highest price on 27-Nov |
+| PW2 | 25,900 | 1.5 | Next put wall (≥ half of PW's OI) |
+| FLIP | 25,937.00 | 2 | Gamma flip |
+| PWH | 25,971.75 | 2 | Highest price of the week 23–27 Nov |
+| CW | 26,000 | 3 | Biggest call wall within reach |
+| GW | 26,000 | 2 | Gamma wall |
+| CW2 | 26,100 | 1.5 | Next call wall |
+| GW | 26,100 | 2 | Gamma wall |
+| EMH | 26,125.60 | 1.5 | 25,966.10 + 159.5 |
+
+**Step 4: merge and score.** Moving up the list, a source joins the current
+zone if it is within 31.16 points of that zone's **lowest** source. The zone's
+price is the weight-averaged price of its sources.
+
+Worked for the support zone at 25,800:
+- PW 25,800 (3), GW 25,800 (2) and EML 25,806.60 (1.5) are all within 31.16
+  points of 25,800.
+- **Score** = 3 + 2 + 1.5 = **6.5**.
+- **Price** = (25,800 × 3 + 25,800 × 2 + 25,806.60 × 1.5) ÷ 6.5 = **25,801.52**.
+
+**Step 5: what is shown** (score at least 3, up to 3 per side, plus one at the
+price):
+
+| Zone | Score | Sources | Role | Held before (touches) |
+|---|---|---|---|---|
+| 26,107.68 | 5 | CW2 + GW + EMH | Resistance | none yet |
+| 25,991.93 | **7** | PWH + CW + GW | **At price** (25.8 points away, inside the band) | 3 of 3 |
+| 25,898.49 | 3.5 | PDH + PW2 | Support | 3 of 6 |
+| 25,801.52 | 6.5 | PW + GW + EML | Support | **13 of 16** |
+| 25,575.85 | 3 | PDL + PDC | Support | 6 of 6 |
+
+**Left out:** FLIP alone (2), POC (2), VAH (1.5), VAL (1.5) and PWL (2) score
+under 3.
+
+**How to read it:**
+- The **strongest level was right at the price**: last week's high, the
+  biggest call wall and a gamma wall all within 29 points of each other, near 25,992. That
+  is the ceiling the day pressed against.
+- **The best-measured support was 25,800** (put wall + gamma wall + expected
+  move low), which held 13 of 16 earlier touches.
+- **Above 26,000** the next resistance was about 26,108.
+
+**About the example:**
+- The day's highs and lows here come from one index reading per minute up to
+  15:14. The chart uses candles, so its PDH, PDL and PDC are a few points away
+  (the chart's PDC is the real 15:29 close).
 
 ---
 
@@ -645,6 +962,50 @@ is better.
 - **Hover a line** to see its value at that minute. The details table lists
   the strikes, IVs and vegas.
 
+### Worked example: NIFTY 01DEC26, 30-Nov-2026
+
+![Vega Analysis (StockMojo method), NIFTY 30-Nov-2026](images/oi-guide/7-vega-analysis.png)
+
+**The window:**
+- **ATM at the open:** 25,750.
+- **Calls:** 25,750 to 26,500 (ATM + 15 strikes).
+- **Puts:** 25,200 to 25,750. That is ATM + 11 strikes, because this record
+  did not hold the 25,000 to 25,150 puts all day. The live tool reads every
+  leg from history, so it has the full 15.
+
+**One leg worked, the 25,750 call at 13:00:**
+
+| Item | Value |
+|---|---|
+| Premium | 221.75 |
+| Synthetic future | ATM strike + ATM call − ATM put = **25,935.05** |
+| Time to expiry | to 01-Dec 15:30 |
+| IV (Black-76, r = 0) | **18.357%** |
+| Vega (per 1 point of IV) | **4.409** |
+
+Total call vega = the sum of this vega over the 16 call strikes, and the same
+for the puts.
+
+**The two lines** (level = total vega, change = total minus the open's total):
+
+| Time | Call vega | Call change | Put vega | Put change |
+|---|---|---|---|---|
+| Open | 54.49 | 0 | 53.00 | 0 |
+| 10:00 | 57.07 | +2.59 | 39.82 | −13.18 |
+| 12:00 | 56.56 | +2.08 | 32.39 | −20.61 |
+| 13:00 | 59.35 | +4.87 | 25.52 | −27.48 |
+| 14:00 | 60.99 | +6.51 | 21.96 | −31.04 |
+| 15:14 | 59.05 | **+4.57** | 20.05 | **−32.95** |
+
+**How to read this day:**
+- **Put vega fell all day**, from 53.00 to 20.05. As NIFTY rose, every put went
+  further out of the money and put IV fell, so volatility stopped supporting
+  put premiums.
+- **Call vega held and rose a little** (+4.57). Calls kept their volatility
+  value as the price came toward them.
+- Calls above puts, with the gap widening, is the bullish tone. It matched the
+  day's rise, the put writing in Totals and the UP verdict in Writer Trend.
+
 ---
 
 ## 8. CE/PE Vega Analysis
@@ -693,6 +1054,50 @@ CE/PE Vega uses **one ATM strike** and gives **cross signals**. Vega Analysis
 uses **a window of strikes** (up to ATM ±15) and the StockMojo-matched method,
 which makes it the better reading of the whole chain.
 
+### Worked example: NIFTY 25,750, 30-Nov-2026
+
+![CE/PE Vega Analysis, NIFTY 25,750, 30-Nov-2026](images/oi-guide/8-ce-pe-vega.png)
+
+**The strike:** the first candle (09:15) locked ATM at **25,750**.
+
+**The first step worked, the call from 09:15 to 09:16:**
+
+| Item | Value |
+|---|---|
+| IV at 09:15 | 22.691% (premium 115.40, forward 25,704.70) |
+| IV at 09:16 | 20.972% (premium 145.85, forward 25,786.70) |
+| Change in IV | −1.719 points |
+| Prior vega (09:15) | 5.979 |
+| **Impact** = prior vega × change in IV | 5.979 × (−1.719) = **−10.28** |
+
+The premium rose 30.45 because the index rose, yet volatility alone took
+10.28 off it: the opening IV came down.
+
+**The running totals:**
+
+| Time | CE impact | PE impact | Which is above |
+|---|---|---|---|
+| 09:17 | −10.12 | −9.61 | PE |
+| 10:00 | −19.46 | −19.22 | PE |
+| 12:00 | −25.06 | −25.45 | CE |
+| 13:00 | −24.89 | −23.98 | PE |
+| 14:00 | −22.06 | −19.98 | PE |
+| 15:14 | −22.19 | −20.86 | PE |
+
+**How to read this day:**
+- Both totals fell together through the morning. IV came off on both sides
+  (the usual post-open crush), so there was no volatility edge.
+- The two lines crossed several times, always within about 2 points of each
+  other. With the chop zone on (±20 by default) these crosses would be
+  ignored. This is a day when the single-strike reading says "no signal".
+- The window reading (section 7) was clearer the same day. That is the point
+  of comparing the two: one ATM strike can stay balanced while the chain as a
+  whole leans.
+
+**About the example:** it uses the parity forward with r = 0, as section 7
+does. The chart's defaults price on the front-month future with a 6.5% rate,
+so its numbers on this day would differ a little. The formula is the same.
+
 ---
 
 ## 9. Using them together
@@ -710,6 +1115,22 @@ which makes it the better reading of the whole chain.
 5. **Never use one reading alone.** None of these is a forecast on its own;
    they describe positioning and volatility so you can judge the move.
 
+### The worked example day, all together (NIFTY, 30-Nov-2026)
+
+| Indicator | What it said by 15:14 |
+|---|---|
+| OI Profile | Puts written at 25,800 and 25,900 (+157 and +127 lakh); max pain 25,900; walls 25,800 / 26,000 |
+| Writer Flow | Call writers covering at 25,800 to 25,950 through the 13:00 rise (25,800 call: 20-minute covering, −27.67 lakh) |
+| Totals | Put OI +971 lakh, call OI −126 lakh since the open |
+| Writer Trend | Score +2: UP (PCR +1, walls +1, writers 0) |
+| Option Levels | Support 25,800 to 25,900 and resistance 26,000, both weakening; price above the gamma flip (25,937) |
+| Confluence | Score 7 zone at the price (about 25,992); best-measured support 25,801.5 (13 of 16 held) |
+| Vega Analysis | Call vega +4.57, put vega −32.95: the call side kept its volatility support |
+| CE/PE Vega | Balanced, inside the chop band: no signal from the single strike |
+
+Five of the eight leaned the same way (up, with support building underneath),
+and the weakening 26,000 wall was the obvious test.
+
 ## 10. Code map (for developers)
 
 | Piece | File |
@@ -720,6 +1141,7 @@ which makes it the better reading of the whole chain.
 | OI Profile | `services/oi_profile_service.py`, `services/nse_oi_bhavcopy.py`, `blueprints/oiprofile.py` |
 | Vega Analysis | `services/vega_analysis_service.py`, `services/vega_warmup_service.py`, `blueprints/vegaanalysis.py` |
 | Options store | `services/options_store_service.py`, `database/historify_db.py` |
+| Worked examples (this guide's pictures and numbers) | `scripts/oi_guide_examples.py`, output in `docs/images/oi-guide/` |
 | Chart indicators | `strategies/indicators/oi_profile_live.js`, `writer_flow_live.js` (Writer Flow, Totals, Trend, Option Levels), `confluence_levels.js`, `vega_window.js`, `ce_pe_vega.js` |
 
 Related detailed docs: `writer-flow.md`, `writer-flow-guide.md`,
