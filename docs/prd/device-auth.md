@@ -944,7 +944,7 @@ Consequences, all intended:
 ### Scope map
 
 `utils/device_auth/api_scope_map.py` maps every registered `/api/v1` method and
-path (77 pairs, the inventory in [../api/README.md](../api/README.md)) to a
+path (83 pairs, the inventory in [../api/README.md](../api/README.md)) to a
 scope or to "not for devices". Anything not in the map is refused (deny by
 default). A test walks the app's `url_map` and fails when a registered pair is
 in neither list. flask-restx registers two routes of its own under the
@@ -1051,8 +1051,14 @@ Not for devices (17), refused whatever the token holds:
 | POST | `/api/v1/discord/notify` | As above |
 | GET | `/api/v1/chart` | Saved TradingView chart preferences behind the API key. Chart sync did not map it: devices read the chart setup from `/chart-sync/api/state` |
 | POST | `/api/v1/chart` | As above; `write:charts` stays reserved |
+| POST | `/api/v1/boostmovement` | This fork's TradeFinder and NSE events helpers (`restx_api/boost_movement.py` and its neighbours): they feed this install's own pages and strategies, never a phone or TV app |
+| POST | `/api/v1/boostsnapshots` | As above |
+| POST | `/api/v1/nseevents` | As above |
+| POST | `/api/v1/tfjwtkeepalive` | As above |
+| POST | `/api/v1/tfmarketpulse` | As above |
+| POST | `/api/v1/tfsectorscope` | As above |
 
-17 + 17 + 25 + 1 + 17 = 77, plus restx's own two routes.
+17 + 17 + 25 + 1 + 23 = 83, plus restx's own two routes.
 
 ## Token auth outside `/api/v1`
 

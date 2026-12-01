@@ -211,6 +211,11 @@ def create_app():
 
     # Initialize SocketIO
     socketio.init_app(app)  # Link SocketIO to the Flask app
+    # fork: a POST for a Socket.IO session that just closed is a 400, not a 500
+    # (python-engineio calls _get_socket outside its try; utils/socketio_closed_session.py).
+    from utils.socketio_closed_session import ClosedSessionGuard
+
+    app.wsgi_app = ClosedSessionGuard(app.wsgi_app)
 
     # Initialize EventBus subscribers
     from subscribers import register_all as register_event_subscribers

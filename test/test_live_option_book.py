@@ -190,3 +190,62 @@ def test_when_the_whole_feed_goes_quiet_in_market_hours_rest_takes_over(book, re
 def test_feed_only_reads_never_ask_the_broker(book, rest):
     assert book.quotes(["NFO:NIFTY01DEC2626500CE"], rest=False) == {}
     assert rest == []
+
+
+# --- review claims, as tests (1-Dec-2026) -------------------------------------
+
+
+def test_contracts_are_exactly_the_underlying_and_expiry_asked():
+    rows = [
+        ("NIFTY01DEC2625900CE", 25900.0, 65),
+        ("NIFTY01DEC2625900PE", 25900.0, 65),
+        ("NIFTYNXT5001DEC2670000CE", 70000.0, 25),  # a longer name: refused
+        ("NIFTY01DEC26FUT", 0.0, 65),  # the future: not an option
+    ]
+    out = lob.parse_contracts(rows, "NIFTY01DEC26")
+    assert set(out) == {"NIFTY01DEC2625900CE", "NIFTY01DEC2625900PE"}
+    # FINNIFTY never starts with "NIFTY01DEC26", whatever the SQL returned.
+    assert lob.parse_contracts([("FINNIFTY01DEC2628700CE", 28700.0, 60)], "NIFTY01DEC26") == {}
+
+
+def test_mcx_decimal_strikes_are_read():
+    out = lob.parse_contracts([("NATURALGAS23DEC26317.5CE", 317.5, 1250)], "NATURALGAS23DEC26")
+    assert out == {"NATURALGAS23DEC26317.5CE": (317.5, "CE", 1250)}
+
+
+def test_the_recorder_ignores_a_feed_copy_from_another_minute(monkeypatch):
+    from datetime import datetime
+
+    import services.oi_flow_recorder_service as rec
+
+    b = lob.LiveOptionBook()
+    b._minute["NIFTY"] = (
+        datetime(2026, 12, 1, 10, 55),
+        [{"symbol": "S", "ltp": 9.0, "oi": 99, "volume": 1}],
+        25900.0,
+    )
+    monkeypatch.setenv("OI_BOOK_ENABLED", "true")
+    monkeypatch.setattr(lob, "get_book", lambda: b)
+    chain = {
+        "underlying_ltp": 25888.0,
+        "chain": [{"strike": 1.0, "ce": {"symbol": "S", "ltp": 5.0, "oi": 50}}],
+    }
+    # Late: the recorder's minute is 10:56, the copy is 10:55. Nothing taken.
+    assert rec._overlay_feed(chain, "NIFTY", datetime(2026, 12, 1, 10, 56)) == 0
+    assert chain["chain"][0]["ce"]["oi"] == 50 and chain["underlying_ltp"] == 25888.0
+    # The right minute: the feed's values and the index from the same instant.
+    assert rec._overlay_feed(chain, "NIFTY", datetime(2026, 12, 1, 10, 55)) == 1
+    leg = chain["chain"][0]["ce"]
+    assert (leg["ltp"], leg["oi"], leg["_source"]) == (9.0, 99, "feed")
+    assert chain["underlying_ltp"] == 25900.0
+
+
+def test_mcx_smart_oi_never_takes_nse_s_file():
+    from datetime import date
+
+    import services.smart_oi_service as soi
+
+    samples = [
+        {"exchange": "MCX", "symbol": "CRUDEOIL16DEC267800CE", "strike": 7800.0, "side": "CE"}
+    ]
+    assert soi._official_close(date(2026, 12, 1), samples) is None

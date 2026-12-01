@@ -115,6 +115,25 @@ def quote_exchange_of(underlying: str, exchange: str) -> str | None:
     return None
 
 
+def parse_contracts(rows, prefix: str) -> dict[str, tuple]:
+    """{symbol: (strike, side, lotsize)} of the symbol-master rows that are
+    exactly `prefix` + strike + CE/PE. Pure.
+
+    The SQL's LIKE 'NIFTY01DEC26%' already excludes FINNIFTY (it does not
+    start with NIFTY); this also refuses anything between the expiry and the
+    side that is not a strike, such as a longer name sharing the prefix.
+    """
+    out: dict[str, tuple] = {}
+    for sym, strike, lot in rows:
+        if not sym.startswith(prefix):
+            continue
+        side = sym[-2:]
+        middle = sym[len(prefix) : -2]
+        if side in ("CE", "PE") and middle.replace(".", "", 1).isdigit():
+            out[sym] = (float(strike), side, int(lot or 0) or None)
+    return out
+
+
 def window_by_index(strikes: list[float], price: float, n: int) -> list[float]:
     """The strike nearest `price` and `n` listed strikes either side. Pure."""
     if not strikes:
@@ -340,7 +359,6 @@ class LiveOptionBook:
 
         master_expiry = f"{expiry[:2]}-{expiry[2:5]}-{expiry[5:]}"
         prefix = f"{underlying}{expiry}"
-        out: dict[str, tuple] = {}
         try:
             rows = (
                 db_session.query(SymToken.symbol, SymToken.strike, SymToken.lotsize)
@@ -353,10 +371,7 @@ class LiveOptionBook:
             )
         finally:
             db_session.remove()
-        for sym, strike, lot in rows:
-            side = sym[-2:]
-            if side in ("CE", "PE") and sym[len(prefix) : -2].replace(".", "", 1).isdigit():
-                out[sym] = (float(strike), side, int(lot or 0) or None)
+        out = parse_contracts(rows, prefix)
         if out:
             self._contracts[key] = out
         return out
