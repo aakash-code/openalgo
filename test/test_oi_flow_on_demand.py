@@ -316,3 +316,17 @@ def test_the_minute_beat_stops_when_openalgo_is_stopping(isolated, fake_broker, 
     finally:
         stream_registry.STOP.clear()
     assert fake_broker["chain"] == []
+
+
+# The full suite runs test_graceful_shutdown first, which leaves
+# stream_registry's drain flag and STOP set for the rest of the process (filed
+# upstream). Then this file's workers correctly see "OpenAlgo is stopping" and
+# do nothing, and their tests fail only in a full run. Each test here starts
+# from a running process.
+@pytest.fixture(autouse=True)
+def _not_shutting_down():
+    from utils import stream_registry
+
+    stream_registry._drain_requested = False
+    stream_registry.STOP.clear()
+    yield

@@ -136,3 +136,17 @@ def test_a_background_call_is_not_sent_once_openalgo_is_stopping(clock, monkeypa
         stream_registry.STOP.clear()
     assert (ok, sent) == (False, [])
     assert "stopping" in body["message"]
+
+
+# The full suite runs test_graceful_shutdown first, which leaves
+# stream_registry's drain flag and STOP set for the rest of the process (filed
+# upstream). Then this file's workers correctly see "OpenAlgo is stopping" and
+# do nothing, and their tests fail only in a full run. Each test here starts
+# from a running process.
+@pytest.fixture(autouse=True)
+def _not_shutting_down():
+    from utils import stream_registry
+
+    stream_registry._drain_requested = False
+    stream_registry.STOP.clear()
+    yield

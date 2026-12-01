@@ -623,3 +623,17 @@ def test_a_rebuild_works_from_a_chain_without_quotes(fake_broker, monkeypatch):
     rows = db.load_day("NIFTY", "19OCT26", friday)
     assert len({r["symbol"] for r in rows}) == 6
     assert rec._past_states.get(("NIFTY", friday)) == "done"
+
+
+# The full suite runs test_graceful_shutdown first, which leaves
+# stream_registry's drain flag and STOP set for the rest of the process (filed
+# upstream). Then this file's workers correctly see "OpenAlgo is stopping" and
+# do nothing, and their tests fail only in a full run. Each test here starts
+# from a running process.
+@pytest.fixture(autouse=True)
+def _not_shutting_down():
+    from utils import stream_registry
+
+    stream_registry._drain_requested = False
+    stream_registry.STOP.clear()
+    yield
