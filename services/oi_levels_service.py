@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import gzip
 import json
+import os
 from dataclasses import dataclass
 from datetime import date, datetime
 
@@ -74,8 +75,55 @@ def _expiry_at(expiry: str, exchange: str) -> datetime | None:
     return day.replace(hour=hour, minute=minute)
 
 
+# Finished days' results, kept on disk so a restart does not work out twenty
+# past days again. On 1-Dec-2026 that first build took 16.8 s on the server,
+# and charts asking meanwhile queued behind it on the one builder thread and
+# timed out for three minutes after every deploy. The file name carries the
+# day's row count, so a day filled or rebuilt later is worked out afresh;
+# bump PAST_CACHE_VERSION when the calculation changes.
+PAST_CACHE_VERSION = 1
+
+
+def _past_dir() -> str:
+    """Beside the record itself, so a test's record keeps its own."""
+    from database.oi_flow_db import DEFAULT_DB_PATH
+
+    record = os.getenv("OI_FLOW_DATABASE_PATH", DEFAULT_DB_PATH)
+    return os.path.join(os.path.dirname(os.path.abspath(record)), "levels_past")
+
+
+def _past_file(kind: str, underlying: str, day: date, expiry: str) -> str:
+    from database.oi_flow_db import day_row_count
+
+    rows = day_row_count(underlying, expiry, day)
+    name = f"{kind}-v{PAST_CACHE_VERSION}-{underlying}-{expiry}-{day.isoformat()}-{rows}.json"
+    return os.path.join(_past_dir(), name)
+
+
+def _disk_read(path: str):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except FileNotFoundError:
+        return None
+    except Exception:
+        logger.warning(f"Option levels: could not read {path}; working it out again")
+        return None
+
+
+def _disk_write(path: str, value) -> None:
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        tmp = f"{path}.tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(value, f, default=str)
+        os.replace(tmp, path)
+    except Exception:
+        logger.exception(f"Option levels: could not keep {path}")
+
+
 def _past_touches(underlying: str, today: date, sessions: list[dict]) -> list[dict]:
-    """Touches on earlier recorded days, each worked out once."""
+    """Touches on earlier recorded days, each worked out once (and kept on disk)."""
     out: list[dict] = []
     for s in sessions:
         if s["underlying"] != underlying or s["trade_date"] >= today:
@@ -83,9 +131,15 @@ def _past_touches(underlying: str, today: date, sessions: list[dict]) -> list[di
         key = (underlying, s["trade_date"], s["expiry"])
         touches = _past.get(key)
         if touches is None:
-            rows = load_day(underlying, s["expiry"], s["trade_date"], pause=_pause)
-            read = build_levels(LevelInputs(underlying, rows))
-            touches = read["touches"] if read else []
+            path = _past_file("touches", underlying, s["trade_date"], s["expiry"])
+            kept = _disk_read(path)
+            if kept is not None:
+                touches = [{**t, "time": datetime.fromisoformat(t["time"])} for t in kept]
+            else:
+                rows = load_day(underlying, s["expiry"], s["trade_date"], pause=_pause)
+                read = build_levels(LevelInputs(underlying, rows))
+                touches = read["touches"] if read else []
+                _disk_write(path, touches)
             _past[key] = touches
         out.extend(touches)
     return out
@@ -100,6 +154,13 @@ def _day_strikes(underlying: str, expiry: str, day: date) -> dict[float, tuple[f
     held = _day_oi.get(key)
     if held is not None:
         return held
+    finished = day < datetime.now(IST).date()
+    path = _past_file("strikes", underlying, day, expiry) if finished else ""
+    kept = _disk_read(path) if finished else None
+    if kept is not None:
+        out = {float(k): (float(p), float(c)) for k, p, c in kept}
+        _day_oi[key] = out
+        return out
     rows = load_day(underlying, expiry, day, pause=_pause)
     book = _book(rows)
     out: dict[float, tuple[float, float]] = {}
@@ -108,6 +169,8 @@ def _day_strikes(underlying: str, expiry: str, day: date) -> dict[float, tuple[f
         strikes = {k for (_, k) in legs}
         out = {k: (legs.get(("PE", k), (0.0,))[0], legs.get(("CE", k), (0.0,))[0]) for k in strikes}
     _day_oi[key] = out
+    if finished:
+        _disk_write(path, [[k, p, c] for k, (p, c) in out.items()])
     return out
 
 

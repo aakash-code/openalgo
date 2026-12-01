@@ -690,6 +690,12 @@ def _chain(underlying, exchange, expiry, strike_count, api_key):
             )
             if ok:
                 return ok, resp, code
+            # Said, not silent: a fallback costs a broker call, and the reason
+            # is what tells a missing contract from a missing price.
+            logger.warning(
+                f"OI Profile: the live option book could not answer {underlying} {expiry} "
+                f"({resp.get('message')}); asking the broker"
+            )
     except Exception:
         logger.exception("OI Profile: the live option book could not answer; asking the broker")
     broker_call_stats.note("oi_profile", "option_chain")

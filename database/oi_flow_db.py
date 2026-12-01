@@ -331,7 +331,11 @@ def near_money(rows: list[dict], strikes: int) -> list[dict]:
         group = rows[i:j]
         price = next((r["spot"] for r in group if r.get("spot")), None) or spot
         spot = price
-        if price is None:
+        # A minute holding no more strikes than the window is the window
+        # already (every day recorded before the whole chain was): kept as
+        # it is, with no per-row check. Checking each row of 20 past days
+        # made an Option Levels build 0.8 s slower (1-Dec-2026).
+        if price is None or len({r["strike"] for r in group}) <= 2 * strikes + 1:
             out.extend(group)
         else:
             # The first nearest on a tie, as find_atm_strike_from_actual picks.
@@ -412,6 +416,15 @@ def recorded_minutes(underlying: str, expiry: str, trade_date: date) -> set[date
     ordered = sorted(counts.values())
     typical = ordered[len(ordered) // 2]
     return {t for t, n in counts.items() if n >= typical * COMPLETE_MINUTE_SHARE}
+
+
+def day_row_count(underlying: str, expiry: str, trade_date: date) -> int:
+    """How many samples a day holds: changes when a day is filled or rebuilt."""
+    where = _day_filter(underlying, expiry, trade_date)
+    with get_connection() as conn:
+        return int(
+            conn.execute(f"SELECT COUNT(*) FROM oi_flow_samples WHERE {where}").fetchone()[0]
+        )
 
 
 def contracts_minutes(symbols: list[str], trade_date: date) -> dict[str, list[tuple]]:
