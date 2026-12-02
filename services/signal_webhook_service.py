@@ -14,6 +14,7 @@ fresh header. Subscribers should reject a timestamp outside a few minutes.
 import hashlib
 import hmac
 import json
+import queue
 import threading
 import time
 
@@ -90,11 +91,48 @@ def dispatch_signal(payload: dict) -> int:
         if not secret:
             logger.warning(f"Subscriber {sub.id} has no usable HMAC secret — skipping")
             continue
-        threading.Thread(
-            target=_deliver,
-            args=(sub.webhook_url, secret, body, payload.get("eventId", "?")),
-            daemon=True,
-            name=f"signal-webhook-{sub.id}",
-        ).start()
+        try:
+            _queue.put_nowait((sub.webhook_url, secret, body, payload.get("eventId", "?")))
+        except queue.Full:
+            logger.warning(
+                f"Webhook queue full: skipped subscriber {sub.id}; it can re-fetch the event by cursor"
+            )
+            continue
         queued += 1
+    if queued:
+        _ensure_workers()
     return queued
+
+
+# Deliveries run on a few shared workers fed by a bounded queue, never a thread
+# per delivery: one delivery can hold its worker for ~40s of retries, so a burst
+# of signals times subscribers would otherwise start a thread each. Daemon
+# workers, so a pending retry never holds up shutdown (delivery is best-effort;
+# the events endpoint is the recovery path).
+WORKERS = 4
+QUEUE_LIMIT = 1000
+_queue: "queue.Queue[tuple[str, str, str, str]]" = queue.Queue(maxsize=QUEUE_LIMIT)
+_workers: list[threading.Thread] = []
+_workers_lock = threading.Lock()
+
+
+def _worker() -> None:
+    while True:
+        url, secret, body, event_id = _queue.get()
+        try:
+            _deliver(url, secret, body, event_id)
+        except Exception:
+            logger.exception(f"Webhook delivery of event {event_id} failed")
+        finally:
+            _queue.task_done()
+
+
+def _ensure_workers() -> None:
+    with _workers_lock:
+        _workers[:] = [w for w in _workers if w.is_alive()]
+        while len(_workers) < WORKERS:
+            w = threading.Thread(
+                target=_worker, daemon=True, name=f"signal-webhook-{len(_workers)}"
+            )
+            w.start()
+            _workers.append(w)

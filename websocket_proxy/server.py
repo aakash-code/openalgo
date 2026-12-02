@@ -623,7 +623,9 @@ class WebSocketProxy:
                         state = self._recover_state.get(
                             user_id, {"attempts": 0, "next_allowed": 0.0}
                         )
-                        if current_time >= state["next_allowed"]:
+                        if current_time >= state["next_allowed"] or self._login_changed_since_failure(
+                            user_id, state
+                        ):
                             broker = self.user_broker_mapping.get(user_id, "unknown")
                             self._recover_stale_adapter(user_id, broker, -1.0, state, current_time)
                 continue
@@ -644,7 +646,9 @@ class WebSocketProxy:
                         state = self._recover_state.get(
                             user_id, {"attempts": 0, "next_allowed": 0.0}
                         )
-                        if current_time >= state["next_allowed"]:
+                        if current_time >= state["next_allowed"] or self._login_changed_since_failure(
+                            user_id, state
+                        ):
                             broker = self.user_broker_mapping.get(user_id, "unknown")
                             logger.warning(
                                 f"Majority-stale feed: {broker} adapter for user {user_id} has "
@@ -678,7 +682,9 @@ class WebSocketProxy:
             # per-user exponential backoff between attempts).
             if self._stale_recover_seconds > 0 and silent_for >= self._stale_recover_seconds:
                 state = self._recover_state.get(user_id, {"attempts": 0, "next_allowed": 0.0})
-                if current_time >= state["next_allowed"]:
+                if current_time >= state["next_allowed"] or self._login_changed_since_failure(
+                    user_id, state
+                ):
                     broker = self.user_broker_mapping.get(user_id, "unknown")
                     self._recover_stale_adapter(user_id, broker, silent_for, state, current_time)
                     continue  # recovery logs its own outcome; skip the plain warning
@@ -726,9 +732,43 @@ class WebSocketProxy:
             if user_id not in active_users:
                 self._recover_state.pop(user_id, None)  # nobody subscribed anymore
                 continue
-            if current_time >= state["next_allowed"]:
+            if current_time >= state["next_allowed"] or self._login_changed_since_failure(
+                user_id, state
+            ):
                 broker = self.user_broker_mapping.get(user_id, "unknown")
                 self._recover_stale_adapter(user_id, broker, -1.0, state, current_time)
+
+    #: Failed rebuilds on one unchanged stored login before retries slow down.
+    LOGIN_FAILS_BEFORE_SLOWDOWN = 3
+    #: Retry interval, seconds, while the stored login stays the one that failed.
+    SAME_LOGIN_RETRY_SECONDS = 1800
+
+    @staticmethod
+    def _stored_login_fingerprint(user_id: str) -> str | None:
+        """A digest of the user's stored broker token, or None if it cannot be read.
+
+        Only compared for equality, never logged, so the token itself never
+        leaves auth_db. Read from the database, not the cache, because a new
+        login is exactly the change this has to notice.
+        """
+        try:
+            import hashlib
+
+            from database.auth_db import get_auth_token
+
+            token = get_auth_token(user_id, bypass_cache=True)
+        except Exception:
+            return None
+        if not token:
+            return None
+        return hashlib.sha256(str(token).encode()).hexdigest()
+
+    def _login_changed_since_failure(self, user_id: str, state: dict) -> bool:
+        """True when retries were slowed for a stored login that has since been replaced."""
+        if state.get("same_login_fails", 0) < self.LOGIN_FAILS_BEFORE_SLOWDOWN:
+            return False
+        current = self._stored_login_fingerprint(user_id)
+        return current is not None and current != state.get("login")
 
     def _get_user_subscription_keys(self, user_id: str) -> list[tuple[str, str, int, int]]:
         """Snapshot this user's deduped live subscription keys (symbol, exchange,
@@ -807,9 +847,27 @@ class WebSocketProxy:
         # Cap at 300s so repeated failed rebuilds keep retrying every ~5 min
         # rather than stretching out to hourly gaps (previously capped at 3600s).
         backoff = min(self._stale_recover_seconds * (2**attempts), 300)
+        # Rebuilds that keep failing on the SAME stored login are almost always
+        # a login the broker no longer accepts (the daily token expiry on an
+        # instance nobody has logged in to yet). Every rebuild asks the broker
+        # for a feed address with that token, so retrying every 5 minutes all
+        # night spends broker calls for nothing (seen: 60+ attempts on algo2).
+        # After LOGIN_FAILS_BEFORE_SLOWDOWN such failures, retry every
+        # SAME_LOGIN_RETRY_SECONDS; _log_stale_adapters retries at once when the
+        # stored login changes, which is the event that actually fixes it.
+        login = self._stored_login_fingerprint(user_id)
+        same_login_fails = state.get("same_login_fails", 0)
+        if attempts > 1 and login is not None and login == state.get("login"):
+            same_login_fails += 1
+        else:
+            same_login_fails = 0
+        if same_login_fails >= self.LOGIN_FAILS_BEFORE_SLOWDOWN:
+            backoff = self.SAME_LOGIN_RETRY_SECONDS
         self._recover_state[user_id] = {
             "attempts": attempts,
             "next_allowed": current_time + backoff,
+            "login": login,
+            "same_login_fails": same_login_fails,
         }
         silent_msg = (
             f"after {silent_for:.0f}s of silence"

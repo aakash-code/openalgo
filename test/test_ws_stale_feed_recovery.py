@@ -199,3 +199,66 @@ def test_disabled_recovery_only_warns(proxy):
     assert proxy.broker_adapters["admin"] is zombie
     assert not zombie.disconnected
     assert "admin" not in proxy._recover_state
+
+
+# --- Fork: rebuilds that keep failing on the same stored login slow down ---
+
+
+def _fail_rebuild(proxy, login):
+    """One failed rebuild (no adapter can be created) while the stored login is `login`."""
+    proxy._last_stale_check = 0.0
+    with patch("websocket_proxy.server.create_broker_adapter", return_value=None), patch(
+        "websocket_proxy.broker_factory.cleanup_pools_for_user"
+    ), patch.object(WebSocketProxy, "_clear_auth_cache_for_user", lambda self, uid: None), patch.object(
+        WebSocketProxy, "_stored_login_fingerprint", staticmethod(lambda uid: login)
+    ):
+        proxy._log_stale_adapters()
+    proxy._recover_state["admin"]["next_allowed"] = time.time() - 1  # let the next pass retry
+
+
+def test_repeated_failures_on_one_login_slow_to_the_long_interval(proxy):
+    wire_user(proxy)
+    proxy.last_tick_time["admin"] = time.time() - 400
+    for _ in range(WebSocketProxy.LOGIN_FAILS_BEFORE_SLOWDOWN):
+        _fail_rebuild(proxy, "login-A")
+    # One more failure on the same login, without the helper's reset, to read the wait it schedules.
+    proxy._last_stale_check = 0.0
+    with patch("websocket_proxy.server.create_broker_adapter", return_value=None), patch(
+        "websocket_proxy.broker_factory.cleanup_pools_for_user"
+    ), patch.object(WebSocketProxy, "_clear_auth_cache_for_user", lambda self, uid: None), patch.object(
+        WebSocketProxy, "_stored_login_fingerprint", staticmethod(lambda uid: "login-A")
+    ):
+        before = time.time()
+        proxy._log_stale_adapters()
+    wait = proxy._recover_state["admin"]["next_allowed"] - before
+    assert wait >= WebSocketProxy.SAME_LOGIN_RETRY_SECONDS - 5, "an unchanged failing login waits the long interval"
+
+
+def test_failures_with_changing_logins_keep_the_short_interval(proxy):
+    wire_user(proxy)
+    proxy.last_tick_time["admin"] = time.time() - 400
+    for i in range(6):
+        _fail_rebuild(proxy, f"login-{i}")
+    assert proxy._recover_state["admin"]["same_login_fails"] == 0
+
+
+def test_a_new_login_retries_at_once_despite_the_long_wait(proxy):
+    wire_user(proxy)
+    proxy.last_tick_time["admin"] = time.time() - 400
+    for _ in range(1 + WebSocketProxy.LOGIN_FAILS_BEFORE_SLOWDOWN):
+        _fail_rebuild(proxy, "login-A")
+    proxy._recover_state["admin"]["next_allowed"] = time.time() + 1500  # deep in the long wait
+    with patch.object(WebSocketProxy, "_stored_login_fingerprint", staticmethod(lambda uid: "login-B")):
+        fresh, _ = run_stale_check(proxy)
+    assert proxy.broker_adapters.get("admin") is fresh, "a new stored login must trigger an immediate rebuild"
+
+
+def test_an_unchanged_login_does_not_retry_early(proxy):
+    wire_user(proxy)
+    proxy.last_tick_time["admin"] = time.time() - 400
+    for _ in range(1 + WebSocketProxy.LOGIN_FAILS_BEFORE_SLOWDOWN):
+        _fail_rebuild(proxy, "login-A")
+    proxy._recover_state["admin"]["next_allowed"] = time.time() + 1500
+    with patch.object(WebSocketProxy, "_stored_login_fingerprint", staticmethod(lambda uid: "login-A")):
+        run_stale_check(proxy)
+    assert "admin" not in proxy.broker_adapters, "no rebuild while the same failing login is stored"

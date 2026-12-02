@@ -15,6 +15,7 @@ key is the IST date, so the first request after midnight refetches.
 from __future__ import annotations
 
 import threading
+import time
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
@@ -41,6 +42,8 @@ _HEADERS = {
     "Referer": f"{NSE_BASE}/companies-listing/corporate-filings-event-calendar",
 }
 _TIMEOUT = 15
+#: Seconds to wait before asking NSE again after a fetch that returned nothing.
+RETRY_AFTER_EMPTY_S = 600
 
 _IST = timezone(timedelta(hours=5, minutes=30))
 
@@ -119,8 +122,13 @@ def fetch_events(force: bool = False) -> dict[str, list[dict[str, str]]]:
     with _lock:
         if not force and _cache["date"] == today and _cache["events"]:
             return _cache["events"]
+        # NSE often refuses automated calls. Without a pause after a fetch that
+        # came back empty, every scanner request would go to NSE again.
+        if not force and time.monotonic() - _cache.get("failed_at", -1e9) < RETRY_AFTER_EMPTY_S:
+            return _cache["events"] if _cache["date"] == today else {}
 
     events: dict[str, list[dict[str, str]]] = {}
+    session = None
     try:
         session = _new_session()
         for kind, path in _ENDPOINTS.items():
@@ -131,6 +139,13 @@ def fetch_events(force: bool = False) -> dict[str, list[dict[str, str]]]:
                 logger.warning("NSE %s fetch failed: %s", kind, err)
     except Exception as err:
         logger.warning("NSE session warm-up failed: %s", err)
+    finally:
+        if session is not None:
+            session.close()  # each session holds its own connection pool
+
+    if not events:
+        with _lock:
+            _cache["failed_at"] = time.monotonic()
         return _cache["events"] if _cache["date"] == today else {}
 
     if events:
