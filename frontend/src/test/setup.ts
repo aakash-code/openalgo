@@ -68,8 +68,35 @@ if (!globalThis.localStorage) {
       },
     },
   })
+  // A Proxy so the stored keys show up as properties, as in a browser:
+  // Object.keys(localStorage) lists them, and localStorage[key] reads one.
+  const storage = () => {
+    const target = Object.create(proto)
+    const proxy = new Proxy(target, {
+      ownKeys: (target) => [...of(proxyOf.get(target) ?? target).keys()],
+      getOwnPropertyDescriptor: (target, key) => {
+        const m = of(proxyOf.get(target) ?? target)
+        return typeof key === 'string' && m.has(key)
+          ? { value: m.get(key), enumerable: true, configurable: true, writable: true }
+          : undefined
+      },
+      get: (target, key, receiver) => {
+        if (typeof key === 'string' && !(key in proto)) {
+          const m = of(receiver)
+          if (m.has(key)) return m.get(key)
+        }
+        return Reflect.get(target, key, receiver)
+      },
+    })
+    proxyOf.set(target, proxy)
+    return proxy
+  }
+  // Storage methods run with `this` = the proxy, so data is keyed by the proxy;
+  // the proxy traps receive the target and look the proxy up here.
+  const proxyOf = new WeakMap<object, object>()
   for (const name of ['localStorage', 'sessionStorage'] as const) {
-    Object.defineProperty(globalThis, name, { configurable: true, value: Object.create(proto) })
+    const s = storage()
+    Object.defineProperty(globalThis, name, { configurable: true, value: s })
   }
 }
 

@@ -125,7 +125,10 @@ from blueprints.telegram import telegram_bp  # Import the telegram blueprint
 from blueprints.traffic import traffic_bp  # Import the traffic blueprint
 from blueprints.tv_json import tv_json_bp
 from blueprints.vol_surface import vol_surface_bp  # Import the vol surface blueprint
-from blueprints.watchlist import watchlist_bp  # Import the charting watchlist blueprint
+from blueprints.watchlist import (  # The charting watchlist, and its read for devices
+    watchlist_bp,
+    watchlist_device_bp,
+)
 from blueprints.websocket_example import websocket_bp  # Import the websocket example blueprint
 from blueprints.whatsapp import whatsapp_bp  # Import the WhatsApp blueprint
 from cors import init_cors
@@ -392,6 +395,7 @@ def create_app():
     app.register_blueprint(vegaanalysis_bp)  # Register Vega Analysis blueprint
     app.register_blueprint(scalping_bp)  # Register Scalping terminal blueprint
     app.register_blueprint(watchlist_bp)  # Register charting watchlist blueprint
+    app.register_blueprint(watchlist_device_bp)  # Devices read the watchlists (read:charts)
     app.register_blueprint(alerts_bp)  # Register chart alert log blueprint
     app.register_blueprint(alert_channels_bp)  # Register alert channels (/alerts page)
     app.register_blueprint(oitracker_bp)  # Register OI tracker blueprint
@@ -1206,6 +1210,16 @@ def _restore_caches_background():
             from database.cache_restoration import restore_all_caches
 
             cache_result = restore_all_caches()
+
+            # A contract downloaded today before the cutoff, by a run that
+            # stopped before the cutoff: refresh it then, as that run would
+            # have (issue #2533).
+            try:
+                from utils.auth_utils import schedule_cutoff_refresh
+
+                schedule_cutoff_refresh((cache_result.get("symbol_cache") or {}).get("broker"))
+            except Exception:
+                logger.exception("Could not schedule the master contract cutoff refresh")
 
             if cache_result["success"]:
                 symbol_count = cache_result["symbol_cache"].get("symbols_loaded", 0)
