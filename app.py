@@ -1044,6 +1044,14 @@ def setup_environment(app):
                 logger.exception("Failed to initialize the Vega Analysis warm-up")
 
             try:
+                # Picks the morning delta spreads at 09:15 (and 09:20) on trading days.
+                from services.delta_spread_service import init_delta_spread_scheduler
+
+                init_delta_spread_scheduler()
+            except Exception:
+                logger.exception("Failed to initialize the delta spreads job")
+
+            try:
                 from services.tf_jwt_keepalive_service import init_tf_jwt_keepalive_scheduler
 
                 init_tf_jwt_keepalive_scheduler()

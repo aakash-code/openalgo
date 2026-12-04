@@ -19,6 +19,9 @@ import { readJsonReply } from '@/lib/jsonReply'
 // highlighter's grammars and themes behind it. Statically imported, every
 // trader loading a chart paid for a chat they may never open. The heavy
 // visualization packages inside it are already lazy for the same reason.
+const DeltaSpreadsPanel = lazy(() =>
+  import('@/components/trading/DeltaSpreadsPanel').then((m) => ({ default: m.DeltaSpreadsPanel }))
+)
 const BoostStrikesPanel = lazy(() =>
   import('@/components/trading/BoostStrikesPanel').then((m) => ({
     default: m.BoostStrikesPanel,
@@ -1993,6 +1996,11 @@ function TradingWorkspace({ account }: { account: string | null }) {
                 onPick={sendToFocusedPane}
                 activeSymbol={paneSymbols[focusedPane] ?? undefined}
               />
+            </Suspense>
+          )}
+          {apiKey && wsUrl && panel === 'deltaspreads' && (
+            <Suspense fallback={null}>
+              <DeltaSpreadsPanel apiKey={apiKey} />
             </Suspense>
           )}
           {apiKey && wsUrl && panel === 'marketread' && (
