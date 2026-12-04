@@ -199,4 +199,6 @@ log/tf_boost_*.txt
 
 # Morning delta spreads: the day's picks (runtime state)
 db/delta_spreads.json
+db/simulator_sessions.json
+db/simulator_sessions.tmp
 db/delta_spreads.tmp

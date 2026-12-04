@@ -79,6 +79,7 @@ from blueprints.health import health_bp  # Import the health monitoring blueprin
 from blueprints.historify import historify_bp  # Import the historify blueprint
 from blueprints.ivchart import ivchart_bp  # Import the IV chart blueprint
 from blueprints.vegaanalysis import vegaanalysis_bp  # Import the Vega Analysis blueprint
+from blueprints.simulator import simulator_bp  # Option Simulator (fork)
 from blueprints.ivsmile import ivsmile_bp  # Import the IV Smile blueprint
 from blueprints.latency import latency_bp  # Import the latency blueprint
 from blueprints.leverage import leverage_bp  # Import the leverage blueprint
@@ -393,6 +394,7 @@ def create_app():
     app.register_blueprint(historify_bp)  # Register Historify blueprint
     app.register_blueprint(ivchart_bp)  # Register IV chart blueprint
     app.register_blueprint(vegaanalysis_bp)  # Register Vega Analysis blueprint
+    app.register_blueprint(simulator_bp)  # Option Simulator (fork)
     app.register_blueprint(scalping_bp)  # Register Scalping terminal blueprint
     app.register_blueprint(watchlist_bp)  # Register charting watchlist blueprint
     app.register_blueprint(watchlist_device_bp)  # Devices read the watchlists (read:charts)

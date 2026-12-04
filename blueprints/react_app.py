@@ -362,6 +362,12 @@ def react_vegaanalysis():
     return serve_react_app()
 
 
+# Option Simulator: replay a past NIFTY day and practise trades
+@react_bp.route("/simulator")
+def react_simulator():
+    return serve_react_app()
+
+
 # OI Tracker for open interest analysis
 @react_bp.route("/oitracker")
 def react_oitracker():

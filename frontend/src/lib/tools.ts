@@ -63,6 +63,13 @@ export const tools: Tool[] = [
     color: 'bg-indigo-500',
   },
   {
+    title: 'Option Simulator',
+    description:
+      'Replay a past NIFTY day minute by minute and practise option trades on it, with slippage and charges. Nothing reaches a broker',
+    href: '/simulator',
+    color: 'bg-violet-500',
+  },
+  {
     title: 'Option Chain',
     description: 'Real-time option chain with live Greeks, OI data, and quick order placement',
     href: '/optionchain',
