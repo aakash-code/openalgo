@@ -31,6 +31,7 @@ export interface DeltaSpreadsResponse {
   status: 'success' | 'error'
   message?: string
   underlying: string
+  exchange: string
   expiry: string
   spot: number
   atm: number
@@ -46,7 +47,53 @@ export interface PlaceResponse {
   quantity?: number
 }
 
+export interface OpenSpread {
+  side: 'CE' | 'PE'
+  name: string
+  expiry: string
+  short: { symbol: string; strike: number }
+  hedge: { symbol: string; strike: number }
+  qty: number
+  entry_credit: number
+  now: number
+  pnl: number
+}
+
+export interface ActionResponse {
+  status: 'success' | 'error'
+  message?: string
+  closed_qty?: number
+  opened_qty?: number
+  opened_side?: 'CE' | 'PE'
+}
+
 export const deltaSpreadsApi = {
+  positions: async (apiKey: string, underlying: string) =>
+    (
+      await apiClient.post<{ status: string; spreads: OpenSpread[] }>('/deltaspreads', {
+        apikey: apiKey,
+        underlying,
+        action: 'positions',
+      })
+    ).data,
+  exit: async (apiKey: string, underlying: string, side: 'CE' | 'PE') =>
+    (
+      await apiClient.post<ActionResponse>('/deltaspreads', {
+        apikey: apiKey,
+        underlying,
+        action: 'exit',
+        side,
+      })
+    ).data,
+  flip: async (apiKey: string, underlying: string, side: 'CE' | 'PE') =>
+    (
+      await apiClient.post<ActionResponse>('/deltaspreads', {
+        apikey: apiKey,
+        underlying,
+        action: 'flip',
+        side,
+      })
+    ).data,
   get: async (apiKey: string, underlying: string, action: 'get' | 'repick' = 'get') =>
     (
       await apiClient.post<DeltaSpreadsResponse>('/deltaspreads', {

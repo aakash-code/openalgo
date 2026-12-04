@@ -53,6 +53,12 @@ const PANELS = [
     hint: 'Strikes for the charted underlying; click one to chart it',
   },
   {
+    id: 'deltaspreads',
+    label: 'Delta spreads',
+    icon: Scale,
+    hint: 'Morning call and put spreads picked by delta: sell 0.55, buy 0.20',
+  },
+  {
     id: 'tradefinder',
     label: 'TradeFinder',
     icon: Zap,
@@ -127,12 +133,6 @@ const PANELS = [
     label: 'Boost strikes',
     icon: Layers,
     hint: 'Badged names and the strikes liquid enough to trade them',
-  },
-  {
-    id: 'deltaspreads',
-    label: 'Delta spreads',
-    icon: Scale,
-    hint: 'Morning call and put spreads picked by delta: sell 0.55, buy 0.20',
   },
 ] as const
 

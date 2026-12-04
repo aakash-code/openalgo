@@ -430,6 +430,8 @@ function TradingWorkspace({ account }: { account: string | null }) {
   /** The bottom bar once its code has loaded; told when a pane finishes loading. */
   const bottomBar = useRef<BottomBarControl | null>(null)
   const layoutIdRef = useRef(layoutId)
+  /** The latest changeLayout, for callbacks made before it is defined. */
+  const changeLayoutRef = useRef<((id: string) => void) | null>(null)
   // Updated after each commit, ahead of every effect, rather than during render,
   // which React may throw away before it reaches the screen.
   useInsertionEffect(() => {
@@ -670,6 +672,32 @@ function TradingWorkspace({ account }: { account: string | null }) {
       void panelTarget()?.loadSymbol(row)
     },
     [panelTarget, stopWorkspaceReplay]
+  )
+
+  /**
+   * The delta spreads panel's "side by side": two charts, the call spread in
+   * the left pane and the put spread in the right, each an ordinary chart of a
+   * formula so every indicator and drawing works on it. The second pane only
+   * exists once the layout has rendered, so its load waits for it.
+   */
+  const chartSpreadsSideBySide = useCallback(
+    (call: string, put: string) => {
+      if (layoutIdRef.current !== 'cols2') changeLayoutRef.current?.('cols2')
+      const started = Date.now()
+      const tryLoad = () => {
+        const left = terminalsRef.current.p0
+        const right = terminalsRef.current.p1
+        if (left && right && !workspacePending.current) {
+          stopWorkspaceReplay()
+          void left.loadSymbol({ symbol: call, exchange: '', expression: true })
+          void right.loadSymbol({ symbol: put, exchange: '', expression: true })
+          return
+        }
+        if (Date.now() - started < 8000) window.setTimeout(tryLoad, 150)
+      }
+      tryLoad()
+    },
+    [stopWorkspaceReplay]
   )
 
   /**
@@ -1375,6 +1403,10 @@ function TradingWorkspace({ account }: { account: string | null }) {
       setWorkspaceMessage(error instanceof Error ? error.message : String(error))
     }
   }
+  useInsertionEffect(() => {
+    changeLayoutRef.current = changeLayout
+  })
+
   // react-doctor-disable-next-line react-doctor/no-set-state-after-await-in-effect -- restoreAttempted is set before the first await, so this opens a workspace at most once and no two runs can overlap
   useEffect(() => {
     if (
@@ -2000,7 +2032,13 @@ function TradingWorkspace({ account }: { account: string | null }) {
           )}
           {apiKey && wsUrl && panel === 'deltaspreads' && (
             <Suspense fallback={null}>
-              <DeltaSpreadsPanel apiKey={apiKey} />
+              <DeltaSpreadsPanel
+                apiKey={apiKey}
+                onChart={(formula) =>
+                  sendToFocusedPane({ symbol: formula, exchange: '', expression: true })
+                }
+                onChartBoth={chartSpreadsSideBySide}
+              />
             </Suspense>
           )}
           {apiKey && wsUrl && panel === 'marketread' && (

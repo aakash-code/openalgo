@@ -1,16 +1,30 @@
-"""Morning Delta Spreads: the day's two delta-picked spreads, a re-pick, and placing one."""
+"""Morning Delta Spreads: the day's two delta-picked spreads, a re-pick, settings, and placing one.
+
+One endpoint, an "action" field:
+  get       today's picks; picks once if there are none yet
+  repick    read the chain again now (single flight, short cool-down)
+  settings  read or set the automatic 09:20 re-pick
+  place     place one spread (hedge first); held to the order rate limit
+  positions the open credit spreads of the underlying, from the position book
+  exit      close every open spread of one side, short first
+  flip      exit one side, then open the other side for the same lots
+"""
 
 import os
 
 from flask import jsonify, make_response, request
 from flask_restx import Namespace, Resource
 
-from database.auth_db import get_auth_token_broker
+from database.auth_db import verify_api_key
 from limiter import limiter
 from services import delta_spread_service as svc
 from utils.logging import get_logger
 
 API_RATE_LIMIT = os.getenv("API_RATE_LIMIT", "10 per second")
+ORDER_RATE_LIMIT = os.getenv("ORDER_RATE_LIMIT", "10 per second")
+ACTIONS = ("get", "repick", "settings", "place", "positions", "exit", "flip")
+ORDER_ACTIONS = ("place", "exit", "flip")
+
 api = Namespace("deltaspreads", description="Delta-picked call and put credit spreads for the day")
 logger = get_logger(__name__)
 
@@ -19,44 +33,57 @@ def _reply(body, code):
     return make_response(jsonify(body), code)
 
 
+def _error(message, code):
+    return _reply({"status": "error", "message": message}, code)
+
+
+def _is_place():
+    body = request.get_json(silent=True) or {}
+    return body.get("action") in ORDER_ACTIONS
+
+
 @api.route("/", strict_slashes=False)
 class DeltaSpreads(Resource):
-    @limiter.limit(API_RATE_LIMIT)
+    @limiter.limit(API_RATE_LIMIT, exempt_when=_is_place)
+    @limiter.limit(ORDER_RATE_LIMIT, exempt_when=lambda: not _is_place())
     def post(self):
-        """action: "get" (default; picks once if today has no pick), "repick", "place", "settings"."""
+        """Today's delta spreads; see the module docstring for the actions."""
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict):
+            return _error("Send the request as JSON.", 400)
+        api_key = data.get("apikey")
+        if not api_key or not verify_api_key(api_key):
+            return _error("Invalid openalgo apikey", 403)
+        action = data.get("action") or "get"
+        if action not in ACTIONS:
+            return _error(f"Unknown action. Use one of {', '.join(ACTIONS)}.", 400)
         try:
-            data = request.json or {}
-            api_key = data.get("apikey")
-            if not api_key or get_auth_token_broker(api_key, include_feed_token=False)[0] is None:
-                return _reply({"status": "error", "message": "Invalid openalgo apikey"}, 403)
-            underlying = str(data.get("underlying") or "NIFTY").upper()
-            action = data.get("action") or "get"
             if action == "settings":
                 if "repick_at_920" in data:
                     svc.set_repick_at_920(bool(data["repick_at_920"]))
                 return _reply({"status": "success", "repick_at_920": svc.repick_at_920()}, 200)
+            underlying = svc.normalise_underlying(data.get("underlying"))
+            if action == "positions":
+                return _reply(
+                    {"status": "success", "spreads": svc.open_spreads(api_key, underlying)}, 200
+                )
+            if action == "exit":
+                return _reply(svc.exit_side(api_key, underlying, data.get("side")), 200)
+            if action == "flip":
+                return _reply(svc.flip_side(api_key, underlying, data.get("side")), 200)
             if action == "place":
-                side = str(data.get("side") or "").upper()
-                if side not in ("CE", "PE"):
-                    return _reply({"status": "error", "message": "Side must be CE or PE."}, 400)
-                ok, body, code = svc.place_pair(
-                    api_key, underlying, side, int(data.get("lots") or 1)
+                return _reply(
+                    svc.place_pair(api_key, underlying, data.get("side"), data.get("lots", 1)), 200
                 )
-                return _reply(body, code)
-            cur = None if action == "repick" else svc.todays(underlying)
-            if cur is None:
-                ok, cur, code = svc.pick(
-                    api_key, underlying, reason="manual" if action == "repick" else "first open"
-                )
-                if not ok:
-                    return _reply(cur, code)
+            cur = svc.pick(
+                api_key,
+                underlying,
+                reason="manual" if action == "repick" else "first open",
+                force=action == "repick",
+            )
             return _reply({**cur, "repick_at_920": svc.repick_at_920()}, 200)
+        except svc.DeltaSpreadError as e:
+            return _error(e.message, e.code)
         except Exception:
             logger.exception("deltaspreads endpoint failed")
-            return _reply(
-                {
-                    "status": "error",
-                    "message": "The spreads could not be read. Try again in a moment.",
-                },
-                500,
-            )
+            return _error("The spreads could not be read. Try again in a moment.", 500)

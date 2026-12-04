@@ -196,3 +196,7 @@ log/tf_boost_*.txt
 
 # October desktop — local canvas state
 .october/
+
+# Morning delta spreads: the day's picks (runtime state)
+db/delta_spreads.json
+db/delta_spreads.tmp
