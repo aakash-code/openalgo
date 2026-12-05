@@ -34,6 +34,7 @@
 import { useCallback, useEffect, useInsertionEffect, useRef, useState } from 'react'
 import {
   type AgentSurface,
+  type CompactionBy,
   type ConfirmRequirement,
   cancelRun,
   type ReasoningEffort,
@@ -46,9 +47,16 @@ import {
   attachmentPayload,
 } from './attachments'
 import {
+  type AgentEngineRequest,
+  readEngineRequest,
+  withPendingEnded,
+  withResolution,
+} from './engineRequests'
+import {
   type AgentChartCommand,
   type AgentFrame,
   type AgentStreamPath,
+  type CompactionFrame,
   type NoticeFrame,
   streamAgentFrames,
   type UsageFrame,
@@ -73,7 +81,15 @@ function cancelFrame(handle: number): void {
 // Shapes
 // ---------------------------------------------------------------------------
 
-export type AgentRole = 'user' | 'assistant'
+/** `compaction` is the divider OpenAlgo's summary of earlier turns renders as. */
+export type AgentRole = 'user' | 'assistant' | 'compaction'
+
+/** Earlier turns condensed into a summary. */
+export interface AgentCompaction {
+  by: CompactionBy
+  /** OpenAlgo's summary; empty when an engine condensed its own session. */
+  summary: string
+}
 
 /**
  * Usage for one turn, in the wire's own field names.
@@ -127,6 +143,13 @@ export interface AgentMessage {
   usage: AgentUsage | null
   /** Set when this turn paused for approval; null once it is decided. */
   pending: AgentPendingConfirm | null
+  /** Every call an engine parked for the trader in this turn, in arrival order. */
+  engineRequests: AgentEngineRequest[]
+  /**
+   * On a `compaction` message, the summary it shows. On an assistant message,
+   * set when the engine condensed its own session during the turn.
+   */
+  compaction: AgentCompaction | null
   /** True while the turn is still streaming into this message. */
   streaming: boolean
   runId: string | null
@@ -164,11 +187,59 @@ export function createAgentMessage(
     notices: [],
     usage: null,
     pending: null,
+    engineRequests: [],
+    compaction: null,
     streaming: false,
     runId: null,
     sessionId: null,
     ...overrides,
   }
+}
+
+/**
+ * The divider for OpenAlgo's summary of earlier turns.
+ *
+ * @param id - The stored `compaction` row.
+ */
+export function compactionMessage(
+  id: number | string,
+  by: CompactionBy,
+  summary: string
+): AgentMessage {
+  return createAgentMessage('compaction', summary, {
+    id: `stored-${id}`,
+    compaction: { by, summary },
+  })
+}
+
+/**
+ * Put a summary's divider before the newest question, where the summary was
+ * written: after the turns it stands for and before the one it was first read
+ * by. A divider already in the thread is left where it is.
+ */
+export function withCompaction(messages: AgentMessage[], divider: AgentMessage): AgentMessage[] {
+  if (messages.some((message) => message.id === divider.id)) return messages
+  let at = messages.length
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    if (messages[index].role === 'user') {
+      at = index
+      break
+    }
+  }
+  return [...messages.slice(0, at), divider, ...messages.slice(at)]
+}
+
+function onCompactionFrame(
+  frame: CompactionFrame,
+  draft: AgentMessage,
+  setMessages: (update: (prev: AgentMessage[]) => AgentMessage[]) => void
+): void {
+  if (frame.message_id === '' || frame.message_id == null) {
+    draft.compaction = { by: frame.by, summary: '' }
+    return
+  }
+  const divider = compactionMessage(frame.message_id, frame.by, frame.summary ?? '')
+  setMessages((prev) => withCompaction(prev, divider))
 }
 
 export interface UseAgentStreamOptions {
@@ -247,6 +318,8 @@ export interface UseAgentStreamResult {
   reset: () => void
   /** Switch to another conversation, optionally with its stored messages. */
   setConversation: (id: number | null, messages?: AgentMessage[]) => void
+  /** Add a summary's divider at the end of the thread, once. */
+  appendCompaction: (divider: AgentMessage) => void
 }
 
 // ---------------------------------------------------------------------------
@@ -304,6 +377,7 @@ export function useAgentStream(options: UseAgentStreamOptions = {}): UseAgentStr
       // the other way round: the `ui` case assigns a **new** spec object, so
       // the payload that did change carries a new identity anyway.
       viz: draft.viz.map((item) => ({ ...item })),
+      engineRequests: [...draft.engineRequests],
     }
     setMessages((prev) => prev.map((item) => (item.id === snapshot.id ? snapshot : item)))
   }, [])
@@ -443,8 +517,28 @@ export function useAgentStream(options: UseAgentStreamOptions = {}): UseAgentStr
           draft.streaming = false
           scheduleFlush()
           break
+        case 'engine_request':
+          draft.engineRequests = [
+            ...draft.engineRequests,
+            {
+              request: readEngineRequest(frame),
+              outcome: { status: 'pending' },
+              at: draft.content.length,
+              vizBefore: draft.viz.length,
+            },
+          ]
+          scheduleFlush()
+          break
+        case 'engine_request_resolved':
+          draft.engineRequests = withResolution(draft.engineRequests, frame)
+          scheduleFlush()
+          break
         case 'notice':
           draft.notices = [...draft.notices, { level: frame.level, message: frame.message }]
+          scheduleFlush()
+          break
+        case 'compaction':
+          onCompactionFrame(frame, draft, setMessages)
           scheduleFlush()
           break
         case 'usage':
@@ -460,6 +554,14 @@ export function useAgentStream(options: UseAgentStreamOptions = {}): UseAgentStr
             cost_usd: frame.cost_usd,
             model: frame.model,
             ttft_ms: frame.ttft_ms,
+            // Without it a plan or engine turn reads as unpriced until a reload.
+            ...(frame.billing ? { billing: frame.billing } : {}),
+            ...(typeof frame.context_tokens === 'number'
+              ? {
+                  context_tokens: frame.context_tokens,
+                  context_window: frame.context_window ?? null,
+                }
+              : {}),
           }
           scheduleFlush()
           break
@@ -508,6 +610,7 @@ export function useAgentStream(options: UseAgentStreamOptions = {}): UseAgentStr
         setError(cause instanceof Error ? cause.message : 'The agent stream failed')
       } finally {
         draft.streaming = false
+        draft.engineRequests = withPendingEnded(draft.engineRequests)
         dirtyRef.current = true
         // Synchronous, not scheduled: an animation frame does not fire in a
         // background tab, and the tail of the answer must not wait for one.
@@ -638,6 +741,10 @@ export function useAgentStream(options: UseAgentStreamOptions = {}): UseAgentStr
     [discardRun]
   )
 
+  const appendCompaction = useCallback((divider: AgentMessage) => {
+    setMessages((prev) => (prev.some((item) => item.id === divider.id) ? prev : [...prev, divider]))
+  }, [])
+
   // Abort whatever is in flight on unmount. No cancel is posted: the route
   // cancels the run itself when the client hangs up, and a fetch from a
   // component that is going away has nowhere to deliver the answer.
@@ -659,5 +766,6 @@ export function useAgentStream(options: UseAgentStreamOptions = {}): UseAgentStr
     confirm,
     reset,
     setConversation,
+    appendCompaction,
   }
 }

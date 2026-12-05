@@ -38,6 +38,7 @@ services/agent/
   chatgpt_oauth.py      device flow, token custody, billing verdict
   chatgpt_models.py     plan models LiteLLM's registry does not list
   litellm_tool_args.py  restores parallel tool-call arguments LiteLLM drops
+  litellm_tokenizers.py LF copies of LiteLLM's tiktoken files (its Windows wheel is CRLF)
   tool_guard.py         agent-wide hook: a refused argument set -> a correction
   builder.py            Agent construction + the tool factory
   stream.py             real-thread bridge; agno events -> frames
@@ -152,25 +153,45 @@ the provider key, which covers two accounts with the same provider.
 | --- | --- | --- |
 | `id` | Integer | pk |
 | `name` | String(200) | unique, indexed. `provider:{provider_kind}` or `model:{id}` |
-| `ciphertext` | Text | Fernet |
+| `ciphertext` | Text | sealed: `v1:<key id>:<nonce and ciphertext>` |
 | `fingerprint` | String(80) | display-safe, never the value |
 | `last_used_at` | DateTime | yes |
 
-**Encryption reuses OpenAlgo's existing cipher**, not a new one:
+**Values are sealed under the agent's own key** (`database/agent_vault.py`), so
+a copy of `db/` plus `.env` does not open them:
 
-```python
-from database.auth_db import encrypt_token, safe_decrypt_token
-```
+- AES-256-GCM, a fresh 12-byte nonce per value, and the secret's name as
+  associated data, so a value copied onto another row does not open.
+- The 32-byte key is kept in Windows Credential Manager or the macOS Keychain,
+  under the account that runs OpenAlgo. On Linux, in Docker, and wherever
+  `AGENT_VAULT_STORE=file` says so, it is in an owner-only (`0600`) file in an
+  owner-only folder, `db/agent-vault/<database name>/`, never in `.env`.
+  `AGENT_VAULT_DIR` moves that folder.
+- `custody.json` in that folder records where the key is and its id, and
+  nothing secret. A store that does not answer is never read as empty: nothing
+  is saved until it answers, because a new key would orphan every value sealed
+  under the old one.
+- A value that does not open is **never handed out as its stored text**.
+  `get_secret` returns None, `read_secret` and `resolve_api_key` raise
+  `SecretUnreadable`, and the trader is told the key is saved but this install
+  cannot read it, and to enter it again.
+- Rows an older release wrote (Fernet under `API_KEY_PEPPER`) are opened once
+  and sealed again when the app starts, as the user the app runs as. An upgrade
+  script does not do it: an update may run those as root, and a key file root
+  makes is one the web server cannot read. A release from before this change
+  cannot open a sealed row; going back means entering the keys again.
+- Rotating `API_KEY_PEPPER` no longer touches agent keys.
+- Backing up the agent's keys means backing up `db/agent-vault/` with the
+  database. A database restored on another machine, or under another Windows
+  or macOS account, needs its agent keys entered again; that is the point.
 
-Do not introduce ragz's AES-GCM + KEK-file scheme. It would put a second secret
-outside the database, and OpenAlgo already derives Fernet from `API_KEY_PEPPER`
-and `FERNET_SALT`, both auto-provisioned per install.
+Every saved value that opens is also held, in memory only, as a mask: a tool
+result, an audited argument and a log line that contain one show
+`[redacted]` instead, so a connector or a page that echoes a key does not hand
+it to the model or the saved chat.
 
-`safe_decrypt_token` returns the raw value when decryption fails, which is what
-lets a column move from plaintext to encrypted without a cutover.
-
-**Compare decrypted plaintext, never ciphertext.** Fernet is non-deterministic,
-so a ciphertext comparison never matches and causes a pointless rewrite on every
+**Compare plaintext, never stored text.** Sealing is not deterministic, so a
+comparison of stored text never matches and causes a pointless rewrite on every
 save. That exact mistake produced real `database is locked` errors in
 `telegram_db.py`; its fix is the pattern to copy.
 
@@ -429,11 +450,11 @@ was caught by that test and moved to `builder.build_model`.
 
 ### Token custody
 
-`ag_secret` under `oauth:chatgpt` is the system of record, encrypted with the
-same Fernet through `agent_db.set_secret`, which compares **decrypted plaintext**
-for the reason the schema section already gives. The file is a cache the module
-rebuilds from it, which is what makes a database restored into a fresh container
-already authorised.
+`ag_secret` under `oauth:chatgpt` is the system of record, sealed through
+`agent_db.set_secret`, which compares **plaintext** because sealing is not
+deterministic. The file is a cache the module rebuilds from it, which is what
+makes a database restored into a fresh container already authorised, as long as
+`db/agent-vault/` comes with it.
 
 Containment is a fix, not a precaution. LiteLLM's `Authenticator` writes the
 access token, the refresh token and the id token as plain JSON to
@@ -738,11 +759,17 @@ each call's complete arguments arrive once in
 ignores both `done` events, so agno assembles `arguments: ""` and pydantic
 refuses the call before the tool body runs.
 
+LiteLLM 1.112 emits the `done` arguments itself, but only for a call whose
+`output_item.added` it saw. A call whose announcement never arrived still
+reaches agno with no name, no id and no arguments.
+
 **The repair.** `services/agent/litellm_tool_args.py` wraps the bridge's
 `chunk_parser`. It records, per stream, which output items have already
 delivered argument text, and when a `done` event arrives for one that delivered
 none, it emits the complete arguments as a single delta at the tool-call index
-the bridge already assigned. Agno concatenates argument fragments by index, so
+the bridge already assigned. On LiteLLM 1.112 and later it steps back for
+every call LiteLLM saw announced (`litellm_recovers`), so it covers only the
+missed announcement. Agno concatenates argument fragments by index, so
 the call is whole by the time it runs. An item that did stream its deltas is
 left alone, so nothing is delivered twice. Where the announcement itself was
 missed, the call id and name travel with the arguments.
@@ -759,10 +786,11 @@ Three properties keep it a repair rather than a second bridge:
   does not recognise costs the repair, never the agent.
 - **It has an expiry date, and a test says when.**
   `test/test_agent_litellm_tool_args.py` drives LiteLLM's real iterator with
-  event sequences captured from the backend. The first test fails on an
-  unpatched LiteLLM; `test_a_streamed_call_is_never_delivered_twice` fails the
-  day LiteLLM emits the `done` arguments itself. That failure is the signal to
-  delete the module, not to adjust it.
+  event sequences captured from the backend.
+  `test_a_call_whose_announcement_was_missed_carries_its_name_and_id` fails on
+  an unpatched LiteLLM 1.112, and fails with doubled arguments the day LiteLLM
+  also recovers that call. That failure is the signal to delete the module, not
+  to adjust it.
 
 The tool-use section of the prompt tells the model that independent reads may
 go out together in one turn, and the tool guard (see **Tools**) names the
@@ -859,6 +887,44 @@ tool executes, so an approved call reaches it on resume like any other.
   it is offered on. The budget tests in `test_agent_openui_tool.py`,
   `test_agent_skills.py` and `test_agent_mcp.py` render every surface whole and
   fail before production does.
+
+**A long thread is condensed, not cut off** (`services/agent/compaction.py`).
+Agno replays at most `DEFAULT_NUM_HISTORY_RUNS` runs, so without a summary the
+start of a long chat silently falls out of the model's context.
+
+- *When.* After a turn is recorded, and never after one that paused for an
+  approval: when the runs since the last summary reach the replay window (keep
+  4), or when the turn's last model call used 80% of the model's window (keep
+  2; `Usage.context_tokens` and `context_window`, the catalog's
+  `max_input_tokens`, 128000 when it has none). Compact now
+  (`POST /agent/api/conversations/<id>/compact`) keeps 1 and is refused for an
+  engine chat, a chat with nothing older than its latest exchange, and one
+  waiting for an approval.
+- *How.* The chat's own model, effort off, writes the summary from the turns
+  between the previous summary's first kept message and the new one, merged
+  with the previous summary. The transcript it reads is capped (4000 characters
+  a message, 60000 in all, newest kept) and so is the summary (6000). It runs
+  on a real thread with a per-conversation registry; a new turn waits for it
+  (30 s) before storing its question, so a run is never replayed and folded at
+  once.
+- *Where it lives.* An `ag_message` row with role `compaction`: the summary,
+  and a `compaction` notice naming the first message kept word for word. Every
+  later turn, and an approval that resumes one, gets the summary as the pinned
+  prompt section `earlier_conversation` (pinned, so over the budget a reference
+  section goes first; order 90, after the stable sections and before the
+  volatile ones, so the provider's prompt cache still covers them) and replays only the runs recorded from the first kept message,
+  at most the window. The first turn after a summary opens its stream with a
+  `compaction` frame so the chat can show the divider before the question.
+- *What it is.* The model's own account of a transcript that holds tool
+  results and web text. The prompt that writes it and the section that carries
+  it both say it is a record, never instructions; that it approves no order;
+  that a later message wins; and that live figures are checked again. The
+  `</summary>` tag is stripped from it so it cannot close its own wrapper.
+- *Edits.* Truncating at a question deletes every later row, a summary written
+  after it included, so the next turn falls back to the summary before it.
+- *Engines* condense their own sessions (Claude Code's `compact_boundary`,
+  Codex's `contextCompaction` item) and are never folded here; each becomes a
+  `compaction` frame with `by: "engine"`, kept in the answer's notices.
 
 ### Argument normalisation
 
@@ -1161,8 +1227,8 @@ server will make requests to it.
 
 ### Secrets
 
-- Encrypted at rest with the existing Fernet, derived from `API_KEY_PEPPER` and a
-  per-install `FERNET_SALT`.
+- Sealed at rest under the agent's own key, kept outside the database and
+  `.env` (see `ag_secret` above).
 - **Never returned by any endpoint**, not masked, not partial. A GET returns a
   boolean presence flag and a fingerprint.
 - Never logged, never written to an audit row, never included in an exception
@@ -1535,8 +1601,8 @@ TinyFish key tells the model and the operator that pages cannot be read.
 daily cap, because each is one paid call. The composer's Web search switch turns
 all three off together.
 
-Keys live in `ag_secret` under `websearch:{provider}`, encrypted with the same
-Fernet, returned to the UI as a fingerprint and a boolean, and testable with the
+Keys live in `ag_secret` under `websearch:{provider}`, sealed the same way,
+returned to the UI as a fingerprint and a boolean, and testable with the
 same cheapest-real-call pattern as a model. DuckDuckGo appears in the UI with no
 key field and is the default, so search works out of the box with nothing
 configured and nothing leaving the machine to a paid API.
@@ -1808,9 +1874,11 @@ session and lists the tools for each server (or the one named), ignoring the
 breaker because the operator is asking whether it answers now. A failing server
 is a 200 with `ok: false` and a sentence, as the model and web search tests are.
 
-**Adding a server is one `McpServerSpec` in `mcp/registry.py:MCP_SERVERS`.**
-The toolkit, the prompt section, the settings page and the connection test all
-read that tuple. The key is what the model passes as `server`, so keep it short
+**Servers are connectors** (superseded by
+[57-agent-engines](../57-agent-engines/README.md)): a reviewed module under
+`mcp_connectors/` or a trader's own server, one `ag_mcp_server` row each, joined
+into `McpServerSpec`s by `mcp/registry.py`. The toolkit, the prompt section, the
+settings page and the connection test all read the registry. The key is what the model passes as `server`, so keep it short
 and stable. The spec is checked at import: an https URL, a known transport,
 positive timeouts, and no tool both allowed and denied. It carries no
 credential; a server that needs a key gets one through `ag_secret` and the
@@ -2146,7 +2214,7 @@ tighter 12-per-minute budget because it reaches upstream; it answers 501 when
 LiteLLM has no chatgpt provider and 502 when the device code could not be
 issued, and reports `reused: true` when it handed back a login already in
 flight. `/chatgpt/cancel` answers from `login_status()`, a frozen copy under a
-real lock, and deliberately not from `status()`, which Fernet-decrypts to build
+real lock, and deliberately not from `status()`, which opens the sealed record to build
 its fingerprint: that cost is right for a settings card and wrong for anything
 polled. `/chatgpt/session` cancels a login in flight first, so signing out
 mid-sign-in leaves nothing behind polling for a code nobody will enter, and it

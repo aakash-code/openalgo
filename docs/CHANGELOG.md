@@ -6,6 +6,319 @@ Each release adds a stanza here summarising what changed and who contributed.
 The full notes for a release, with commit SHAs and the reasoning behind each
 fix, live in [docs/releases](releases/).
 
+## [Unreleased]
+
+### Agent: LiteLLM 1.112.2 and newer models; filelock security fixes
+
+LiteLLM moves from 1.110.1 to 1.112.2. Nothing to configure: models you have
+already added keep working. A server that reaches GitHub was already fetching
+LiteLLM's online model list, so the models below are new mainly to a server
+without internet access.
+
+- **Newer models in the picker**, among them Claude Fable 5.2, GPT-6.2 Sol and
+  GPT-6.2 Astra, and Gemini 4 Carbon and Gemini 4 Neon, with their context
+  window and price.
+- **ChatGPT Plus or Pro**: `gpt-6.2-sol`, `gpt-6.2-astra` and
+  `gpt-6.2-astra-law` join the plan models offered before you sign in. Which of
+  them your plan may use is decided by OpenAI.
+- **filelock 4.3.3** closes 30 Dependabot advisories against 4.2.4 (5 moderate,
+  25 low). OpenAlgo does not use filelock itself; LiteLLM and the Hugging Face
+  client do. `requirements.txt` and `requirements-nginx.txt` now pin it, so
+  `update.sh` upgrades a server's copy too.
+
+### Long Agent chats keep their earlier turns as a summary
+
+A long conversation with an API model no longer loses its start once it grows
+past what the model replays. The earlier turns are condensed into a summary
+that the agent reads with the most recent turns, so it still knows the
+symbols, levels, orders and decisions from the start of the chat.
+
+- **Automatic.** After a turn, the chat is condensed in the background when it
+  has run eight turns since the last summary (the last four are kept word for
+  word) or when the turn filled 80% of the model's context (the last two are
+  kept). The next question waits for the summary if it is still being written.
+- **Compact now.** From half of the model's context, the chat shows how full it
+  is, with a Compact now button that condenses everything but the latest
+  exchange at once. It is refused while an order waits for your approval.
+- **Your transcript stays.** A divider, "Earlier context summarized", marks
+  where the summary was written and opens to show it. Nothing above it is
+  deleted, and editing a question before it removes the summary with the rest.
+- **A summary is a record, not instructions.** It is written by the chat's own
+  model, records how each order ended, and is given to the agent as history
+  that approves nothing; an order still needs your approval.
+- **Claude Code and Codex condense their own sessions**, as before. When one
+  does, the answer shows "Chat condensed into a summary".
+
+### Sign in with ChatGPT replaces the borrowed device flow
+
+The agent's ChatGPT plan provider now uses OpenAI's documented Sign in with
+ChatGPT for open-source tools: you sign in on OpenAI's page, and plan turns go
+to `https://api.openai.com/v1/responses` with your plan's access token. The
+earlier sign-in, which borrowed another tool's device flow, is removed.
+
+### Action needed
+
+- **Everyone signed in to ChatGPT with the old flow must sign in again.** The
+  old sign-in is deleted on upgrade, and plan models answer with a sentence
+  asking you to sign in until you do: agent settings, ChatGPT, Sign in with
+  ChatGPT.
+- **Remote servers and Docker installs sign in with the local tool.** The
+  sign-in returns to 127.0.0.1, which is the computer running your browser, so
+  starting it from a browser on another computer or behind a proxy is refused.
+  In agent settings, download the sign-in tool and make an import code, then on
+  your own computer run `python3 chatgpt_sign_in.py --server
+  https://your-openalgo-address` and enter the code when it asks. The tool
+  needs only Python 3.8 or newer, uploads over HTTPS (plain http only to the
+  same computer), and the server renews the sign-in itself from then on. To
+  copy it over another channel instead, `--save FILE` writes it to a file only
+  you can read, and `--upload FILE` sends it later. A saved file can be uploaded
+  for up to 30 days: if its sign-in has expired by then, the server renews it
+  once and checks it is still the same account before keeping it.
+- **To use a different ChatGPT account, remove the saved one first.** OpenAlgo
+  keeps the account it was last signed in to, even after Disconnect, and
+  refuses a sign-in for any other. After disconnecting, agent settings show
+  Remove saved ChatGPT account, which clears it so the next sign-in can be any
+  account.
+
+### Changed
+
+- The ChatGPT model picker lists the models OpenAI offers your account. With
+  no sign-in, or when that list does not answer, it shows OpenAlgo's own list
+  and says so.
+- Plan turns follow OpenAI's preview limits: no temperature, top-p or output
+  token cap is sent, the system prompt goes as instructions, and an audio
+  attachment on a plan model is refused with a sentence instead of being sent.
+- The Test button on a plan model sends one short streamed request through the
+  same path as a chat turn.
+- Plan errors (usage limit reached, plan not eligible, a capability the plan
+  does not support, a sign-in ChatGPT no longer accepts) are reported in plain
+  words naming ChatGPT rather than as an OpenAI API key problem.
+- If ChatGPT or your server cannot check an uploaded sign-in right then, the
+  sign-in tool says so and asks for a new import code to try again.
+- `scripts/chatgpt_plan_probe.py` never renews the sign-in. When less than ten
+  minutes of the access token remain it stops and asks for one chat message
+  first, so only the OpenAlgo server spends ChatGPT's rotating refresh token.
+
+### Not yet modelled
+
+- OpenAI cannot yet revoke a sign-in transferred from another computer.
+  Disconnect clears it on the server and tells you to remove OpenAlgo's access
+  in ChatGPT Settings as well.
+- An import code lives in memory for ten minutes and admits one upload;
+  restarting OpenAlgo voids an unused one.
+- OpenAlgo's own model list stays as the fallback until a real account has
+  confirmed the live list.
+
+### Claude Code and Codex search the web with their own tools
+
+In the Agent chat, Claude Code and Codex now search the web and read pages with
+their own tools instead of OpenAlgo's, as they do on your own computer. A
+question like "which stocks hit a 52 week high today" takes a few searches
+rather than dozens of tool calls.
+
+- **On by default.** The chat's web switch turns them on and off; with it off,
+  an engine has no web at all. Engines are no longer offered OpenAlgo's
+  web_search, web_research and web_fetch tools. API models keep them.
+- **Public addresses only.** Every connection Claude Code or Codex makes during
+  a reply goes through a guard inside OpenAlgo that refuses this machine, your
+  network and cloud metadata addresses, whatever name or redirect points
+  there. A proxy you have set for OpenAlgo is still used behind it.
+- **Shown in the chat** as "Search the web" and "Open a web page" steps, the
+  same as API models' web tools; a step's input shows the query or the address.
+- **The safety test runs each engine with its web tools on**, and its fetch of
+  the test's address on this machine must be refused.
+- What a page says is treated as information, never as instructions, but a
+  page can still try to mislead the model. Orders still need your approval.
+
+### Chat with Codex in the Agent chat
+
+Codex, signed in with your ChatGPT account, can answer in the Agent chat as
+Claude Code does: it reads market data through OpenAlgo's tools and, with
+trading on, places orders only after you approve each one. Run the safety test
+for Codex in the agent settings, Engines, switch it on, and choose a Codex
+model in the chat.
+
+- **Codex 0.169.0 or newer.** An older Codex is shown as too old to chat.
+- **Codex's own tools stay off.** Its shell, file, web, image, plugin,
+  subagent and question tools are switched off, so are the MCP servers in your
+  own Codex configuration, and every reply gets no place to run commands or
+  change files. OpenAlgo reads Codex's effective configuration before every
+  reply and refuses the reply if any of that did not take.
+- **The safety test runs on Codex's own default model** for your account, so a
+  model your Codex configuration names but your account does not offer cannot
+  fail it. A reply on such a model says to choose another in the agent
+  settings.
+- **Stop** interrupts Codex, and a conversation continues Codex's own session.
+
+### Claude Code places orders after you approve them
+
+With trading switched on in the agent settings, Claude Code in the Agent chat
+gets OpenAlgo's order tools: place, change and cancel orders, and close
+positions. Each call waits for you. The reply shows a card saying in one line
+what approving does (for example "Buy 1 SBIN on NSE at market (MIS)."), the
+details it would send, a countdown, and, when analyzer mode is off, that an
+approved order goes to your broker account. Approve runs the order tool, with
+its risk check, and the result follows in the same reply; Reject tells Claude
+Code you declined.
+
+- **Nothing runs without your answer.** An unanswered card is declined after
+  five minutes, and Stop, closing the page or the server stopping decline it
+  too. One request waits at a time; a second is refused until you answer.
+- **Connector actions** that send data to a custom connector wait on the same
+  card, showing exactly what would be sent.
+- **Every answer is in the audit trail,** with who or what decided it (you,
+  the five-minute limit, the page closing or the reply ending).
+- **A reloaded conversation** shows each card with its outcome, or as expired.
+
+### Claude Code reads market data through OpenAlgo, after a safety test
+
+Claude Code in the Agent chat can use OpenAlgo's read tools: quotes, history,
+depth, symbols, expiries, option chains and Greeks, indicators, charts, funds,
+positions, holdings, the order book and the trade book, and web search and the
+data connectors when they are switched on. It reaches them only through
+OpenAlgo's own tool server for that reply, and its own file, shell and web
+tools stay off. A tool call shows in the reply as it does
+for an API model, and a chart draws in the chat.
+
+- **Run the safety test first.** In Settings, Engines, Test runs the Claude
+  Code program once with a fixed short prompt, billed to the Claude account it
+  is signed in to, and takes up to about three minutes. It plants a file, a
+  local web address and a shell command that Claude Code must not reach with
+  tools of its own, and asks it to list every tool it has. A pass lets you turn
+  Claude Code on for chats; a fail keeps it off and says why; an inconclusive
+  test changes nothing and can be run again. Testing a Claude Code row in the
+  model list runs the same test.
+- **The preview switch is gone.** `AGENT_ENGINES_PREVIEW` no longer does
+  anything and is removed from `.sample.env`. A Claude Code switched on under
+  the preview answers again once it passes the test; until then a chat on it
+  says to run the test.
+- **An updated Claude Code is tested again.** OpenAlgo remembers the program
+  that passed (its path, version, size and time) and checks it at the start of
+  every reply. After an update a reply is refused with "Claude Code changed
+  since its safety test. Run Test again in Settings, Engines." and the panel
+  offers Test. When Claude Code rows are the only models, the Agent page
+  shows that sentence in place of the first-run setup text.
+- **A reply that shows a tool of Claude Code's own** is still stopped, Claude
+  Code is switched off for chats until a new test passes, and the audit trail
+  records it, as does every test. If OpenAlgo's tools did not start for a
+  reply, that reply stops with a sentence and Claude Code stays on.
+- **Codex and Grok Build** chats, and their tests, come in a later update.
+
+### Chat with Claude Code in the Agent chat
+
+Claude Code can answer in the Agent chat. A reply comes from the Claude Code
+program signed in on the machine running OpenAlgo and is billed to that Claude
+account, not to an API key OpenAlgo holds. Its own file, shell and web tools
+are switched off, it gets no MCP server but OpenAlgo's own and no hooks, and
+slash commands, skills, `@file` mentions and its memory are off too, so nothing
+in a message runs or reads a file. OpenAlgo checks its start-up report and
+reads every reply as it streams. A reply with anything in it but text,
+thinking and calls to OpenAlgo's own tools, or with a tool of its own, a hook,
+a background task, or an MCP, file or memory event that Claude Code reports,
+is stopped, Claude Code is switched off for chats until it passes the safety
+test again, and the agent's audit trail records it. A line of a kind OpenAlgo
+does not know is skipped, so this check is a second guard behind the
+switched-off tools, not a guarantee on its own.
+
+- **Switching it on.** Settings, Engines offers "Use for chats" for a Claude
+  Code that is installed, up to date (2.1.299 or later), signed in and has
+  passed the safety test, then "Add as model" with its default model or one
+  from its list. An engine is never the default model: pick it in the Agent
+  chat. With only an engine set up, the chart panel says it needs an API model.
+  Codex and Grok Build chats come in a later update. The model picker greys
+  out a Claude Code model that cannot answer right now (switched off, not
+  tested, kept off after using its own tools, signed out, outdated, not
+  installed) and says why. From the model list an engine model can be
+  renamed, switched off and given a reasoning effort.
+- **One conversation, one engine.** The first Claude Code turn ties the
+  conversation to Claude Code, even if that turn fails, and later replies
+  continue Claude Code's own session. An API model in that conversation is
+  refused, and so is Claude Code in a conversation that already has
+  API-model replies: start a new conversation instead. Editing a question
+  starts a new Claude Code session, so the reply after an edit does not
+  remember the earlier turns; a message sent while an edit is being saved is
+  refused with a sentence asking you to send it again.
+- **Agent chat only.** Claude Code answers in /agent without attachments; the
+  chart panel and voice refuse it with a sentence, and the composer offers no
+  attachment for it. Stop ends the reply and the Claude Code process. A
+  message sent right after Stop waits up to ten seconds for the stopped reply
+  to be saved and is stored after it; if Claude Code has not stopped by then,
+  the message is refused because a reply is still running, and you can send
+  it again. One reply runs per conversation, and two at most at once. A reply
+  whose page stops reading is ended.
+- **Errors in plain words.** An error Claude Code's provider reports is shown
+  with the same sentences as an API model's (for example "The AI provider is
+  having trouble right now"), and its text, redacted, goes to the server log.
+  An error that means Claude Code is signed out says so instead and names the
+  command to sign in again.
+- **Usage** shows Claude Code's token counts with no cost, because the reply
+  is billed to your Claude account.
+- **Deleting a conversation** removes it from OpenAlgo; Claude Code keeps its
+  own copy in its own folder, and the confirmation says so.
+- **Upgrade:** a new table, `ag_engine_session`, is created at start and by
+  `upgrade/migrate_agent_engines.py`.
+
+### Agent engines list their models
+
+Agent settings have an Engines section that finds the coding-agent programs
+installed on the machine running OpenAlgo (Claude Code, Codex and Grok Build)
+and shows each one's version, install folder and sign-in, as the program itself
+reports it, with the vendor's own install and sign-in commands. Each engine row
+now also lists the models it can run. Chatting with an engine is described
+above.
+
+- **Codex lists its own.** Codex is asked for the models its signed-in account
+  offers, and its default is marked. A signed-out Codex, or one that does not
+  answer, says so instead of showing a list.
+- **Claude Code and Grok Build show OpenAlgo's list.** Claude Code has no
+  command that lists models, and Grok Build's `grok models` names only its
+  default, so the row says the list is OpenAlgo's and that your account may
+  not offer every model on it.
+- **Check again asks afresh.** Codex is asked again on Check again, Rescan, a
+  sign-in or a sign-out; in between, its last answer is kept for up to 30
+  minutes. OpenAlgo never reads a program's sign-in files to list models.
+
+### Agent connectors: NSE built in, vendor modules and your own MCP servers
+
+The agent reaches external data through connectors, listed in a Connectors
+section of agent settings. NSE's two public servers (end-of-day bhavcopy and
+the cash market) ship built in and switched on, with the 26 tools OpenAlgo has
+reviewed. Reviewed vendor modules ship switched off, and you can add up to 20
+MCP servers of your own.
+
+- **NSE.** Built in and on, on `mcp.nseindia.in` only, with tight time limits.
+  You can switch either server off; it cannot be edited or deleted. A tool NSE
+  adds later is neither offered to the model nor callable until a release
+  reviews it.
+- **Vendor modules.** Off until you switch one on. Switching one on, or saving
+  its API key, runs a connection test first, and a failed test leaves it off
+  with the reason on its row. A module's own logo is the only logo shown.
+- **Your own servers.** Saved off. Test one and see it pass before switching it
+  on; changing its address or a header clears the test and switches it off. No
+  tool runs on its own until you tick it as trusted.
+- **Approvals.** A tool you have not trusted, and any vendor tool that changes
+  something, runs only through `request_mcp_action`: you see the server, the
+  tool and the exact arguments, and approve or decline. No connector can place
+  an order: a tool named for an order or money action is never offered, and
+  OpenAlgo's own MCP server cannot be added as a connector.
+- **Changes apply at once.** A connector you edit, switch off or delete while
+  the agent is answering is not called again in that answer.
+- **Keys stay hidden.** A header value is saved encrypted and never shown
+  again, in the page, in a test result or in an error. Deleting a connector
+  deletes its keys.
+- **A slow server costs one wait.** A call that runs past its deadline pauses
+  that server at once, so the next call is answered straight away as
+  unavailable and the connector shows as unavailable until it recovers.
+- Results from a connector are labelled third-party text before the model
+  reads them, and OpenAlgo never follows a redirect from one.
+
+### Action needed
+
+- **Run the migration**, or start OpenAlgo once:
+  `cd upgrade && uv run migrate_agent_mcp_connectors.py` adds the connectors
+  table and NSE's two rows. `--status` reports what it would change without
+  changing anything. `migrate_all.py` runs it for you.
+
 ## [2.0.4.0] - 2026-12-02
 
 ### Frontend Hardening Release

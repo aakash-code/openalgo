@@ -10,16 +10,6 @@ import sys
 import time
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
-if TYPE_CHECKING:
-    # Annotation-only. telegram and the openalgo SDK are imported lazily inside
-    # the methods that use them -- the bot runs on a real OS thread and the
-    # package may not be installed -- so at module scope these names exist for
-    # the type checker alone. `from __future__ import annotations` above keeps
-    # every annotation a string, so nothing here is evaluated at runtime.
-    from openalgo import api as openalgo_api
-    from telegram import Update
-    from telegram.ext import ContextTypes
-
 from utils.runtime import is_monkey_patched as _is_monkey_patched
 from utils.runtime import original as _original_module
 from utils.runtime import worker_class as _worker_class
@@ -56,6 +46,11 @@ from database.telegram_db import (
 from utils import real_threading
 from utils.constants import CRYPTO_BROKERS
 from utils.logging import get_logger
+
+if TYPE_CHECKING:
+    from openalgo import api as openalgo_api
+    from telegram import Update
+    from telegram.ext import ContextTypes
 
 logger = get_logger(__name__)
 
