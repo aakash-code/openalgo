@@ -35,7 +35,7 @@ import { spreadFormula } from '@/lib/trading/deltaSpread'
 import { cn } from '@/lib/utils'
 import { useThemeStore } from '@/stores/themeStore'
 import { showToast } from '@/utils/toast'
-import { DeltaSpreadsPast } from './DeltaSpreadsPast'
+import { type ChartWindow, DeltaSpreadsPast } from './DeltaSpreadsPast'
 import { PANEL_HEADER, PanelShell } from './panelShell'
 
 const UNDERLYINGS = ['NIFTY', 'BANKNIFTY', 'FINNIFTY', 'MIDCPNIFTY', 'SENSEX', 'BANKEX'] as const
@@ -405,10 +405,10 @@ function PickCard({
 
 interface PanelProps {
   apiKey: string
-  /** Loads a spread formula into the focused chart. */
-  onChart(formula: string): void
+  /** Loads a spread formula into the focused chart, scrolled to `at` when given. */
+  onChart(formula: string, at?: ChartWindow): void
   /** Switches to two charts side by side and loads the call and put spreads. */
-  onChartBoth(call: string, put: string): void
+  onChartBoth(call: string, put: string, at?: ChartWindow): void
 }
 
 function SectionTitle({ children, right }: { children: ReactNode; right?: ReactNode }) {
@@ -703,14 +703,21 @@ export function DeltaSpreadsPanel({ apiKey, onChart, onChartBoth }: PanelProps) 
 
       <div className="min-h-0 flex-1 overflow-y-auto">
         {mode === 'past' ? (
-          <DeltaSpreadsPast apiKey={apiKey} underlying={underlying} onChart={chartOne} />
+          <DeltaSpreadsPast
+            apiKey={apiKey}
+            underlying={underlying}
+            onChart={onChart}
+            onChartBoth={onChartBoth}
+          />
         ) : (
           <>
             {data && (
               <div className="flex items-center gap-1.5 border-b px-2 py-1 text-[11px] text-muted-foreground tabular-nums">
                 <span
                   className="h-1.5 w-1.5 shrink-0 rounded-full"
-                  style={{ backgroundColor: isConnected ? PROFIT : 'var(--color-muted-foreground)' }}
+                  style={{
+                    backgroundColor: isConnected ? PROFIT : 'var(--color-muted-foreground)',
+                  }}
                   title={
                     isConnected
                       ? 'Prices are live'

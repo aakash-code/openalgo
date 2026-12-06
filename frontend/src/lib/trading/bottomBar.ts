@@ -20,8 +20,8 @@ import {
   type BottombarScaleToggle,
   createOverlayStack,
   createTipController,
-  DateNavigator,
   type DateNavigationResult,
+  DateNavigator,
   DEFAULT_RANGES,
   type HistoryReach,
   injectWidgetStyles,
@@ -145,6 +145,15 @@ const bump = (pane: BottomBarPane) => {
   const next = (requests.get(pane) ?? 0) + 1
   requests.set(pane, next)
   return next
+}
+
+/** Show the bars from `from` to `to` (epoch seconds), loading older history it needs. */
+export function showWindow(
+  pane: BottomBarPane,
+  from: number,
+  to: number
+): Promise<DateNavigationResult> {
+  return navigatorFor(pane).goTo({ from, to })
 }
 
 /** Place `range` on the bars the pane holds, loading older history it needs. */

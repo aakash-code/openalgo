@@ -127,6 +127,20 @@ export const deltaSpreadsApi = {
         time,
       })
     ).data,
+  /** How many 1-minute bars are stored for one contract on one day. */
+  barsOn: async (apiKey: string, symbol: string, exchange: string, date: string) =>
+    (
+      (
+        await apiClient.post<{ data?: unknown[] }>('/history', {
+          apikey: apiKey,
+          symbol,
+          exchange,
+          interval: '1m',
+          start_date: date,
+          end_date: date,
+        })
+      ).data.data ?? []
+    ).length,
   historyDownload: async (apiKey: string, underlying: string, date: string) =>
     (
       await apiClient.post<{ status: string; job_id: string; expiry: string }>('/deltaspreads', {

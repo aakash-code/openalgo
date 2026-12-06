@@ -13,12 +13,14 @@ import {
 } from 'react'
 import { Link, useSearchParams } from 'react-router'
 import { AccountControls } from '@/components/layout/AccountControls'
-import { readJsonReply } from '@/lib/jsonReply'
-
 // Lazy, because the panel pulls the markdown renderer and the syntax
 // highlighter's grammars and themes behind it. Statically imported, every
 // trader loading a chart paid for a chat they may never open. The heavy
 // visualization packages inside it are already lazy for the same reason.
+import type { ChartWindow } from '@/components/trading/DeltaSpreadsPast'
+import { readJsonReply } from '@/lib/jsonReply'
+import { showWindow } from '@/lib/trading/bottomBar'
+
 const DeltaSpreadsPanel = lazy(() =>
   import('@/components/trading/DeltaSpreadsPanel').then((m) => ({ default: m.DeltaSpreadsPanel }))
 )
@@ -666,6 +668,21 @@ function TradingWorkspace({ account }: { account: string | null }) {
    * one. It goes to the pane the user last touched -- the same pane the drawing
    * rail acts on, so "the pane I am working in" means one thing everywhere.
    */
+  /** Load a spread formula into a pane and, for a past day, scroll to it. */
+  const loadAt = useCallback(async (pane: TradingTerminal, formula: string, at?: ChartWindow) => {
+    const ok = await pane.loadSymbol({ symbol: formula, exchange: '', expression: true })
+    if (ok && at) await showWindow(pane, at.from, at.to)
+  }, [])
+
+  const chartSpreadAt = useCallback(
+    (formula: string, at?: ChartWindow) => {
+      stopWorkspaceReplay()
+      const pane = panelTarget()
+      if (pane) void loadAt(pane, formula, at)
+    },
+    [panelTarget, stopWorkspaceReplay, loadAt]
+  )
+
   const sendToFocusedPane = useCallback(
     (row: SearchRow) => {
       stopWorkspaceReplay()
@@ -681,7 +698,7 @@ function TradingWorkspace({ account }: { account: string | null }) {
    * exists once the layout has rendered, so its load waits for it.
    */
   const chartSpreadsSideBySide = useCallback(
-    (call: string, put: string) => {
+    (call: string, put: string, at?: ChartWindow) => {
       if (layoutIdRef.current !== 'cols2') changeLayoutRef.current?.('cols2')
       const started = Date.now()
       const tryLoad = () => {
@@ -689,15 +706,15 @@ function TradingWorkspace({ account }: { account: string | null }) {
         const right = terminalsRef.current.p1
         if (left && right && !workspacePending.current) {
           stopWorkspaceReplay()
-          void left.loadSymbol({ symbol: call, exchange: '', expression: true })
-          void right.loadSymbol({ symbol: put, exchange: '', expression: true })
+          void loadAt(left, call, at)
+          void loadAt(right, put, at)
           return
         }
         if (Date.now() - started < 8000) window.setTimeout(tryLoad, 150)
       }
       tryLoad()
     },
-    [stopWorkspaceReplay]
+    [stopWorkspaceReplay, loadAt]
   )
 
   /**
@@ -2046,9 +2063,7 @@ function TradingWorkspace({ account }: { account: string | null }) {
             <Suspense fallback={null}>
               <DeltaSpreadsPanel
                 apiKey={apiKey}
-                onChart={(formula) =>
-                  sendToFocusedPane({ symbol: formula, exchange: '', expression: true })
-                }
+                onChart={chartSpreadAt}
                 onChartBoth={chartSpreadsSideBySide}
               />
             </Suspense>

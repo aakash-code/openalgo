@@ -9,7 +9,7 @@
 
 import { useEffect, useId, useInsertionEffect, useRef, useState } from 'react'
 import { deltaSpreadsApi, type PastPair, type PastPickResponse } from '@/api/delta-spreads'
-import { expired, spreadFormula } from '@/lib/trading/deltaSpread'
+import { spreadFormula } from '@/lib/trading/deltaSpread'
 
 const PROFIT = 'var(--color-green-500)'
 const LOSS = 'var(--color-red-500)'
@@ -39,6 +39,24 @@ function errorText(err: unknown): string {
 }
 
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms))
+
+/** The stretch of a chart to show, in epoch seconds. */
+export type ChartWindow = { from: number; to: number }
+
+/** The trading session of an IST day, as the chart window to show. */
+export function sessionWindow(day: string): ChartWindow {
+  return {
+    from: Date.parse(`${day}T09:15:00+05:30`) / 1000,
+    to: Date.parse(`${day}T15:30:00+05:30`) / 1000,
+  }
+}
+
+/** The contracts behind the ready spreads, to check before charting them. */
+function legsOf(pairs: PastPair[]): string[] {
+  return pairs.flatMap((p) =>
+    p.status === 'ready' && p.short && p.hedge ? [p.short.symbol, p.hedge.symbol] : []
+  )
+}
 
 /** A broker download in progress; total is 0 until the job reports it. */
 type Download = { expiry: string; done: number; total: number }
@@ -155,12 +173,12 @@ function SideChip({ name, bear }: { name: string; bear: boolean }) {
 function PastCard({
   pair,
   exchange,
-  isExpired,
   onChart,
+  busy,
 }: {
+  busy: boolean
   pair: PastPair
   exchange: string
-  isExpired: boolean
   onChart(formula: string): void
 }) {
   const bear = pair.side === 'CE'
@@ -194,13 +212,9 @@ function PastCard({
         {formula && (
           <button
             type="button"
-            className="h-6 rounded border px-2 text-[11px] text-muted-foreground hover:bg-accent hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50"
-            disabled={isExpired}
-            title={
-              isExpired
-                ? 'This expiry has passed, so the chart cannot load these contracts. The line below is that day.'
-                : 'Load this spread (sell minus buy) into the selected chart'
-            }
+            className="h-6 rounded border px-2 text-[11px] text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-50"
+            disabled={busy}
+            title="Load this spread (sell minus buy) into the selected chart, at this day. Prices not stored yet are downloaded from the broker first."
             onClick={() => onChart(formula)}
           >
             Chart
@@ -295,10 +309,12 @@ export function DeltaSpreadsPast({
   apiKey,
   underlying,
   onChart,
+  onChartBoth,
 }: {
   apiKey: string
   underlying: string
-  onChart(formula: string): void
+  onChart(formula: string, at: ChartWindow): void
+  onChartBoth(call: string, put: string, at: ChartWindow): void
 }) {
   const [days, setDays] = useState<string[] | null>(null)
   const [day, setDay] = useState('')
@@ -309,6 +325,7 @@ export function DeltaSpreadsPast({
   /** The store lacks the prices for the shown error, so a download may help. */
   const [missing, setMissing] = useState(false)
   const [download, setDownload] = useState<Download | null>(null)
+  const [charting, setCharting] = useState(false)
   /** Only the newest request may write, so a slow reply for an old choice is dropped. */
   const seq = useRef(0)
   /** The day list has its own counter, so pressing Show while it loads does not drop it. */
@@ -372,13 +389,13 @@ export function DeltaSpreadsPast({
   }
 
   /** Fetch the day's expiry from the broker into Historify, then show the pick. */
-  const fetchFromBroker = async () => {
-    if (!day) return
-    fetched.current.add(`${underlying}|${day}`)
+  /** Download one day's expiry from the broker into Historify; true when it finished. */
+  const downloadDay = async (forDay: string): Promise<boolean> => {
+    fetched.current.add(`${underlying}|${forDay}`)
     setError(null)
     setDownload({ expiry: '', done: 0, total: 0 })
     try {
-      const job = await deltaSpreadsApi.historyDownload(apiKey, underlying, day)
+      const job = await deltaSpreadsApi.historyDownload(apiKey, underlying, forDay)
       for (;;) {
         await wait(2000)
         const st = await deltaSpreadsApi.historyDownloadStatus(apiKey, job.job_id)
@@ -386,15 +403,51 @@ export function DeltaSpreadsPast({
         if (!['pending', 'running'].includes(st.state)) break
       }
       setDownload(null)
-      // The trader may have chosen another day or index meanwhile: the
-      // finished download is kept, but only the day still on screen is shown.
-      if (chosen.current === `${underlying}|${day}`) await show(false)
+      return true
     } catch (err) {
       setDownload(null)
       setError(errorText(err))
       setMissing(false)
+      return false
     }
   }
+
+  const fetchFromBroker = async () => {
+    if (!day) return
+    // The trader may have chosen another day or index meanwhile: the
+    // finished download is kept, but only the day still on screen is shown.
+    if ((await downloadDay(day)) && chosen.current === `${underlying}|${day}`) await show(false)
+  }
+
+  /**
+   * Chart past spreads only once every leg has that day's bars stored: a leg
+   * with none is downloaded from the broker first, so the chart never opens
+   * on an empty or partial day.
+   */
+  const chartWhenStored = async (legs: string[], go: () => void) => {
+    if (!result) return
+    const { day: on, exchange } = result
+    setCharting(true)
+    try {
+      const counts = await Promise.all(
+        legs.map((sym) => deltaSpreadsApi.barsOn(apiKey, sym, exchange, on).catch(() => 0))
+      )
+      if (counts.some((n) => n === 0) && !(await downloadDay(on))) return
+      go()
+    } finally {
+      setCharting(false)
+    }
+  }
+
+  const formulaFor = (side: 'CE' | 'PE') => {
+    const p = result?.pairs.find((x) => x.side === side)
+    return p && result && p.status === 'ready'
+      ? spreadFormula({ ...p, status: 'ready' }, result.exchange)
+      : null
+  }
+  const callF = formulaFor('CE')
+  const putF = formulaFor('PE')
+  const bothFormulas = callF && putF ? ([callF, putF] as const) : null
 
   const total = result?.pairs.reduce((s, p) => s + (p.replay?.net_pnl ?? 0), 0) ?? 0
 
@@ -479,7 +532,8 @@ export function DeltaSpreadsPast({
             />
           </div>
           <div className="text-[10px] text-muted-foreground">
-            The spreads show here when it finishes. Usually 2 to 5 minutes.
+            It continues on its own: the spreads or the chart open when it finishes. Usually 2 to 5
+            minutes.
           </div>
         </div>
       )}
@@ -521,9 +575,26 @@ export function DeltaSpreadsPast({
                 {result.source === 'ticks' ? 'Recorded ticks' : '1-min bars'}
               </span>
             </div>
-            <div className="text-[11px] text-muted-foreground">
-              {result.underlying} {result.expiry} expiry · forward {fmt(result.forward)} · lot{' '}
-              {result.lotsize}
+            <div className="flex items-baseline gap-1.5 text-[11px] text-muted-foreground">
+              <span className="flex-1">
+                {result.underlying} {result.expiry} expiry · forward {fmt(result.forward)} · lot{' '}
+                {result.lotsize}
+              </span>
+              {bothFormulas && (
+                <button
+                  type="button"
+                  className="h-6 shrink-0 rounded border px-2 text-[11px] hover:bg-accent hover:text-foreground disabled:opacity-50"
+                  title="Two charts side by side, the bear call on the left and the bull put on the right, at this day"
+                  disabled={charting || download !== null}
+                  onClick={() =>
+                    chartWhenStored(legsOf(result.pairs), () =>
+                      onChartBoth(bothFormulas[0], bothFormulas[1], sessionWindow(result.day))
+                    )
+                  }
+                >
+                  Chart both
+                </button>
+              )}
             </div>
           </div>
           {result.pairs.map((p) => (
@@ -531,8 +602,10 @@ export function DeltaSpreadsPast({
               key={p.side}
               pair={p}
               exchange={result.exchange}
-              isExpired={expired(result.expiry)}
-              onChart={onChart}
+              busy={charting || download !== null}
+              onChart={(f) =>
+                chartWhenStored(legsOf([p]), () => onChart(f, sessionWindow(result.day)))
+              }
             />
           ))}
           {result.pairs.some((p) => p.replay) && (
