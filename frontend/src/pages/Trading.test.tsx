@@ -214,7 +214,10 @@ vi.mock('@/utils/toast', () => ({
   showToast: { success: vi.fn(), error: vi.fn(), info: vi.fn(), warning: vi.fn() },
 }))
 vi.mock('@/components/trading/dock/TradingDock', () => ({ TradingDock: () => null }))
-vi.mock('@/components/trading/RightRail', () => ({ RightRail: () => null, isPanelId: () => false }))
+vi.mock('@/components/trading/RightRail', () => ({
+  RightRail: () => null,
+  isPanelId: (v: unknown) => v === 'objects',
+}))
 
 beforeEach(() => {
   vi.clearAllMocks()
@@ -836,5 +839,16 @@ describe('chart setup saves follow configuration changes only', () => {
     await user.click(entry)
     await later(500)
     expect(server.bodies.map((body) => body.mode)).toEqual(['mirror'])
+  })
+})
+
+describe('side panel on a phone', () => {
+  it('offers a Close panel button that closes the open panel, since a phone has no Escape key', async () => {
+    const user = userEvent.setup()
+    localStorage.setItem('oa-trading-panel', 'objects')
+    render(<Trading />)
+    const close = await screen.findByRole('button', { name: 'Close panel' })
+    await user.click(close)
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Close panel' })).toBeNull())
   })
 })

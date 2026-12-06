@@ -1992,6 +1992,18 @@ function TradingWorkspace({ account }: { account: string | null }) {
             )}
           </div>
 
+          {/* On a phone a side panel covers the whole chart and there is no
+              Escape key, so the rail icon is the only other way out; this
+              button makes closing it obvious. Hidden from md up. */}
+          {panel !== null && (
+            <button
+              type="button"
+              onClick={() => setPanel(null)}
+              className="fixed right-14 bottom-12 z-40 rounded-full border bg-background/95 px-4 py-2 text-sm font-medium shadow-lg backdrop-blur md:hidden"
+            >
+              Close panel
+            </button>
+          )}
           {/* Side panels, between the grid and the rail that toggles them.
               Both are page-level: they act on the focused pane rather than
               belonging to one, so repeating them per pane would be wrong. */}
