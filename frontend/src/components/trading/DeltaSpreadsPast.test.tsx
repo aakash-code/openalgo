@@ -104,4 +104,25 @@ describe('charting a past spread', () => {
     expect(order.slice(-2)).toEqual(['download', 'chart'])
     expect(onChart.mock.calls[0][1]).toEqual(sessionWindow('2026-11-26'))
   })
+  it('offers every past day, not only the stored ones', async () => {
+    const { deltaSpreadsApi } = await import('@/api/delta-spreads')
+    const { DeltaSpreadsPast } = await import('./DeltaSpreadsPast')
+    const { fireEvent, screen, waitFor } = await import('@testing-library/react')
+    vi.spyOn(deltaSpreadsApi, 'historyDays').mockResolvedValue({
+      status: 'success',
+      days: ['2026-11-26'],
+    })
+    const history = vi.spyOn(deltaSpreadsApi, 'history').mockRejectedValue(new Error('x'))
+    render(
+      <DeltaSpreadsPast apiKey="k" underlying="NIFTY" onChart={vi.fn()} onChartBoth={vi.fn()} />
+    )
+    const box = await screen.findByLabelText('Past day')
+    expect(box.getAttribute('list')).toBeNull()
+    expect(document.querySelector('datalist')).toBeNull()
+    await waitFor(() => expect((box as HTMLInputElement).value).toBe('2026-11-26'))
+    fireEvent.change(box, { target: { value: '2026-11-18' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Show' }))
+    await waitFor(() => expect(history).toHaveBeenCalled())
+    expect(history.mock.lastCall?.[2]).toBe('2026-11-18')
+  })
 })

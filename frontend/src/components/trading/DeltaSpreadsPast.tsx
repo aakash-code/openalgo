@@ -457,18 +457,12 @@ export function DeltaSpreadsPast({
         <input
           type="date"
           aria-label="Past day"
-          list="oa-past-days"
           value={day}
           max={new Date(Date.now() - 86_400_000).toISOString().slice(0, 10)}
           onChange={(e) => setDay(e.target.value)}
           title="Any past trading day. Stored days open at once; for any other day the prices are downloaded from the broker first (Upstox or Dhan login)."
           className="h-7 min-w-0 flex-1 rounded border bg-background px-1 tabular-nums"
         />
-        <datalist id="oa-past-days">
-          {days?.map((d) => (
-            <option key={d} value={d} />
-          ))}
-        </datalist>
         <input
           type="time"
           aria-label="Pick time"
