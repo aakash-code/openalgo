@@ -44,10 +44,15 @@ def _bridge_threads():
 
 @pytest.fixture
 def switches(monkeypatch):
-    """The database's trading and connector switches, set by the test."""
+    """The database's trading and connector switches, set by the test, over one
+    read of the connectors: the registry's cache can expire between two builds."""
     from services.agent import builder
 
+    from services.agent.mcp import registry
+
     state = {"trading": False, "mcp": False}
+    pinned = registry.connectors()
+    monkeypatch.setattr(registry, "connectors", lambda: pinned)
     monkeypatch.setattr(builder.settings, "is_trading_enabled", lambda **_k: state["trading"])
     monkeypatch.setattr(builder.settings, "is_mcp_enabled", lambda **_k: state["mcp"])
     monkeypatch.setattr("services.agent.mcp.registry.servers_for_surface", lambda surface: ("nse",))
@@ -276,6 +281,24 @@ def test_the_listed_schemas_are_agnos_own_for_the_same_context(bridge, switches)
             assert tool["description"] == mine["description"], tool["name"]
             assert tool["inputSchema"] == mine["parameters"], tool["name"]
     assert "list_mcp_tools" in session.tool_names and "web_search" in session.tool_names
+
+
+def test_a_deferring_session_sends_the_core_tools_whole_and_the_rest_by_name(bridge, switches):
+    from services.agent.engines.bridge_tools import ALWAYS_LOAD_META, ALWAYS_LOADED
+
+    switches["mcp"] = True
+    context = _context(web_search_enabled=True)
+    extra = _counting_tool([])
+    with bridge.open_session(context, extra_tools=[extra], defer_tools=True) as session:
+        marks = {tool["name"]: tool.get("_meta") for tool in session.listing}
+    whole = {name for name, mark in marks.items() if mark is None}
+    deferred = {name for name, mark in marks.items() if mark == {ALWAYS_LOAD_META: False}}
+    assert whole | deferred == set(marks)
+    assert whole == (ALWAYS_LOADED & set(marks)) | {extra.name}
+    assert {"get_quote", "get_history", "read_sdk_guide"} <= whole
+    assert {"get_depth", "web_search"} <= deferred
+    with bridge.open_session(context) as session:
+        assert not any("_meta" in tool for tool in session.listing)
 
 
 def test_no_order_tool_is_listed_even_when_the_session_asked_for_trading(bridge, switches):

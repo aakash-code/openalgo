@@ -37,6 +37,7 @@ import blueprints.agent as agent_routes
 from database import agent_db, agent_engines_db
 from limiter import limiter
 from services.agent import prompts
+from services.agent import settings as agent_settings
 from services.agent.engines import bridge_host, confinement, discovery, procs
 from services.agent.engines import chat as engine_chat
 from services.agent.engines import run as engine_run
@@ -238,7 +239,7 @@ def test_a_reply_streams_and_a_reload_shows_the_conversation(client, engines, re
     assert stored_usage and stored_usage[0]["billing"] == "engine"
 
     dump = turn_dumps(engines.home)[-1]
-    assert dump["prompt"]["message"]["content"] == "What moved NIFTY today?"
+    assert dump["prompt"]["message"]["content"].startswith("What moved NIFTY today?" + 2 * chr(10))
     assert "--session-id" in dump["argv"] and "--resume" not in dump["argv"]
     assert "Asia/Kolkata" in dump["system_prompt"] or "IST" in dump["system_prompt"]
     assert not ENV_NAMES & set(dump["env_names"])
@@ -260,8 +261,8 @@ def test_a_chat_uses_the_engines_own_web_and_never_openalgos(client, engines, re
     assert status == 200
     dump = turn_dumps(engines.home)[-1]
     argv = dump["argv"]
-    assert argv[argv.index("--tools") + 1] == "WebSearch,WebFetch"
-    assert {"WebSearch", "WebFetch"} <= set(dump["allowed_tools"])
+    assert argv[argv.index("--tools") + 1] == "ToolSearch,WebSearch,WebFetch"
+    assert {"ToolSearch", "WebSearch", "WebFetch"} <= set(dump["allowed_tools"])
     assert bridge_tools(dump) and not bridge_tools(dump) & OPENALGO_WEB_TOOLS
     assert dump["proxy_env"]["HTTPS_PROXY"].startswith("http://127.0.0.1:")
     assert prompts.ENGINE_WEB_LINE in dump["system_prompt"]
@@ -273,7 +274,7 @@ def test_a_chat_with_the_web_off_has_no_web_at_all(client, engines, ready):
     assert status == 200
     dump = turn_dumps(engines.home)[-1]
     argv = dump["argv"]
-    assert argv[argv.index("--tools") + 1] == ""
+    assert argv[argv.index("--tools") + 1] == "ToolSearch"
     assert not {"WebSearch", "WebFetch"} & set(dump["allowed_tools"] or ())
     assert not bridge_tools(dump) & OPENALGO_WEB_TOOLS
     assert "HTTPS_PROXY" not in dump["proxy_env"]
@@ -295,6 +296,23 @@ def test_a_second_turn_resumes_the_session_the_first_reported(client, engines, r
     second = turn_dumps(engines.home)[-1]["argv"]
     assert second[second.index("--resume") + 1] == session_id
     assert "--session-id" not in second
+    assert second[second.index("--system-prompt-snapshot") + 1] == "off"
+    assert "--system-prompt-snapshot" not in first
+
+
+def test_the_clock_rides_the_message_and_the_prompt_stays_the_same(client, engines, ready):
+    _status, _response, text = send(client, ready["id"])
+    conversation_id = parse(text)[0]["conversation_id"]
+    send(client, ready["id"], message="And BANKNIFTY?", conversation_id=conversation_id)
+
+    first, second = turn_dumps(engines.home)[-2:]
+    assert first["system_prompt"] == second["system_prompt"]
+    assert "Current date and time" not in second["system_prompt"]
+    sent = json.dumps(second["prompt"])
+    assert "And BANKNIFTY?" in sent
+    assert "RIGHT NOW" in sent and "Current date and time when this message was sent" in sent
+    stored = [m["content"] for m in agent_db.list_messages(conversation_id) if m["role"] == "user"]
+    assert stored[-1] == "And BANKNIFTY?"
 
 
 def test_editing_a_question_starts_a_new_engine_session(client, engines, ready):
@@ -1257,3 +1275,90 @@ def test_an_engine_only_install_is_not_configured_while_its_engine_is_untested(c
 
     status, _response, text = send(client, None, surface="chart")
     assert status == 409 and json.loads(text)["configured"] is False
+
+
+class TestQuickModel:
+    @pytest.fixture
+    def opus(self, client) -> dict:
+        switch_on(client)
+        row = add_model(client, "claude-opus-5-5")
+        agent_settings.update(
+            {agent_settings.KEY_QUICK_MODEL: True, agent_settings.KEY_TRADING_ENABLED: True}
+        )
+        return row
+
+    def test_a_simple_message_runs_on_the_quick_model_without_order_tools(
+        self, client, engines, opus
+    ):
+        status, _response, text = send(
+            client, opus["id"], message="What is a covered call?", trading_enabled=True
+        )
+
+        assert status == 200
+        frames = parse(text)
+        assert {"type": "quick_model", "model": "Claude Haiku 5.5"} in frames
+        dump = turn_dumps(engines.home)[-1]
+        argv = dump["argv"]
+        assert argv[argv.index("--model") + 1] == "claude-haiku-5-5"
+        assert "place_order" not in bridge_tools(dump)
+        assert "Trading is enabled for this conversation" in dump["system_prompt"]
+        start = next(frame for frame in frames if frame["type"] == "start")
+        _status, detail = ask(client, "get", f"{API}/conversations/{start['conversation_id']}")
+        answer = detail["messages"][1]
+        assert {"type": "quick_model", "model": "Claude Haiku 5.5"} in answer["notices"]
+
+    def test_a_message_that_could_place_an_order_stays_on_the_chosen_model(
+        self, client, engines, opus
+    ):
+        status, _response, text = send(
+            client, opus["id"], message="Buy 1 SBIN at market", trading_enabled=True
+        )
+
+        assert status == 200
+        assert "quick_model" not in kinds(parse(text))
+        dump = turn_dumps(engines.home)[-1]
+        argv = dump["argv"]
+        assert argv[argv.index("--model") + 1] == "claude-opus-5-5"
+        assert "place_order" in bridge_tools(dump)
+        assert "Trading is enabled for this conversation" in dump["system_prompt"]
+
+    def test_with_the_setting_off_every_message_stays_on_the_chosen_model(
+        self, client, engines, opus
+    ):
+        agent_settings.update({agent_settings.KEY_QUICK_MODEL: False})
+
+        status, _response, text = send(
+            client, opus["id"], message="What is a covered call?", trading_enabled=True
+        )
+
+        assert status == 200
+        assert "quick_model" not in kinds(parse(text))
+        argv = turn_dumps(engines.home)[-1]["argv"]
+        assert argv[argv.index("--model") + 1] == "claude-opus-5-5"
+
+    def test_a_row_on_the_engine_default_is_never_moved(self, client, engines, ready):
+        agent_settings.update({agent_settings.KEY_QUICK_MODEL: True})
+
+        status, _response, text = send(client, ready["id"], message="What is a covered call?")
+
+        assert status == 200
+        assert "quick_model" not in kinds(parse(text))
+        assert "--model" not in turn_dumps(engines.home)[-1]["argv"]
+
+    def test_a_quick_message_leaves_the_conversation_prompt_unchanged(self, client, engines, opus):
+        _status, _response, text = send(
+            client, opus["id"], message="Buy 1 SBIN at market", trading_enabled=True
+        )
+        start = next(frame for frame in parse(text) if frame["type"] == "start")
+
+        send(
+            client,
+            opus["id"],
+            message="What is a covered call?",
+            trading_enabled=True,
+            conversation_id=start["conversation_id"],
+        )
+
+        chosen, quick = turn_dumps(engines.home)[-2:]
+        assert quick["argv"][quick["argv"].index("--model") + 1] == "claude-haiku-5-5"
+        assert quick["system_prompt"] == chosen["system_prompt"]

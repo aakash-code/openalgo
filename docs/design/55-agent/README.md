@@ -67,7 +67,7 @@ services/agent/
     market.py account.py orders.py symbols.py options.py instrument.py
     live.py indicators.py chart.py viz.py option_viz.py openui.py
     websearch.py strategy_gen.py flow_gen.py openscript_gen.py
-    skills.py mcp.py
+    skills.py mcp.py sdk_guide.py
 
 services/openscript_store.py  the one OpenScript write path, shared with /trading
 database/agent_db.py    schema + store
@@ -700,6 +700,7 @@ We do not use `arun`. There is no asyncio anywhere in this module.
 | `confirm` | `run_id`, `session_id`, `requirements: [...]` |
 | `notice` | `level`, `message` |
 | `usage` | `input_tokens`, `output_tokens`, `total_tokens`, `cached_tokens`, `reasoning_tokens`, `cost_usd`, `billing`, `model`, `ttft_ms` |
+| `quick_model` | `model` (the quick model's name, when it answers instead of the chosen one) |
 | `error` | `message`, `kind` |
 | `done` | `reason` (`stop`/`cancelled`/`incomplete`) |
 
@@ -887,6 +888,17 @@ tool executes, so an approved call reaches it on resume like any other.
   it is offered on. The budget tests in `test_agent_openui_tool.py`,
   `test_agent_skills.py` and `test_agent_mcp.py` render every surface whole and
   fail before production does.
+- **What every request carries has a ceiling.** `test_agent_prompt_size.py` pins,
+  in characters, 3 to 7 percent above the size measured when each was set
+  (rounded up to a multiple of 500), the system prompt of each surface (its
+  largest trading and analyzer variant),
+  the engine prompt with and without tools, the tool definitions of each API
+  surface, and the bridge tools an engine is sent: Claude Code's always-loaded
+  tools whole plus the deferred names, and Codex's whole list. A change that
+  crosses one raises it in the same pull request, with the measured cost.
+  Measured when set: chat 25,233, chart 18,132, voice 26,054; the engine prompt
+  16,212 with tools and 13,596 without; tool definitions chat 84,507 (50
+  tools), chart 89,971, voice 79,905; Claude Code 19,129 and Codex 56,379.
 
 **A long thread is condensed, not cut off** (`services/agent/compaction.py`).
 Agno replays at most `DEFAULT_NUM_HISTORY_RUNS` runs, so without a summary the
@@ -900,7 +912,8 @@ start of a long chat silently falls out of the model's context.
   (`POST /agent/api/conversations/<id>/compact`) keeps 1 and is refused for an
   engine chat, a chat with nothing older than its latest exchange, and one
   waiting for an approval.
-- *How.* The chat's own model, effort off, writes the summary from the turns
+- *How.* The chat's own model, effort off, or its quick row when the quick
+  model is on (below), writes the summary from the turns
   between the previous summary's first kept message and the new one, merged
   with the previous summary. The transcript it reads is capped (4000 characters
   a message, 60000 in all, newest kept) and so is the summary (6000). It runs
@@ -925,6 +938,35 @@ start of a long chat silently falls out of the model's context.
 - *Engines* condense their own sessions (Claude Code's `compact_boundary`,
   Codex's `contextCompaction` item) and are never folded here; each becomes a
   `compaction` frame with `by: "engine"`, kept in the answer's notices.
+
+**A simple question can go to a quick model** (`services/agent/turn_route.py`,
+`services/agent/quick_model.py`). Off by default; the `quick_model` setting is
+the switch under AI in Agent settings.
+
+- *Which messages.* `turn_route.classify` calls a message simple only when it
+  is short (280 characters, 4 lines), carries no file, no code, no more than
+  two questions, does not continue the last answer, follows an answer that
+  used no tools (unless it is a plain thanks), and names no action and no
+  order word (buy, sell, exit, square, modify, cancel, stop loss, quantity and
+  the rest). The order words fail toward the chosen model: "how much cash do I
+  have to trade" stays there.
+- *Which model.* An engine takes the first fast model (a name with Haiku, mini, flash,
+  lite, nano and the like) of its own list from the same vendor, and a model
+  whose vendor is not known never moves; a row on the
+  engine's default is never moved, since its next message names no model and a
+  resumed session could stay on the fast one. An API chat takes an enabled row
+  whose last test passed, of the same provider and base URL. A conversation
+  with answers stays put unless the quick model's window is known and the last
+  answer used no more than 60% of it; an engine reports no last request, so
+  its whole turn is counted. An answer that cannot be read or has no usage
+  keeps the chosen model too.
+- *What changes.* The routed run is built with `trading_enabled` off, so it is
+  offered no order tool at all, and with reasoning effort off. Its stream opens
+  with a `quick_model` frame before `start`, kept in the answer's notices, and
+  the answer names the model under it.
+- *Summaries.* With the switch on, a chat's summary is written by the same
+  quick row when the prompt, counted at three characters a token, fits 60% of
+  its known window.
 
 ### Argument normalisation
 
@@ -1365,6 +1407,27 @@ the audit, is what enforces policy.
 
 ### Python strategies
 
+The SDK reference (the client setup, the methods by area, what they return and
+the rules every script follows) is not in the prompt. The prompt's SDK section
+says to write code for the operator against the `openalgo` SDK and to call
+`read_sdk_guide` before the first script, and again once its text has left the
+conversation (history replays the last runs only, and compaction folds older
+ones into a summary); that tool
+returns `prompts.SDK_GUIDE`, about 1,180 tokens (o200k) no question that is not
+about code needs to carry. The guide is a constant of this repository, so the
+tool returns it unwrapped and the model follows it as it follows the prompt.
+An engine turn with no tools at all carries the reference in its prompt instead.
+Voice, which speaks no code, has neither the section nor the tool.
+
+Measured with the trading benchmark on Claude Code 2.1.337, two runs each,
+before and after alternately: input per run fell from 760K and 768K to 734K and
+721K, every case passing after. A code question reads the guide in one extra
+request, 34K input against 17.6K, so it costs about 16,400 more. Every other
+request is about 1,100 tokens smaller, and a benchmark question averages two to
+three requests (760K over 18 cases at about 17.6K a request), so a question
+that is not about code saves about 2,600. A chat comes out ahead while fewer
+than about one question in seven asks for code (16,400 / 2,600 is about 6).
+
 Emit a script matching `strategies/README.md`: read `OPENALGO_API_KEY` and
 `HOST_SERVER`/`OPENALGO_HOST` from the environment, and `WEBSOCKET_URL` only
 when the script streams, and never hardcode a credential. `strategy_gen` decides
@@ -1777,12 +1840,17 @@ the change below, a new minute missed all of it.
 above matches a prefix, so one changing character early in the prompt used to
 throw away everything after it: the clock sat at character 2,638 of 29,349, which
 left 9 percent of the prompt stable and, for OpenAI's 1,024-token minimum, too
-little to ever hit across messages. `prompts.runtime_section` now holds only what
-changes rarely (trading on or off, analyzer mode) and `prompts.volatile_section`,
-the clock and a chart's current symbol, is the last section of the prompt. It is
-pinned only so a prompt trimmed to its budget cannot drop it first.
-`test/test_agent_prompt_cache.py` fails if anything that changes per message moves
-ahead of anything that does not.
+little to ever hit across messages. `prompts.runtime_section` holds only what
+changes rarely (trading on or off, analyzer mode). The clock and a chart's current
+symbol are not in the prompt at all: `prompts.with_turn_context` puts them in a
+RIGHT NOW block at the end of the model's copy of the operator's message, and the
+stored message stays the operator's own text. With the clock as the prompt's last
+section, a new minute still rewrote the system prompt and lost the cached
+conversation behind it on every message. A run resumed by an approval has no
+new message, so `prompts.approval_section` states the time of the approval in
+that run's prompt alone. `test/test_agent_prompt_cache.py` fails if a prompt
+builder takes the clock or the chart lines again, or if a surface's prompt
+carries a RIGHT NOW block.
 
 - **The cache lives about five minutes** (Claude) and is refreshed by each read, so
   an active conversation stays warm and an idle one pays the write again.
@@ -2340,3 +2408,29 @@ on a raised tripwire**: `_supports_factory` wraps the whole resolution in
 `try/except` and `_litellm_opinion` catches too, so a tripwire raised down that
 chain is swallowed twice over and proves nothing. Before the fixture existed the
 run died on a sixty-second test timeout inside `_poll_for_authorization_code`.
+
+### Trading benchmark
+
+`evals/trading/` asks the agent sixteen questions a trader asks, through the
+real chat route, and scores each answer against the numbers it should contain.
+It is how a phase shows it made the harness better rather than different:
+correctness, tool calls, tokens and time per model, rerun after each phase.
+
+- **A fixed market.** Every service the tools read (quotes, history, the option
+  chain, the account) is swapped for seeded data built in `market.py`, which
+  also computes the answer key. Nothing reaches a broker, and the same day
+  gives the same market.
+- **Its own world.** Each run sets up throwaway databases, a vault in a temp
+  folder and a signed-in test client, and switches the external data
+  connectors off, so a model cannot answer from live data instead of the
+  fixed market.
+- **Scored, not judged.** A number passes within a rounding a trader would
+  use; an order must ask for approval with the right arguments; a question must
+  place nothing. No model grades another.
+- **Offline in CI.** `test/test_eval_trading.py` runs every scripted case
+  against a scripted OpenAI-compatible model on loopback. A real model runs
+  only with `OPENALGO_EVAL_LIVE=1`; reports go to the ignored
+  `evals/reports/runs/`.
+
+An engine is scored on the same cases: the run passes the engine's safety Test
+first, and denies any request the engine makes to act outside OpenAlgo's tools.

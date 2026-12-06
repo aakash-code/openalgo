@@ -42,8 +42,8 @@ import json
 import math
 import re
 import time
-from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from collections.abc import Callable, Iterable, Iterator, Mapping
+from dataclasses import dataclass, replace
 from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
@@ -67,7 +67,9 @@ from services.agent import (
     chatgpt_plan,
     chatgpt_transfer,
     compaction,
+    prompts,
     providers,
+    quick_model,
 )
 from services.agent import settings as agent_settings
 from services.agent import stream as agent_stream
@@ -81,7 +83,7 @@ from services.agent.engines import discovery as engine_discovery
 from services.agent.engines import run as engine_run
 from services.agent.engines.chat import ENGINE_MODEL_REFUSED, ENGINE_PROVIDER_KIND
 from services.agent.engines.spec import EngineSpec, UnknownEngine, current_platform, get_spec
-from services.agent.frames import SSE_HEADERS, Compaction, sse
+from services.agent.frames import SSE_HEADERS, Compaction, QuickModel, sse
 from services.agent.providers import litellm_model_id, reasoning_capable
 from services.agent.safety import audit
 from services.agent.tools import ToolContext
@@ -3152,6 +3154,8 @@ class _TurnRecorder:
             self.notices.append(payload)
         elif kind == "compaction" and not payload.get("message_id"):
             self.notices.append(payload)
+        elif kind == QuickModel.FRAME_TYPE:
+            self.notices.append(payload)
 
     def content(self) -> str:
         """The assistant's prose for this turn."""
@@ -3959,14 +3963,18 @@ def _chat_stream_body(ticket: stream_registry.StreamTicket):
         viz_sink=viz_sink,
         web_search=web_search,
     )
+    quick = _api_quick(
+        body.get("model_id"), message, len(files), None if opened_here else conversation_id
+    )
+    if quick is not None:
+        context = replace(context, trading_enabled=False)
     try:
         agent = builder.build_agent(
             context,
-            model_id=body.get("model_id"),
+            model_id=quick.row_id if quick is not None else body.get("model_id"),
             session_id=session_id,
-            reasoning_effort=effort,
+            reasoning_effort="off" if quick is not None else effort,
             extra_sections=history.sections(),
-            extra_runtime_lines=runtime_lines,
             require_vision=agent_attachments.has_image(files),
             num_history_runs=history.runs,
         )
@@ -4017,7 +4025,11 @@ def _chat_stream_body(ticket: stream_registry.StreamTicket):
     # is a media part and travels beside it. Both are what the model sees this
     # turn and what agno replays into every later turn of the conversation.
     text_block = agent_attachments.prompt_block(files)
-    model_input = f"{message}\n\n{text_block}" if text_block else message
+    model_input = prompts.with_turn_context(
+        f"{message}\n\n{text_block}" if text_block else message,
+        now=datetime.now(builder.IST),
+        extra_lines=runtime_lines,
+    )
 
     recorder = _TurnRecorder()
     chunks = agent_stream.stream_run(
@@ -4033,13 +4045,32 @@ def _chat_stream_body(ticket: stream_registry.StreamTicket):
     )
 
     return _stream_response(
-        _announced(history, chunks),
+        _announced(history, chunks, quick),
         recorder,
         conversation_id,
         username,
         ticket,
         on_recorded=_fold_when_due(conversation_id, body.get("model_id")),
     )
+
+
+def _api_quick(
+    model_id: Any, message: str, attachments: int, conversation_id: int | None
+) -> quick_model.Quick | None:
+    """The quick model row for this message, or None to run on the model asked for."""
+    if not agent_settings.is_quick_model_enabled():
+        return None
+    try:
+        current = builder.resolve_model(model_id)
+    except builder.AgentBuildError:
+        return None
+    try:
+        return quick_model.for_api(
+            current, message, attachments=attachments, conversation_id=conversation_id
+        )
+    except Exception:
+        logger.exception("Could not choose the quick model; the model asked for answers")
+        return None
 
 
 def _history_of(conversation_id: int, *, wait: bool) -> compaction.History:
@@ -4060,12 +4091,19 @@ def _history_of(conversation_id: int, *, wait: bool) -> compaction.History:
         return compaction.History()
 
 
-def _announced(history: compaction.History, chunks):
-    """The turn's frames, after a ``compaction`` frame for a summary the chat has not shown."""
-    if history.unseen and history.fold_id is not None:
+def _announced(
+    history: compaction.History | None,
+    chunks: Iterable[str],
+    quick: quick_model.Quick | None = None,
+) -> Iterator[str]:
+    """The turn's frames, after a ``compaction`` frame for a summary the chat has not
+    shown and a ``quick_model`` frame when the quick model answers."""
+    if history is not None and history.unseen and history.fold_id is not None:
         yield sse(
             Compaction(by=history.by, message_id=history.fold_id, summary=history.summary or "")
         )
+    if quick is not None:
+        yield sse(QuickModel(model=quick.label))
     yield from chunks
 
 
@@ -4169,10 +4207,13 @@ def _engine_chat_turn(
         ask.message,
         web_search=ask.web_search,
     )
+    quick = quick_model.for_engine(
+        turn.spec, turn.target.model, ask.message, None if opened_here else conversation_id
+    )
     try:
-        effort = engine_chat.effort_for(turn, ask.effort, row)
+        effort = None if quick is not None else engine_chat.effort_for(turn, ask.effort, row)
         sign_in_command = _engine_sign_in_command(turn.spec.kind)
-        tools = engine_chat.open_tools(context, turn.spec)
+        tools = engine_chat.open_tools(context, turn.spec, orders=quick is None)
         run = engine_chat.claim(
             turn,
             conversation_id=conversation_id,
@@ -4180,6 +4221,7 @@ def _engine_chat_turn(
             effort=effort,
             sign_in_command=sign_in_command,
             tools=tools,
+            model=quick.model if quick is not None else None,
         )
     except engine_chat.EngineRefusal as exc:
         _discard_empty_conversation(opened_here, conversation_id, username)
@@ -4199,7 +4241,7 @@ def _engine_chat_turn(
             return _error("OpenAlgo could not save your message. Try again.", 500)
         run.set_question(stored_user.get("id") or "")
         response = _stream_response(
-            agent_stream.stream_engine_turn(run),
+            _announced(None, agent_stream.stream_engine_turn(run), quick),
             _TurnRecorder(),
             conversation_id,
             username,
@@ -4276,13 +4318,13 @@ def _chat_confirm_body(ticket: stream_registry.StreamTicket):
         return _error(effort_error, 400)
 
     # A resumed run has to be built the way the run it resumes was built. The
-    # client posts only the decisions, so the reasoning effort and the chart
-    # context come back off the user row the way the operator's message does;
-    # a value the client did send still wins, because it is the fresher one.
+    # client posts only the decisions, so the reasoning effort comes back off
+    # the user row the way the operator's message does; a value the client did
+    # send still wins, because it is the fresher one. The chart context needs
+    # no such recovery: it rode the operator's message, which the run replays.
     last_user = _last_user_row(conversation_id)
-    stored_effort, stored_lines, stored_web_search = _run_options_of(last_user)
+    stored_effort, _stored_lines, stored_web_search = _run_options_of(last_user)
     effort = effort or stored_effort
-    runtime_lines = _runtime_lines(body.get("chart_context")) or stored_lines
     # Both have to agree. The stored value is the switch the operator set on the
     # question; the body's is whatever this client sent. Approving a pending
     # order is not an occasion to hand the run a tool the original turn withheld,
@@ -4307,8 +4349,10 @@ def _chat_confirm_body(ticket: stream_registry.StreamTicket):
             model_id=body.get("model_id"),
             session_id=session_id,
             reasoning_effort=effort,
-            extra_sections=history.sections(),
-            extra_runtime_lines=runtime_lines,
+            extra_sections=[
+                *history.sections(),
+                prompts.approval_section(datetime.now(builder.IST)),
+            ],
             num_history_runs=history.runs,
         )
     except builder.AgentBuildError as exc:

@@ -8,6 +8,134 @@ fix, live in [docs/releases](releases/).
 
 ## [Unreleased]
 
+### Agent: a quick model for simple questions
+
+A new switch under AI in Agent settings, off by default. With it on, a short
+question with nothing to act on goes to a smaller, faster model from the same
+provider, such as Haiku or a mini model, and the answer names the model that
+gave it.
+
+- **Orders never move.** A message that names an order, an action, code or a
+  file, or that follows an answer that used tools (other than a plain thanks),
+  stays on the model you chose. A message the quick model answers is offered
+  no order tool at all.
+- **Long chats stay.** A conversation that fills more than 60% of the quick
+  model's window stays on the model you chose, and so does a conversation with
+  answers whose size, or whose quick model's window, is not known.
+- **Engines** use their own fast model when the chat's model is named: Claude
+  Code moves to Haiku. A chat on the engine's default model never moves.
+  **API chats** need a second model row of the same provider that passed its
+  test.
+- **Faster, with the same answers.** On Claude Code with Opus 5.5, the eight
+  benchmark questions that route passed 16 of 16 both ways. The median reply
+  took 5.1 seconds instead of 7.7, and the slowest tenth 6.5 instead of 11.2.
+- **Summaries** of long API chats are written by the quick model too while the
+  switch is on, when the summary's prompt fits its window.
+
+### Agent: no more searching the NSE connectors for data they do not have
+
+Asked for FII and DII flows, the agent listed the NSE connectors' tools three
+times before searching the web, because NSE publishes those figures on its
+website. The connectors hold only cash market prices, movers, breadth and
+corporate actions.
+
+- **The agent now calls a connector only for what it holds.** Each NSE
+  connector says it has no futures and options, no FII or DII flows and no
+  news, and the agent is told a connector holds only what its description
+  names.
+- **The FII/DII question costs less.** Measured on Claude Code with web search
+  on, the reply that first listed the connectors' tools read 244,000 input
+  tokens; three replies that went straight to the web read 82,000 to 109,000.
+
+### Agent: engine chats see the current time and settings on every message
+
+A Claude Code or Codex chat kept the instructions OpenAlgo gave it on the first
+message, for the whole conversation. Every later message saw the time that
+first message was sent, and the trading, analyzer and web settings as they were
+then.
+
+- **Your settings are current on every message.** Switch trading on, analyzer
+  mode off or the web on mid-chat, and the next answer knows. Before, a chat
+  started in analyzer mode still told the model orders went to the sandbox
+  after you switched it off.
+- **The right date and time.** "Today" and "the last five sessions" are
+  counted from when you sent the message, in every chat. A reply that waited for
+  your approval of an order carries on with the time you gave it.
+- **Long chats cost less on API models.** The time used to change OpenAlgo's
+  instructions every minute, so every message paid again for the whole
+  conversation; now it is read from the cache.
+- Answers that searched the web no longer remark on the search tool's own
+  reminder to list sources.
+- If your Codex cannot take updated instructions in the middle of a chat, the
+  reply says "Codex could not take OpenAlgo's updated instructions for this
+  conversation" instead of answering on the old ones. Update Codex, or start a
+  new conversation.
+
+### Agent: the Python guide is read only when code is written
+
+Every chat used to carry OpenAlgo's guide to writing Python against the SDK,
+about 1,100 tokens, in every request. The guide now comes from a tool the
+assistant calls when you ask for a script, a strategy or a snippet.
+
+- **About 1,100 fewer tokens in every request** of a question that is not about
+  code, on API models and on engine chats that have OpenAlgo's tools. An engine
+  chat with no tools at all still carries the guide, since it has nothing to
+  read it with.
+- **The same scripts.** Both code questions in the trading benchmark passed
+  the same text checks before and after: the SDK client, the API key read from
+  the environment, the SDK's own indicators, and no hand-written HTTP calls.
+- The first request for code in a conversation takes one extra step to read the
+  guide. A chat still comes out ahead while fewer than about one question in
+  seven asks for code.
+- Voice chats are not taught the SDK at all, since they never speak code.
+
+### Agent: a slow web page no longer switches Claude Code off
+
+When Claude Code's web fetch waited more than 30 seconds for a page, OpenAlgo
+read Claude Code's "still working" signal as a forbidden tool. It stopped the
+reply with "Claude Code used one of its own tools, which OpenAlgo does not
+allow" and switched Claude Code off until you turned it back on. Pages that
+stall automated readers, such as nseindia.com, set it off. That signal is now
+recognised for web fetches and web searches the chat is allowed to make.
+
+### Agent: Claude Code chats send about a third fewer tokens
+
+A chat on the Claude Code engine no longer sends every OpenAlgo tool's full
+description with each request. The tools most questions need (quotes, history,
+positions, holdings, funds, the order book, placing an order) go in full; the
+rest go by name, and Claude Code looks one up when a question needs it.
+
+- **About a third fewer input tokens** per question across the trading
+  benchmark, with the same answers. Most of what is saved is input Claude had
+  cached, which counts for about a tenth as much, so a typical question costs
+  about 15% less of your Claude plan. Each request also leaves about 12,000
+  more tokens of the model's context for the conversation itself.
+- **Answers about as quick as before** for everyday questions. A question that
+  needs a less common tool, such as the option chain, takes one short lookup
+  first.
+- **Still confined.** The lookup reaches only OpenAlgo's tools for that chat,
+  never Claude Code's own, and every turn still checks that Claude Code has
+  nothing else. The safety Test runs with the lookup on; a pass you already
+  have stays valid. Nothing to configure.
+- Codex is unchanged: its current version has no tool lookup.
+
+### Agent: a trading benchmark for models and engines
+
+A developer can now measure how well a model or an engine answers a trader,
+and see whether a change made it better. It is for people working on OpenAlgo;
+nothing changes in the app.
+
+- **Sixteen questions in trader words**: a quote, the day's move, a 52-week
+  range, RSI, unrealised P&L, the worst holding, a rejected order, the strike
+  with the most open interest, a symbol that does not exist, a buy that must
+  ask for approval and a question that must place nothing.
+- **A fixed market**, so every run sees the same prices and no broker is
+  touched. Each answer is scored on the numbers it states, the tools it called,
+  how many calls it took, its tokens and its time.
+- **Run it** with `python -m evals.trading.run --engine claude_code`,
+  `--api KIND/MODEL` or `--compare` on two reports. See
+  `evals/trading/README.md`.
+
 ### Agent: LiteLLM 1.112.2 and newer models; filelock security fixes
 
 LiteLLM moves from 1.110.1 to 1.112.2. Nothing to configure: models you have

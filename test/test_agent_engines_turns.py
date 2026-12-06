@@ -22,7 +22,7 @@ import sys
 import threading
 import time
 import uuid
-from datetime import date, datetime
+from datetime import date
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -832,9 +832,13 @@ class TestBridgeTurns:
         play(request(bridge=mounted))
 
         (dump,) = turns(engines.home)
-        entry = {**mounted.mcp_server, "env": ["OA_BRIDGE_ADDR", "OA_BRIDGE_TOKEN"]}
+        entry = {
+            **mounted.mcp_server,
+            "env": ["OA_BRIDGE_ADDR", "OA_BRIDGE_TOKEN"],
+            "alwaysLoad": True,
+        }
         assert dump["mcp_config"] == {"mcpServers": {mounted.name: entry}}
-        assert dump["allowed_tools"] == list(mounted.allowed_tools)
+        assert dump["allowed_tools"] == [*mounted.allowed_tools, "ToolSearch"]
         assert "MCP_TOOL_TIMEOUT" in dump["env_names"]
         assert "ENABLE_TOOL_SEARCH" in dump["env_names"]
 
@@ -1406,7 +1410,7 @@ class TestClaim:
 
 class TestPrompt:
     def test_the_engine_prompt_has_no_tool_sections_and_says_so(self):
-        text_ = prompts.build_engine_system_prompt(now=datetime(2026, 12, 4, 10, 0))
+        text_ = prompts.build_engine_system_prompt()
 
         assert text_.startswith(prompts.DATA_NOT_INSTRUCTIONS.title)
         assert "you have no tools at all" in text_
@@ -1416,7 +1420,7 @@ class TestPrompt:
             )
             assert section.title not in text_, key
         assert prompts.CHAT_SURFACE_SECTION.body.strip() not in text_
-        assert "RIGHT NOW" in text_ and "Trading is" not in text_
+        assert "RIGHT NOW" not in text_ and "Trading is" not in text_
         assert chr(0x2014) not in text_ and chr(0x2013) not in text_
 
     def test_an_operator_override_keeps_the_rule_and_the_no_tools_line(self):
@@ -1433,20 +1437,21 @@ class TestPrompt:
     def test_an_operator_prompt_that_fills_the_budget_keeps_the_session_rule(
         self, read_tools, rule
     ):
-        now = datetime(2026, 12, 4, 10, 0)
         budget = 40_000
         separator = "\n\n"
-        volatile = prompts.volatile_section(now=now)
-        assert volatile is not None
-        security_rules = separator.join((prompts.DATA_NOT_INSTRUCTIONS.render(), volatile.render()))
-        room = budget - len(security_rules) - len(separator)
+        pinned = (
+            prompts.DATA_NOT_INSTRUCTIONS,
+            prompts.engine_runtime_section(read_tools=read_tools),
+        )
+        room = budget - sum(len(section.render()) + len(separator) for section in pinned)
 
-        for size in (room - 400, room - 1, room):
+        for size in (room - 400, room - 1, room, room + 1):
             text_ = prompts.build_engine_system_prompt(
-                now=now, override="x" * size, max_chars=budget, read_tools=read_tools
+                override="x" * size, max_chars=budget, read_tools=read_tools
             )
             assert rule in text_, size
             assert len(text_) <= budget
+            assert (("x" * size) in text_) is (size <= room), size
 
     def test_an_engine_with_no_tools_is_taught_the_sdk_but_not_told_to_use_tools(self):
         tool_rule = "**To answer a question, use your tools.**"
@@ -1463,7 +1468,8 @@ class TestPrompt:
 
         assert "**To answer a question, use OpenAlgo's tools.**" in engine
         assert "You have no tools in this chat" not in engine
-        assert "from openalgo import api" in engine and "from openalgo import ta" in engine
+        assert f"Call `{prompts.SDK_GUIDE_TOOL}`" in engine
+        assert "from openalgo import ta" not in engine
         assert "You have no order tools" in engine
 
     def test_an_engine_is_not_told_its_tools_run_in_its_own_process(self):
@@ -1673,6 +1679,49 @@ class TestWebTools:
 
         line = {"type": "tool_progress", "tool_use_id": "toolu_w", "tool_name": "WebFetch"}
         assert stream.on_line(self._line(line)).violation is None
+
+    @staticmethod
+    def _heartbeat(call_id: str = "toolu_w", tool: str = "WebFetch") -> dict:
+        """Claude Code 2.1.337's line for a WebFetch still waiting on its page after 30 s."""
+        return {
+            "type": "tool_progress",
+            "tool_use_id": f"{call_id}-heartbeat-0",
+            "tool_name": tool,
+            "parent_tool_use_id": call_id,
+            "elapsed_time_seconds": 30,
+            "heartbeat": True,
+            "session_id": "e28d1997-be1b-405b-9e44-f1c8db2c913a",
+            "uuid": "e760b4c8-9a25-46b8-b065-fc050336e4ce",
+            "written_at": "2026-12-06T00:13:25.277Z",
+        }
+
+    def test_a_heartbeat_for_a_slow_web_fetch_is_not_a_subagent(self):
+        stream = self._stream()
+        stream.on_line(self._init(["WebSearch", "WebFetch"]))
+        self._web_call(stream)
+
+        step = stream.on_line(self._line(self._heartbeat()))
+
+        assert step.violation is None and not step.frames
+
+    @pytest.mark.parametrize(
+        "change",
+        [
+            {"tool_name": "Bash"},
+            {"parent_tool_use_id": "toolu_x", "tool_use_id": "toolu_x-heartbeat-0"},
+            {"tool_use_id": "toolu_w-other-0"},
+            {"heartbeat": False},
+        ],
+        ids=["own tool", "unknown call", "own id", "not a heartbeat"],
+    )
+    def test_anything_else_naming_a_web_call_as_its_parent_is_a_subagent(self, change):
+        stream = self._stream()
+        stream.on_line(self._init(["WebSearch", "WebFetch"]))
+        self._web_call(stream)
+
+        step = stream.on_line(self._line({**self._heartbeat(), **change}))
+
+        assert step.violation is not None and step.violation.reason == "subagent"
 
 
 ENGINE_MODULES = sorted(

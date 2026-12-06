@@ -20,9 +20,9 @@ CLI from reading or writing its memory files around the turn. A turn with no
 bridge has no tools at all.
 
 Security invariant: the ``init`` line must list exactly the bridge's tools, and
-the turn's web tools if it has them, and the bridge as the only MCP server,
-connected, and after it only text and thinking content blocks and bridge and
-web tool calls with their results may appear.
+the turn's web tools if it has them and its tool lookup, and the bridge as the
+only MCP server, connected, and after it only text and thinking content blocks
+and bridge, web and lookup tool calls with their results may appear.
 Any other block, and any hook, background task or agent, slash command, MCP,
 tool, permission, file or memory event, is a
 :class:`~services.agent.engines.turn.Violation`; ``bridge_calls.classify_call``
@@ -47,7 +47,7 @@ from services.agent.engines import bridge_calls, egress, procs
 from services.agent.engines.lines import decode_object
 from services.agent.engines.procs import write_private
 from services.agent.engines.spec import EngineSpec
-from services.agent.engines.turn import Step, TurnRequest, Violation
+from services.agent.engines.turn import BridgeMount, Step, TurnRequest, Violation
 from services.agent.error_messages import trader_message
 from services.agent.frames import (
     BILLING_ENGINE,
@@ -70,6 +70,10 @@ from utils.logging import get_logger
 logger = get_logger(__name__)
 
 MCP_FILE = "mcp.json"
+#: In ``mcp.json``, a server Claude Code connects before the first request and
+#: whose tools it sends whole unless a tool's own ``_meta`` mark defers it. With
+#: tool search on and no such flag, 2.1.337 defers every tool of the server.
+ALWAYS_LOAD = "alwaysLoad"
 SETTINGS_FILE = "settings.json"
 SYSTEM_FILE = "system.md"
 
@@ -172,6 +176,7 @@ def turn_args(
     session_id: str,
     allowed_tools: Sequence[str] = (),
     web_tools: Sequence[str] = (),
+    lookup_tools: Sequence[str] = (),
 ) -> list[str]:
     """Every argument after the program, for one turn.
 
@@ -181,8 +186,9 @@ def turn_args(
         session_id: The new session's id, used when the turn resumes none.
         allowed_tools: The bridge's tools as the CLI names them; each runs
             without a permission prompt, and nothing else is allowed.
-        web_tools: The built-in web tools the turn has; the only built-in
-            tools turned on, and allowed like the bridge's.
+        web_tools: The built-in web tools the turn has; with ``lookup_tools``
+            the only built-in tools turned on, and allowed like the bridge's.
+        lookup_tools: The built-in tool lookup, for a turn with the bridge.
     """
     args = [
         "-p",
@@ -195,14 +201,14 @@ def turn_args(
         "--permission-mode",
         "default",
         "--tools",
-        ",".join(web_tools),
+        ",".join((*lookup_tools, *web_tools)),
         "--disable-slash-commands",
         "--include-hook-events",
         "--strict-mcp-config",
         "--mcp-config",
         str(run_folder / MCP_FILE),
     ]
-    allowed = [*allowed_tools, *web_tools]
+    allowed = [*allowed_tools, *lookup_tools, *web_tools]
     if allowed:
         args += ["--allowedTools", ",".join(allowed)]
     args += [
@@ -217,7 +223,10 @@ def turn_args(
     if effort:
         args += ["--effort", effort]
     if request.session_id:
-        args += ["--resume", request.session_id]
+        # Claude Code 2.1.267 and later answer a resumed session with the system
+        # prompt of its first turn unless this is off (checked on 2.1.337), so
+        # trading, analyzer mode and the web would stay as they were then.
+        args += ["--resume", request.session_id, "--system-prompt-snapshot", "off"]
     else:
         args += ["--session-id", session_id]
     return args
@@ -358,6 +367,7 @@ class ClaudeStream:
         self._request = request
         self._bridge = request.bridge
         self._web = spec.confinement.web_tools if request.web else ()
+        self._lookup = spec.confinement.lookup_tools if request.bridge is not None else ()
         self._resuming = request.session_id is not None
         self._session_id = request.session_id or str(uuid.uuid4())
         self._reported = request.session_id
@@ -375,6 +385,8 @@ class ClaudeStream:
         self._calls: dict[str, tuple[str, float]] = {}
         self._call_ids: set[str] = set()
         self._web_ids: set[str] = set()
+        #: Lookup calls started; they show no step.
+        self._lookup_ids: set[str] = set()
         #: Calls named under the bridge for a tool it does not offer this turn.
         self._not_offered: set[str] = set()
         #: Content block indexes of bridge and web calls in the message streaming now.
@@ -382,7 +394,7 @@ class ClaudeStream:
 
     def launch(self, run_folder: Path, env: MutableMapping[str, str]) -> list[str]:
         bridge = self._bridge
-        servers = {} if bridge is None else {bridge.name: bridge.mcp_server}
+        servers = {} if bridge is None else {bridge.name: self._server_entry(bridge)}
         write_private(run_folder / MCP_FILE, json.dumps({"mcpServers": servers}))
         write_private(
             run_folder / SETTINGS_FILE,
@@ -396,6 +408,7 @@ class ClaudeStream:
             session_id=self._session_id,
             allowed_tools=bridge.allowed_tools if bridge is not None else (),
             web_tools=self._web,
+            lookup_tools=self._lookup,
         )
 
     def opening(self) -> list[bytes]:
@@ -449,7 +462,7 @@ class ClaudeStream:
 
     def _read(self, message: dict[str, Any]) -> Step:
         if message.get("parent_tool_use_id"):
-            if self._bridge_heartbeat(message):
+            if self._heartbeat(message):
                 return Step()
             return Step(violation=Violation("subagent"))
         kind = message.get("type")
@@ -467,28 +480,35 @@ class ClaudeStream:
             return self._result(message)
         return Step()
 
-    def _bridge_heartbeat(self, message: Mapping[str, Any]) -> bool:
-        """Whether a line is Claude Code's heartbeat for one of this turn's bridge calls.
+    def _heartbeat(self, message: Mapping[str, Any]) -> bool:
+        """Whether a line is Claude Code's heartbeat for one of this turn's bridge or web calls.
 
         Claude Code 2.1.336 writes a ``tool_progress`` line with ``heartbeat``
         true every 30 s while an MCP call runs, with the call as its
         ``parent_tool_use_id`` and ``<call id>-heartbeat-<n>`` as its own id.
+        2.1.337 writes the same line for a WebFetch still waiting on its page.
         """
         parent = message.get("parent_tool_use_id")
         own_id = message.get("tool_use_id")
-        return (
+        if not (
             message.get("type") == "tool_progress"
             and message.get("heartbeat") is True
             and isinstance(parent, str)
-            and parent in self._call_ids
             and isinstance(own_id, str)
             and own_id.startswith(f"{parent}-heartbeat-")
-            and bridge_calls.classify_call(message.get("tool_name"), self._bridge)
-            is not bridge_calls.CallClass.OWN
-        )
+        ):
+            return False
+        name = message.get("tool_name")
+        if parent in self._web_ids:
+            return bridge_calls.classify_call(name, self._bridge, web=self._web) is (
+                bridge_calls.CallClass.WEB
+            )
+        if parent in self._call_ids:
+            return bridge_calls.classify_call(name, self._bridge) is not bridge_calls.CallClass.OWN
+        return False
 
     def _tool_line(self, kind: str, message: Mapping[str, Any]) -> Step:
-        """A tool's progress or summary line: allowed only about bridge and web calls."""
+        """A tool's progress or summary line: allowed only about bridge, web and lookup calls."""
         ids: object = None
         if kind == "tool_progress":
             ids = [message.get("tool_use_id")]
@@ -497,7 +517,10 @@ class ClaudeStream:
         if (
             isinstance(ids, list)
             and ids
-            and all(isinstance(item, str) and item in self._call_ids for item in ids)
+            and all(
+                isinstance(item, str) and (item in self._call_ids or item in self._lookup_ids)
+                for item in ids
+            )
         ):
             return Step()
         return Step(violation=Violation(kind, tool_names([message.get("tool_name")])))
@@ -540,6 +563,12 @@ class ClaudeStream:
         """
         return message.get("tool_name") in self._web and message.get("tool_use_id") in self._web_ids
 
+    def _server_entry(self, bridge: BridgeMount) -> dict[str, Any]:
+        entry = dict(bridge.mcp_server)
+        if self._lookup:
+            entry[ALWAYS_LOAD] = True
+        return entry
+
     def _launch_check(self, tools: object, servers: object) -> Step | None:
         """The ``init`` report against the mount: a breach, a refusal, or None when it holds.
 
@@ -553,7 +582,7 @@ class ClaudeStream:
         if not isinstance(servers, list):
             return Step(violation=Violation("init_mcp"))
         listed = _names_of(tools)
-        names = [name for name in listed if name not in self._web]
+        names = [name for name in listed if name not in self._web and name not in self._lookup]
         own = [name for name in names if not bridge_calls.is_bridge_call(name, self._bridge)]
         if own:
             return Step(violation=Violation("init_tools", tool_names(own)))
@@ -591,7 +620,9 @@ class ClaudeStream:
     def _call_class(self, block: Mapping[str, Any]) -> bridge_calls.CallClass:
         if block.get("type") != "tool_use":
             return bridge_calls.CallClass.OWN
-        return bridge_calls.classify_call(block.get("name"), self._bridge, web=self._web)
+        return bridge_calls.classify_call(
+            block.get("name"), self._bridge, web=self._web, lookup=self._lookup
+        )
 
     def _is_allowed_block(self, block: Mapping[str, Any]) -> bool:
         return self._call_class(block) is not bridge_calls.CallClass.OWN
@@ -683,10 +714,13 @@ class ClaudeStream:
 
     def _tool_start(self, call_id: str, block: Mapping[str, Any]) -> ToolStart | None:
         """``tool_start`` once per call id: a bridge call with its prefix stripped, a web
-        call under its shown name with its query or address."""
+        call under its shown name with its query or address, a lookup call none."""
         bridge = self._bridge
         kind = self._call_class(block)
         if kind is bridge_calls.CallClass.OWN or call_id in self._call_ids:
+            return None
+        if kind is bridge_calls.CallClass.LOOKUP:
+            self._lookup_ids.add(call_id)
             return None
         qualified = str(block.get("name"))
         given = block.get("input")
@@ -719,6 +753,8 @@ class ClaudeStream:
             if kind != "tool_result":
                 continue
             call_id = block.get("tool_use_id")
+            if isinstance(call_id, str) and call_id in self._lookup_ids:
+                continue
             call = self._calls.pop(call_id, None) if isinstance(call_id, str) else None
             if call is None or not isinstance(call_id, str):
                 return Step(violation=Violation("tool_result"))

@@ -125,6 +125,7 @@ jobs:
             test/test_charges_api.py \
             test/test_agent_engines_discovery.py \
             test/test_agent_engines_procs.py \
+            test/test_agent_engines_fakes.py \
             test/test_agent_engines_status.py \
             test/test_agent_engines_device_login.py \
             test/test_agent_engines_routes.py \
@@ -143,6 +144,7 @@ jobs:
             test/test_agent_chatgpt_oauth.py \
             test/test_agent_chatgpt_wiring.py \
             test/test_agent_litellm_tokenizers.py \
+            test/test_eval_trading.py \
             test/test_chatgpt_sign_in_tool.py \
             test/test_agent_litellm_import_race.py \
             test/test_migrate_chatgpt_plan_sign_in.py \
@@ -155,6 +157,8 @@ jobs:
             test/test_attribution_names.py \
             test/test_agent_vault.py \
             test/test_agent_compaction.py \
+            test/test_agent_turn_route.py \
+            test/test_agent_prompt_size.py \
             -v --timeout=60
 
   # The web server launcher, booted for real. install/openalgo-gunicorn.sh is
@@ -382,6 +386,7 @@ jobs:
           test/test_gthread_agent_mcp_store.py
           test/test_agent_engines_discovery.py
           test/test_agent_engines_procs.py
+          test/test_agent_engines_fakes.py
           test/test_agent_engines_status.py
           test/test_agent_engines_device_login.py
           test/test_agent_engines_routes.py
@@ -399,6 +404,7 @@ jobs:
           test/test_agent_chatgpt_oauth.py
           test/test_agent_chatgpt_wiring.py
           test/test_agent_litellm_tokenizers.py
+          test/test_eval_trading.py
           test/test_chatgpt_sign_in_tool.py
           test/test_migrate_chatgpt_plan_sign_in.py
           test/test_agent_mcp_connectors.py
@@ -408,6 +414,7 @@ jobs:
           test/test_migrate_agent_mcp_connectors.py
           test/test_agent_vault.py
           test/test_agent_compaction.py
+          test/test_agent_turn_route.py
           -o addopts="" --timeout=120 -rs
 
   # Frontend linting
