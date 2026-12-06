@@ -7,7 +7,7 @@
  * store lacks can be downloaded from the broker into Historify (Upstox or Dhan).
  */
 
-import { useEffect, useInsertionEffect, useRef, useState } from 'react'
+import { useEffect, useId, useInsertionEffect, useRef, useState } from 'react'
 import { deltaSpreadsApi, type PastPair, type PastPickResponse } from '@/api/delta-spreads'
 import { expired, spreadFormula } from '@/lib/trading/deltaSpread'
 
@@ -46,7 +46,8 @@ type Download = { expiry: string; done: number; total: number }
 const WARN = 'var(--color-amber-500)'
 
 /** Profit of one lot through the day: shaded above and below zero, with its times. */
-function PnlLine({ points }: { points: { t: number; pnl: number }[] }) {
+export function PnlLine({ points }: { points: { t: number; pnl: number }[] }) {
+  const clip = useId()
   if (points.length < 2) return null
   const w = 280
   const h = 56
@@ -69,15 +70,25 @@ function PnlLine({ points }: { points: { t: number; pnl: number }[] }) {
         aria-label={`Profit of one lot from ${clock(points[0].t)} to ${clock(points[points.length - 1].t)}`}
       >
         <defs>
-          <clipPath id="oa-past-above">
+          <clipPath id={`${clip}a`}>
             <rect x={0} y={0} width={w} height={zero} />
           </clipPath>
-          <clipPath id="oa-past-below">
+          <clipPath id={`${clip}b`}>
             <rect x={0} y={zero} width={w} height={h - zero} />
           </clipPath>
         </defs>
-        <path d={area} fill={PROFIT} fillOpacity={0.12} clipPath="url(#oa-past-above)" />
-        <path d={area} fill={LOSS} fillOpacity={0.12} clipPath="url(#oa-past-below)" />
+        <path
+          d={area}
+          fill={PROFIT}
+          fillOpacity={0.12}
+          clipPath={`url(#${CSS.escape(`${clip}a`)})`}
+        />
+        <path
+          d={area}
+          fill={LOSS}
+          fillOpacity={0.12}
+          clipPath={`url(#${CSS.escape(`${clip}b`)})`}
+        />
         <line
           x1={0}
           x2={w}

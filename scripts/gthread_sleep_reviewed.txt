@@ -27,3 +27,4 @@ services/agent/stream.py::_pump  # benign: under gthread at most 6 agent streams
 # --- Short bounded waits on a request thread -------------------------------
 services/openscript_commands.py::_across_processes  # benign: polls a non-blocking lock on the OpenScript command file every 10 ms for at most 2 s, holding no other lock; a change holds it for milliseconds, so a Stop waits only behind another process's change
 database/historify_db.py::get_connection  # benign: only on a failed DuckDB open, at most 0.5 s then 1.0 s; the lock exists so two opens in this process never race for the file
+services/delta_spread_service.py::_filled  # benign: polls the broker every 0.5 s for at most FILL_WAIT_SECONDS (6 s) for one leg of a Delta spreads place or exit; the per-spread lock it runs under is only ever taken non-blocking (a second request is refused at once), and holding it through the wait is what stops a duplicate order
