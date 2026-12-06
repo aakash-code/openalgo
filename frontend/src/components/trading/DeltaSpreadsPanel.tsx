@@ -8,8 +8,9 @@
  *   09:15 (and 09:20), priced live, with Place (hedge bought first) and Chart.
  *
  * Every order is a confirmed click; the confirm says Sandbox or Live and the
- * money at risk. Profit and loss colours come from the theme's profit and loss
- * tokens, so live light, live dark and Sandbox all read correctly.
+ * money at risk. Profit and loss use the green and red the terminal uses for
+ * gains elsewhere, through Tailwind's colour variables (see tokens.test.ts for
+ * why the raw theme tokens cannot be wrapped in hsl()).
  */
 
 import { RefreshCw, Settings2 } from 'lucide-react'
@@ -34,6 +35,7 @@ import { spreadFormula } from '@/lib/trading/deltaSpread'
 import { cn } from '@/lib/utils'
 import { useThemeStore } from '@/stores/themeStore'
 import { showToast } from '@/utils/toast'
+import { DeltaSpreadsPast } from './DeltaSpreadsPast'
 import { PANEL_HEADER, PanelShell } from './panelShell'
 
 const UNDERLYINGS = ['NIFTY', 'BANKNIFTY', 'FINNIFTY', 'MIDCPNIFTY', 'SENSEX', 'BANKEX'] as const
@@ -42,8 +44,8 @@ const MAX_LOTS = 50
 const REFRESH_MS = 30_000
 const POSITIONS_MS = 15_000
 
-const PROFIT = 'hsl(var(--profit))'
-const LOSS = 'hsl(var(--loss))'
+const PROFIT = 'var(--color-green-500)'
+const LOSS = 'var(--color-red-500)'
 
 const fmt = (n?: number | null, d = 2) =>
   n == null || !Number.isFinite(n)
@@ -570,6 +572,7 @@ function useDeltaSpreads(apiKey: string, underlying: string) {
 
 export function DeltaSpreadsPanel({ apiKey, onChart, onChartBoth }: PanelProps) {
   const [underlying, setUnderlying] = useState<string>('NIFTY')
+  const [mode, setMode] = useState<'live' | 'past'>('live')
   /** Which spread formula was last sent to which chart, so the button can say so. */
   const [charted, setCharted] = useState<Record<string, string>>({})
   const {
@@ -675,89 +678,124 @@ export function DeltaSpreadsPanel({ apiKey, onChart, onChartBoth }: PanelProps) 
         </Popover>
       </div>
 
-      <div className="min-h-0 flex-1 overflow-y-auto">
-        {data && (
-          <div className="flex items-center gap-1.5 border-b px-2 py-1 text-[11px] text-muted-foreground tabular-nums">
-            <span
-              className="h-1.5 w-1.5 shrink-0 rounded-full"
-              style={{ backgroundColor: isConnected ? PROFIT : 'hsl(var(--muted-foreground))' }}
-              title={
-                isConnected
-                  ? 'Prices are live'
-                  : 'Prices as of the pick; the live feed is not connected'
-              }
-            />
-            <span>
-              {data.expiry} · spot {fmt(data.spot)} · picked {data.picked_at}
-              {data.reason === 'manual'
-                ? ' (re-pick)'
-                : data.reason === '09:15' || data.reason === '09:20'
-                  ? ' (auto)'
-                  : ''}
-            </span>
-          </div>
-        )}
+      <div role="tablist" aria-label="Delta spreads view" className="flex border-b text-[12px]">
+        {(
+          [
+            ['live', 'Live'],
+            ['past', 'Past day'],
+          ] as const
+        ).map(([m, label]) => (
+          <button
+            key={m}
+            type="button"
+            role="tab"
+            aria-selected={mode === m}
+            onClick={() => setMode(m)}
+            className={cn(
+              'h-7 flex-1 border-b-2 border-transparent text-muted-foreground hover:text-foreground',
+              mode === m && 'border-primary font-medium text-foreground'
+            )}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
 
-        {priced.length > 0 && (
+      <div className="min-h-0 flex-1 overflow-y-auto">
+        {mode === 'past' ? (
+          <DeltaSpreadsPast apiKey={apiKey} underlying={underlying} onChart={chartOne} />
+        ) : (
           <>
+            {data && (
+              <div className="flex items-center gap-1.5 border-b px-2 py-1 text-[11px] text-muted-foreground tabular-nums">
+                <span
+                  className="h-1.5 w-1.5 shrink-0 rounded-full"
+                  style={{ backgroundColor: isConnected ? PROFIT : 'var(--color-muted-foreground)' }}
+                  title={
+                    isConnected
+                      ? 'Prices are live'
+                      : 'Prices as of the pick; the live feed is not connected'
+                  }
+                />
+                <span>
+                  {data.expiry} · spot {fmt(data.spot)} · picked {data.picked_at}
+                  {data.reason === 'manual'
+                    ? ' (re-pick)'
+                    : data.reason === '09:15' || data.reason === '09:20'
+                      ? ' (auto)'
+                      : ''}
+                </span>
+              </div>
+            )}
+
+            {priced.length > 0 && (
+              <>
+                <SectionTitle
+                  right={
+                    <span className="normal-case tracking-normal tabular-nums">
+                      <span
+                        className="font-semibold"
+                        style={{ color: totalPnl >= 0 ? PROFIT : LOSS }}
+                      >
+                        {money(totalPnl)}
+                      </span>
+                      <span className="text-muted-foreground">
+                        {' '}
+                        · max loss {fmt(totalMaxLoss, 0)}
+                      </span>
+                    </span>
+                  }
+                >
+                  Positions
+                </SectionTitle>
+                {priced.map((sp) => (
+                  <PositionRow
+                    key={`${sp.short.symbol}-${sp.hedge.symbol}`}
+                    sp={sp}
+                    flipTo={sp.side === 'CE' ? pe : ce}
+                    charted={charted[formulaOf(sp)]}
+                    onExit={() => exitSide(sp.side)}
+                    onFlip={() => flipSide(sp.side)}
+                    onChart={() => chartOne(formulaOf(sp))}
+                  />
+                ))}
+              </>
+            )}
+
             <SectionTitle
               right={
-                <span className="normal-case tracking-normal tabular-nums">
-                  <span className="font-semibold" style={{ color: totalPnl >= 0 ? PROFIT : LOSS }}>
-                    {money(totalPnl)}
-                  </span>
-                  <span className="text-muted-foreground"> · max loss {fmt(totalMaxLoss, 0)}</span>
-                </span>
+                data && (
+                  <button
+                    type="button"
+                    className="normal-case tracking-normal text-foreground hover:underline disabled:opacity-50"
+                    disabled={data.pairs.some((p) => p.status !== 'ready')}
+                    onClick={chartBoth}
+                  >
+                    Chart both
+                  </button>
+                )
               }
             >
-              Positions
+              Today's picks
             </SectionTitle>
-            {priced.map((sp) => (
-              <PositionRow
-                key={`${sp.short.symbol}-${sp.hedge.symbol}`}
-                sp={sp}
-                flipTo={sp.side === 'CE' ? pe : ce}
-                charted={charted[formulaOf(sp)]}
-                onExit={() => exitSide(sp.side)}
-                onFlip={() => flipSide(sp.side)}
-                onChart={() => chartOne(formulaOf(sp))}
+            {error && <div className="px-2 py-2 text-[12px] text-destructive">{error}</div>}
+            {!data && !error && (
+              <div className="px-2 py-3 text-[12px] text-muted-foreground">
+                Reading the {underlying} option chain...
+              </div>
+            )}
+            {data?.pairs.map((p) => (
+              <PickCard
+                key={p.side}
+                pair={p}
+                live={live}
+                charted={charted[spreadFormula(p, data.exchange) ?? '']}
+                onPlace={(lots) => place(p.side, lots)}
+                onChart={() => chartOne(spreadFormula(p, data.exchange))}
               />
             ))}
           </>
         )}
-
-        <SectionTitle
-          right={
-            data && (
-              <button
-                type="button"
-                className="normal-case tracking-normal text-foreground hover:underline disabled:opacity-50"
-                disabled={data.pairs.some((p) => p.status !== 'ready')}
-                onClick={chartBoth}
-              >
-                Chart both
-              </button>
-            )
-          }
-        >
-          Today's picks
-        </SectionTitle>
-        {error && <div className="px-2 py-2 text-[12px] text-destructive">{error}</div>}
-        {!data && !error && (
-          <div className="px-2 py-3 text-[12px] text-muted-foreground">
-            Reading the {underlying} option chain...
-          </div>
-        )}
-        {data?.pairs.map((p) => (
-          <PickCard
-            key={p.side}
-            pair={p}
-            live={live}
-            charted={charted[spreadFormula(p, data.exchange) ?? '']}
-            onPlace={(lots) => place(p.side, lots)}
-            onChart={() => chartOne(spreadFormula(p, data.exchange))}
-          />
-        ))}
       </div>
     </PanelShell>
   )

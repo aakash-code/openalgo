@@ -8,6 +8,11 @@ One endpoint, an "action" field:
   positions the open credit spreads of the underlying, from the position book
   exit      close every open spread of one side, short first
   flip      exit one side, then open the other side for the same lots
+  history_days  past days with stored option prices, newest first
+  history   the spreads the live rules would have picked on a past day and time
+            ("date" YYYY-MM-DD, "time" HH:MM, default 09:20), each replayed to 15:25
+  history_download  fetch that day's expiry from the broker into Historify (Upstox or Dhan)
+  history_download_status  progress of that download ("job_id")
 """
 
 import os
@@ -17,12 +22,25 @@ from flask_restx import Namespace, Resource
 
 from database.auth_db import verify_api_key
 from limiter import limiter
+from services import delta_spread_history_service as past
 from services import delta_spread_service as svc
 from utils.logging import get_logger
 
 API_RATE_LIMIT = os.getenv("API_RATE_LIMIT", "10 per second")
 ORDER_RATE_LIMIT = os.getenv("ORDER_RATE_LIMIT", "10 per second")
-ACTIONS = ("get", "repick", "settings", "place", "positions", "exit", "flip")
+ACTIONS = (
+    "get",
+    "repick",
+    "settings",
+    "place",
+    "positions",
+    "exit",
+    "flip",
+    "history_days",
+    "history",
+    "history_download",
+    "history_download_status",
+)
 ORDER_ACTIONS = ("place", "exit", "flip")
 
 api = Namespace("deltaspreads", description="Delta-picked call and put credit spreads for the day")
@@ -63,6 +81,16 @@ class DeltaSpreads(Resource):
                     svc.set_repick_at_920(bool(data["repick_at_920"]))
                 return _reply({"status": "success", "repick_at_920": svc.repick_at_920()}, 200)
             underlying = svc.normalise_underlying(data.get("underlying"))
+            if action == "history_days":
+                return _reply({"status": "success", "days": past.available_days(underlying)}, 200)
+            if action == "history":
+                return _reply(
+                    past.historical_pick(underlying, data.get("date"), data.get("time")), 200
+                )
+            if action == "history_download":
+                return _reply(past.start_download(api_key, underlying, data.get("date")), 200)
+            if action == "history_download_status":
+                return _reply(past.download_status(data.get("job_id")), 200)
             if action == "positions":
                 return _reply(
                     {"status": "success", "spreads": svc.open_spreads(api_key, underlying)}, 200
@@ -82,6 +110,9 @@ class DeltaSpreads(Resource):
                 force=action == "repick",
             )
             return _reply({**cur, "repick_at_920": svc.repick_at_920()}, 200)
+        except past.HistoryError as e:
+            body = {"status": "error", "message": e.message, "missing": e.missing}
+            return _reply(body, e.code)
         except svc.DeltaSpreadError as e:
             return _error(e.message, e.code)
         except Exception:

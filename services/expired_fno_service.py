@@ -1055,6 +1055,8 @@ def start_expired_fno_download(
     api_key: str,
     look_back: str = "6M",
     incremental: bool = True,
+    strike_range: tuple[float, float] | None = None,
+    fill_gaps: bool = False,
 ) -> tuple[bool, dict[str, Any], int]:
     """
     Phase 3: Create a download job and submit it to the shared thread executor.
@@ -1066,6 +1068,12 @@ def start_expired_fno_download(
         api_key: OpenAlgo API key
         look_back: Period to fetch ('1M','3M','6M','1Y','2Y','5Y')
         incremental: If True, only download candles newer than the last stored timestamp
+        strike_range: Fork option: (low, high) keeps only options struck inside it,
+            so a caller that needs strikes near one day's price spares the broker
+            allowance. Futures, which have no strike, are kept.
+        fill_gaps: Fork option: fetch each contract's whole range again, including
+            contracts already downloaded. Incremental mode fetches only bars after
+            the last stored one, so a missing day in the middle is never filled.
 
     Returns:
         Tuple of (success, response_data, status_code)
@@ -1094,7 +1102,7 @@ def start_expired_fno_download(
 
         if broker == "dhan":
             cfg, pending = _dhan_pending_contracts(
-                underlying, expiry_dates, contract_types, incremental
+                underlying, expiry_dates, contract_types, incremental or fill_gaps
             )
             if cfg is None:
                 return (
@@ -1115,8 +1123,14 @@ def start_expired_fno_download(
             # When incremental=True include already-downloaded contracts (for top-up)
             pending = get_pending_expired_fno_contracts(
                 upstox_key, expiry_dates, contract_types,
-                include_downloaded=incremental,
+                include_downloaded=incremental or fill_gaps,
             )
+        if strike_range is not None:
+            low, high = strike_range
+            pending = [
+                c for c in pending
+                if c.get("strike_price") is None or low <= float(c["strike_price"]) <= high
+            ]
         if not pending:
             return (
                 False,
@@ -1144,7 +1158,13 @@ def start_expired_fno_download(
         create_expired_fno_job(job_record)
 
         _get_executor().submit(
-            _process_expired_fno_job, job_id, auth_token, pending, look_back, incremental, broker
+            _process_expired_fno_job,
+            job_id,
+            auth_token,
+            pending,
+            look_back,
+            incremental and not fill_gaps,
+            broker,
         )
 
         return (

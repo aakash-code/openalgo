@@ -308,6 +308,65 @@ def get_history_from_db(
         return False, {"status": "error", "message": str(e)}, 500
 
 
+_FNO_EXPIRY = re.compile(r"^[A-Z&-]+?(\d{2}[A-Z]{3}\d{2})(?:\d+(?:\.\d+)?(?:CE|PE)|FUT)$")
+
+
+def _past_expiry(symbol: str) -> bool:
+    """True for a future or option whose expiry date is before today (IST)."""
+    m = _FNO_EXPIRY.match(symbol or "")
+    if not m:
+        return False
+    try:
+        expiry = datetime.strptime(m.group(1).title(), "%d%b%y").date()
+    except ValueError:
+        return False
+    return expiry < datetime.now(pytz.timezone("Asia/Kolkata")).date()
+
+
+def _expired_from_store(
+    symbol: str, exchange: str, interval: str, start_date: str, end_date: str
+) -> tuple[bool, dict[str, Any], int] | None:
+    """Stored bars of an expired contract, or None to carry on to the broker.
+
+    Only a future or option whose expiry has passed qualifies, so a live symbol
+    missing because the master contract is not loaded yet is never answered
+    with stored bars as if they were current.
+    """
+    exchange_upper = str(exchange).upper()
+    if exchange_upper not in VALID_EXCHANGES or not _past_expiry(symbol):
+        return None
+    if get_token(symbol, exchange_upper) is not None:
+        return None
+    ok, body, code = get_history_from_db(symbol, exchange_upper, interval, start_date, end_date)
+    if ok:
+        return ok, body, code
+    if str(interval).upper() != "D":
+        return None
+    # Expired contracts are stored as 1-minute bars only; a daily bar is built
+    # from them, stamped as Historify stamps its own: UTC midnight of the IST date.
+    ok, body, code = get_history_from_db(symbol, exchange_upper, "1m", start_date, end_date)
+    if not ok:
+        return None
+    return True, {**body, "data": _daily_from_minutes(body.get("data") or [])}, 200
+
+
+def _daily_from_minutes(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Daily bars from 1-minute bars, one per IST trading date."""
+    days: dict[int, dict[str, Any]] = {}
+    for r in sorted(rows, key=lambda r: r["timestamp"]):
+        key = (int(r["timestamp"]) + 19800) // 86400 * 86400
+        bar = days.get(key)
+        if bar is None:
+            days[key] = {**r, "timestamp": key}
+            continue
+        bar["high"] = max(bar["high"], r["high"])
+        bar["low"] = min(bar["low"], r["low"])
+        bar["close"] = r["close"]
+        bar["volume"] = (bar.get("volume") or 0) + (r.get("volume") or 0)
+        bar["oi"] = r.get("oi", bar.get("oi"))
+    return [days[k] for k in sorted(days)]
+
+
 def get_history_from_ticks(
     symbol: str, exchange: str, interval: str, start_date: str, end_date: str
 ) -> tuple[bool, dict[str, Any], int]:
@@ -525,6 +584,14 @@ def get_history(
         )
         if hit is not None:
             return hit
+
+    # Fork: an expired contract has left the master contract, so the broker path
+    # refuses it, yet Historify may still hold its bars (expired F&O downloads and
+    # the options store). Serve those instead of the refusal; a symbol Historify
+    # does not hold is refused exactly as before.
+    expired = _expired_from_store(symbol, exchange, interval, start_date, end_date)
+    if expired is not None:
+        return expired
 
     # Enforce 3 requests/second rate limit for broker history calls
     try:

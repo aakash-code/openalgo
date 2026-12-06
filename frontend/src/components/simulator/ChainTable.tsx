@@ -44,8 +44,8 @@ function TradeButtons({ onTrade, disabled }: { onTrade: (a: Action) => void; dis
           className={cn(
             'h-5 w-5 rounded border text-[10px] font-semibold disabled:opacity-30',
             a === 'BUY'
-              ? 'border-[hsl(var(--profit))] text-[hsl(var(--profit))]'
-              : 'border-[hsl(var(--loss))] text-[hsl(var(--loss))]'
+              ? 'border-green-500 text-green-500'
+              : 'border-red-500 text-red-500'
           )}
         >
           {a === 'BUY' ? 'B' : 'S'}
@@ -62,7 +62,7 @@ function Held({ lots }: { lots: number | undefined }) {
       title={`You hold ${Math.abs(lots)} lot${Math.abs(lots) > 1 ? 's' : ''} ${lots > 0 ? 'bought' : 'sold'}`}
       className="rounded px-1 text-[10px] font-semibold"
       style={{
-        color: lots > 0 ? 'hsl(var(--profit))' : 'hsl(var(--loss))',
+        color: lots > 0 ? 'var(--color-green-500)' : 'var(--color-red-500)',
         border: '1px solid currentColor',
       }}
     >

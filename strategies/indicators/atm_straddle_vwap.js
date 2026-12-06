@@ -66,14 +66,35 @@ export default function ({ registerIndicator, utcSecondsToZonedParts, zonedDayIn
     return Math.round(spot / gap) * gap
   }
 
-  // Strikes a day can need: every ATM the spot touched, plus one either side.
-  function strikesFor(bars, idx, gap) {
+  // The underlying's own price at a time. The chart may show something else
+  // (a spread, a future, an option), so ATM never comes from the chart's bars.
+  function spotAt(store, day, t) {
+    const rows = store.spot?.get(day)
+    if (!rows?.length || rows[0].time > t) return null
+    let lo = 0
+    let hi = rows.length - 1
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1
+      if (rows[mid].time <= t) lo = mid
+      else hi = mid - 1
+    }
+    return rows[lo].close
+  }
+
+  function underlyingExchange(settings) {
+    const root = String(settings.underlying || 'NIFTY').trim().toUpperCase()
+    return root === 'SENSEX' || root === 'BANKEX' ? 'BSE_INDEX' : 'NSE_INDEX'
+  }
+
+  // Strikes a day can need: every ATM the underlying touched, plus one either side.
+  function strikesFor(rows, gap) {
     let lo = Infinity
     let hi = -Infinity
-    for (const i of idx) {
-      lo = Math.min(lo, bars[i].low)
-      hi = Math.max(hi, bars[i].high)
+    for (const r of rows) {
+      lo = Math.min(lo, r.low)
+      hi = Math.max(hi, r.high)
     }
+    if (!Number.isFinite(lo)) return []
     const out = []
     for (let k = atm(lo, gap) - gap; k <= atm(hi, gap) + gap; k += gap) out.push(k)
     return out
@@ -141,10 +162,11 @@ export default function ({ registerIndicator, utcSecondsToZonedParts, zonedDayIn
         const lastOfDay = p === idx.length - 1 && day !== lastDay
         const isSq = tcM >= sqM || lastOfDay
         const entryOK = !settings.useCutoff || tcM <= cutM
-        const reqStrike = state === 1 ? posStrike : atm(bars[i].close, gap)
+        const spot = spotAt(store, day, t)
+        const reqStrike = state === 1 ? posStrike : spot == null ? null : atm(spot, gap)
         let straddle = null
         let sVwap = null
-        if (inSession) {
+        if (inSession && reqStrike != null) {
           const ce = legAt(symbolOf(settings, exp, reqStrike, 'CE'), t)
           const pe = legAt(symbolOf(settings, exp, reqStrike, 'PE'), t)
           if (ce && pe) {
@@ -255,6 +277,7 @@ export default function ({ registerIndicator, utcSecondsToZonedParts, zonedDayIn
       let stopped = false
       const store = ctx.store
       store.legs = store.legs ?? new Map()
+      store.spot = store.spot ?? new Map()
       store.rev = store.rev ?? 0
       // key -> { at: last request (s), fails: refusals in a row }
       const fetched = new Map()
@@ -276,13 +299,46 @@ export default function ({ registerIndicator, utcSecondsToZonedParts, zonedDayIn
         const today = zonedDayIndex(now, ZONE)
         const nowM = minuteOf(now)
         const marketOpen = nowM >= 9 * 60 + 15 && nowM <= 15 * 60 + 31
-        const spot = bars[bars.length - 1].close
+        const root = String(settings.underlying || 'NIFTY').trim().toUpperCase()
+        const uExchange = underlyingExchange(settings)
+        // The underlying first: its prices decide which strikes are needed.
+        const spotJobs = []
+        for (const { day, idx } of days) {
+          const from = bars[idx[0]].time
+          const to = bars[idx[idx.length - 1]].time + 3600
+          const key = `spot|${day}|${root}`
+          const f = fetched.get(key)
+          const live = day === lastDay && day === today && marketOpen
+          if (f && (f.fails ? f.fails >= 3 || now - f.at < 60 : !live || now - f.at < 20)) continue
+          fetched.set(key, { at: now, fails: f?.fails ?? 0 })
+          spotJobs.push(
+            ctx
+              .requestBars({ symbol: root, exchange: uExchange, interval, from, to, signal: ctx.signal })
+              .then((rows) => {
+                fetched.set(key, { at: now, fails: 0 })
+                if (!stopped && rows?.length) store.spot.set(day, [...rows].sort((a, b) => a.time - b.time))
+              })
+              .catch(() => {
+                fetched.set(key, { at: now, fails: (f?.fails ?? 0) + 1 })
+              })
+          )
+        }
+        if (spotJobs.length) {
+          busy = true
+          await Promise.all(spotJobs).finally(() => {
+            busy = false
+          })
+          if (stopped) return
+          store.rev += 1
+        }
         const jobs = []
         for (const { day, idx } of days) {
           const exp = expiryFor(day, settings)
           const from = bars[idx[0]].time
           const to = bars[idx[idx.length - 1]].time + 3600
-          for (const k of strikesFor(bars, idx, gap)) {
+          const spotRows = store.spot.get(day) ?? []
+          const spot = spotRows.length ? spotRows[spotRows.length - 1].close : null
+          for (const k of strikesFor(spotRows, gap)) {
             for (const side of ['CE', 'PE']) {
               const sym = symbolOf(settings, exp, k, side)
               const key = `${day}|${sym}`
@@ -293,7 +349,7 @@ export default function ({ registerIndicator, utcSecondsToZonedParts, zonedDayIn
                   // again after a minute, and give up after three refusals.
                   if (f.fails >= 3 || now - f.at < 60) continue
                 } else {
-                  const live = day === lastDay && day === today && marketOpen && Math.abs(k - spot) <= 2 * gap
+                  const live = day === lastDay && day === today && marketOpen && spot != null && Math.abs(k - spot) <= 2 * gap
                   if (!live || now - f.at < 20) continue
                 }
               }
@@ -319,11 +375,10 @@ export default function ({ registerIndicator, utcSecondsToZonedParts, zonedDayIn
           await Promise.all(jobs).finally(() => {
             busy = false
           })
-          if (!stopped) {
-            store.rev += 1
-            ctx.requestRecompute()
-          }
+          if (stopped) return
+          store.rev += 1
         }
+        if (jobs.length || spotJobs.length) ctx.requestRecompute()
       }
       void tick()
       const timer = setInterval(() => void tick(), 5000)

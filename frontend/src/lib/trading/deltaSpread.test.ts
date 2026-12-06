@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { DeltaPair } from '@/api/delta-spreads'
-import { spreadFormula } from './deltaSpread'
+import { expired, spreadFormula } from './deltaSpread'
 
 const leg = (symbol: string) => ({
   strike: 0,
@@ -27,5 +27,21 @@ describe('spreadFormula', () => {
   })
   it('is null while a side waits for prices', () => {
     expect(spreadFormula({ side: 'PE', name: 'Bull put', status: 'waiting' }, 'NFO')).toBeNull()
+  })
+})
+
+describe('a past spread can be charted only until its expiry', () => {
+  const today = new Date(2026, 11, 6, 10, 0)
+  it('treats an expiry before today as expired', () => {
+    expect(expired('21JUL26', today)).toBe(true)
+    expect(expired('01DEC26', today)).toBe(true)
+  })
+  it('keeps the expiry day and later chartable', () => {
+    expect(expired('06DEC26', today)).toBe(false)
+    expect(expired('08DEC26', today)).toBe(false)
+  })
+  it('does not disable on an expiry it cannot read', () => {
+    expect(expired('', today)).toBe(false)
+    expect(expired('31XYZ26', today)).toBe(false)
   })
 })

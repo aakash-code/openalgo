@@ -38,8 +38,8 @@ function Info({ label, value, tone }: { label: string; value: string; tone?: num
             tone === undefined || tone === 0
               ? undefined
               : tone > 0
-                ? 'hsl(var(--profit))'
-                : 'hsl(var(--loss))',
+                ? 'var(--color-green-500)'
+                : 'var(--color-red-500)',
         }}
       >
         {value}

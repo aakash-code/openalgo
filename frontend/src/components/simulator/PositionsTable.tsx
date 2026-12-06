@@ -22,7 +22,7 @@ function Pnl({ value, money }: { value: number; money: (n: number) => string }) 
   return (
     <span
       style={{
-        color: value > 0 ? 'hsl(var(--profit))' : value < 0 ? 'hsl(var(--loss))' : undefined,
+        color: value > 0 ? 'var(--color-green-500)' : value < 0 ? 'var(--color-red-500)' : undefined,
       }}
     >
       {money(value)}
@@ -92,7 +92,7 @@ function ExitControl({ leg, onExit }: { leg: SimLeg; onExit: (id: string, lots: 
       <button
         type="button"
         onClick={() => onExit(leg.id, n)}
-        className="rounded border border-[hsl(var(--loss))] px-1.5 text-[11px] text-[hsl(var(--loss))] hover:bg-[hsl(var(--loss))]/10"
+        className="rounded border border-red-500 px-1.5 text-[11px] text-red-500 hover:bg-red-500/10"
       >
         Exit
       </button>
@@ -153,7 +153,7 @@ export function PositionsTable({
                     <span
                       className="rounded px-1 text-[10px] font-semibold"
                       style={{
-                        color: leg.action === 'BUY' ? 'hsl(var(--profit))' : 'hsl(var(--loss))',
+                        color: leg.action === 'BUY' ? 'var(--color-green-500)' : 'var(--color-red-500)',
                         border: '1px solid currentColor',
                       }}
                     >
