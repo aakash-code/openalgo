@@ -1,6 +1,18 @@
+import pytest
+
 """The morning delta-spread picker on a fixed chain: right strikes, and opening-minute safeguards."""
 
 from services.delta_spread_service import build_pair
+
+
+@pytest.fixture(autouse=True)
+def _default_delta_targets(monkeypatch, tmp_path):
+    """Start from the shipped 0.55 / 0.20 targets, whatever this machine has saved."""
+    from services import delta_spread_service as live_svc
+
+    monkeypatch.setitem(live_svc._settings, "short_delta", live_svc.SHORT_DELTA)
+    monkeypatch.setitem(live_svc._settings, "hedge_delta", live_svc.HEDGE_DELTA)
+    monkeypatch.setattr(live_svc, "_store_path", lambda: tmp_path / "delta_spreads.json")
 
 
 def leg(sym, delta, ltp, vol=100, bid=None, ask=None):
@@ -329,3 +341,45 @@ def test_flip_closes_nothing_when_other_side_not_ready(monkeypatch, tmp_path):
     with pytest.raises(svc.DeltaSpreadError, match="nothing was closed"):
         svc.flip_side("k", "NIFTY", "PE")
     assert sent == []
+
+
+def _settings_on_disk(monkeypatch, tmp_path):
+    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path}/openalgo.db")
+    monkeypatch.setattr(svc, "_loaded_from_disk", True)
+    monkeypatch.setattr(svc, "_picks", {})
+    monkeypatch.setattr(
+        svc, "_settings", {"repick_at_920": True, "short_delta": 0.55, "hedge_delta": 0.20}
+    )
+
+
+def test_trader_delta_targets_move_both_strikes(monkeypatch, tmp_path):
+    _settings_on_disk(monkeypatch, tmp_path)
+    assert build_pair(CHAIN, "CE")["short"]["strike"] == 26000
+    svc.set_delta_targets(0.60, 0.45)
+    moved = build_pair(CHAIN, "CE")
+    assert moved["status"] == "ready"
+    assert (moved["short"]["strike"], moved["hedge"]["strike"]) == (25900, 26100)
+
+
+def test_delta_targets_survive_a_restart(monkeypatch, tmp_path):
+    _settings_on_disk(monkeypatch, tmp_path)
+    svc.set_delta_targets(0.60, 0.25)
+    monkeypatch.setattr(svc, "_loaded_from_disk", False)
+    monkeypatch.setattr(
+        svc, "_settings", {"repick_at_920": True, "short_delta": 0.55, "hedge_delta": 0.2}
+    )
+    t = svc.delta_targets()
+    assert (t["short"], t["hedge"]) == (0.60, 0.25)
+    assert t["short_band"] == (0.55, 0.65)
+
+
+@pytest.mark.parametrize(
+    ("short", "hedge"),
+    [(0.9, 0.2), (0.2, 0.1), (0.55, 0.5), (0.55, 0.50), (0.5, 0.45), ("x", 0.2), (0.55, None)],
+)
+def test_bad_delta_targets_refused_and_old_kept(short, hedge, monkeypatch, tmp_path):
+    _settings_on_disk(monkeypatch, tmp_path)
+    with pytest.raises(svc.DeltaSpreadError):
+        svc.set_delta_targets(short, hedge)
+    t = svc.delta_targets()
+    assert (t["short"], t["hedge"]) == (0.55, 0.20)

@@ -3,7 +3,8 @@
 One endpoint, an "action" field:
   get       today's picks; picks once if there are none yet
   repick    read the chain again now (single flight, short cool-down)
-  settings  read or set the automatic 09:20 re-pick
+  settings  read or set the automatic 09:20 re-pick and the sell and buy deltas
+            ("short_delta", default 0.55; "hedge_delta", default 0.20)
   place     place one spread (hedge first); held to the order rate limit
   positions the open credit spreads of the underlying, from the position book
   exit      close every open spread of one side, short first
@@ -79,7 +80,21 @@ class DeltaSpreads(Resource):
             if action == "settings":
                 if "repick_at_920" in data:
                     svc.set_repick_at_920(bool(data["repick_at_920"]))
-                return _reply({"status": "success", "repick_at_920": svc.repick_at_920()}, 200)
+                if "short_delta" in data or "hedge_delta" in data:
+                    cur = svc.delta_targets()
+                    svc.set_delta_targets(
+                        data.get("short_delta", cur["short"]), data.get("hedge_delta", cur["hedge"])
+                    )
+                t = svc.delta_targets()
+                return _reply(
+                    {
+                        "status": "success",
+                        "repick_at_920": svc.repick_at_920(),
+                        "short_delta": t["short"],
+                        "hedge_delta": t["hedge"],
+                    },
+                    200,
+                )
             underlying = svc.normalise_underlying(data.get("underlying"))
             if action == "history_days":
                 return _reply({"status": "success", "days": past.available_days(underlying)}, 200)
@@ -109,7 +124,16 @@ class DeltaSpreads(Resource):
                 reason="manual" if action == "repick" else "first open",
                 force=action == "repick",
             )
-            return _reply({**cur, "repick_at_920": svc.repick_at_920()}, 200)
+            t = svc.delta_targets()
+            return _reply(
+                {
+                    **cur,
+                    "repick_at_920": svc.repick_at_920(),
+                    "short_delta": t["short"],
+                    "hedge_delta": t["hedge"],
+                },
+                200,
+            )
         except past.HistoryError as e:
             body = {"status": "error", "message": e.message, "missing": e.missing}
             return _reply(body, e.code)

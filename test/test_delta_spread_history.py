@@ -7,8 +7,25 @@ import pytest
 from services import delta_spread_history_service as h
 from services import delta_spread_service as live
 
+
+@pytest.fixture(autouse=True)
+def _default_delta_targets(monkeypatch, tmp_path):
+    """Start from the shipped 0.55 / 0.20 targets, whatever this machine has saved."""
+    from services import delta_spread_service as live_svc
+
+    monkeypatch.setitem(live_svc._settings, "short_delta", live_svc.SHORT_DELTA)
+    monkeypatch.setitem(live_svc._settings, "hedge_delta", live_svc.HEDGE_DELTA)
+    monkeypatch.setattr(live_svc, "_store_path", lambda: tmp_path / "delta_spreads.json")
+
+
 DAY = date(2026, 12, 4)
 EXPIRY = date(2026, 12, 8)
+
+
+@pytest.fixture(autouse=True)
+def _expiries_have_passed(monkeypatch):
+    """Pin "today" after every expiry the tests use, so they do not depend on the run date."""
+    monkeypatch.setattr(h, "_today", lambda: date(2027, 6, 1))
 
 
 def _price(forward, strike, side, years, vol=0.12):
@@ -551,3 +568,90 @@ def test_fill_gaps_refetches_downloaded_contracts_in_full(monkeypatch):
     assert seen == {"include": True, "incremental": False}
     fno.start_expired_fno_download("NIFTY", ["2026-12-01"], ["CE"], "k", incremental=True)
     assert seen == {"include": True, "incremental": True}
+
+
+def test_a_day_whose_expiry_has_not_passed_downloads_live_contracts(monkeypatch):
+    from database import symbol as sym
+    from services import expired_fno_service as fno
+    from services import historify_service as historify
+
+    monkeypatch.setattr(h, "_today", lambda: date(2026, 12, 7))
+    monkeypatch.setattr(h, "_index_range", lambda k, u, d: (25500.0, 25700.0))
+    monkeypatch.setattr(
+        fno, "get_expired_fno_capability", lambda k: pytest.fail("expired service asked")
+    )
+
+    class Q:
+        def filter(self, *a):
+            return self
+
+        def all(self):
+            return [("NIFTY08DEC2625600CE",), ("NIFTY08DEC2625600PE",), ("NIFTY08DEC26FUT",)]
+
+    monkeypatch.setattr(sym.db_session, "query", lambda *a: Q())
+    sent = {}
+
+    def job(kind, symbols, interval, start, end, key, *a, **k):
+        sent.update(symbols=[s["symbol"] for s in symbols], interval=interval, days=(start, end))
+        return True, {"job_id": "abc"}, 200
+
+    monkeypatch.setattr(historify, "create_and_start_job", job)
+    out = h.start_download("k", "NIFTY", "2026-12-02")
+    assert out["expiry"] == "2026-12-08" and out["job_id"] == "h:abc"
+    assert sent == {
+        "symbols": ["NIFTY08DEC2625600CE", "NIFTY08DEC2625600PE"],
+        "interval": "1m",
+        "days": ("2026-12-02", "2026-12-02"),
+    }
+    monkeypatch.setattr(
+        historify,
+        "get_job_status",
+        lambda j: (
+            True,
+            {
+                "job": {
+                    "status": "completed",
+                    "total_symbols": 2,
+                    "completed_symbols": 2,
+                    "failed_symbols": 0,
+                }
+            },
+            200,
+        ),
+    )
+    st = h.download_status("h:abc")
+    assert (st["state"], st["done"], st["total"]) == ("completed", 2, 2)
+
+    # A running job for one day is never reused for another day of the expiry.
+    monkeypatch.setattr(
+        historify, "get_job_status", lambda j: (True, {"job": {"status": "running"}}, 200)
+    )
+    sent.clear()
+    again = h.start_download("k", "NIFTY", "2026-12-03")
+    assert "reused" not in again and sent["days"] == ("2026-12-03", "2026-12-03")
+    assert h.start_download("k", "NIFTY", "2026-12-03")["reused"] is True
+
+
+def test_a_live_job_still_downloading_reads_running_whatever_its_label(monkeypatch):
+    from services import historify_service as historify
+
+    monkeypatch.setattr(
+        historify,
+        "get_job_status",
+        lambda j: (
+            True,
+            {
+                "job": {
+                    "status": "failed",
+                    "total_symbols": 72,
+                    "completed_symbols": 30,
+                    "failed_symbols": 0,
+                }
+            },
+            200,
+        ),
+    )
+    monkeypatch.setitem(historify._running_jobs, "abc", True)
+    assert h.download_status("h:abc")["state"] == "running"
+    monkeypatch.delitem(historify._running_jobs, "abc")
+    assert h.download_status("h:abc")["state"] == "failed"

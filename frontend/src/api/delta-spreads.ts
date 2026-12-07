@@ -39,6 +39,8 @@ export interface DeltaSpreadsResponse {
   reason: string
   pairs: DeltaPair[]
   repick_at_920: boolean
+  short_delta?: number
+  hedge_delta?: number
 }
 
 export interface PlaceResponse {
@@ -212,4 +214,13 @@ export const deltaSpreadsApi = {
         repick_at_920: on,
       })
     ).data,
+  setDeltas: async (apiKey: string, shortDelta: number, hedgeDelta: number) =>
+    (
+      await apiClient.post('/deltaspreads', {
+        apikey: apiKey,
+        action: 'settings',
+        short_delta: shortDelta,
+        hedge_delta: hedgeDelta,
+      })
+    ).data as { short_delta: number; hedge_delta: number },
 }

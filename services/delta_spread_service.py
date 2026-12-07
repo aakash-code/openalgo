@@ -7,6 +7,9 @@ spreads are picked:
     Bear call: SELL the call nearest 0.55 delta, BUY the call nearest 0.20 delta
     Bull put:  SELL the put nearest -0.55 delta, BUY the put nearest -0.20 delta
 
+The two deltas are the trader's setting (0.55 and 0.20 by default, saved with
+the day's picks); each leg prefers a strike within BAND_HALF_WIDTH of its target.
+
 Delta comes from the option chain service's own Black-76 pass, priced off the
 forward from the ATM call-put parity, so a gap open does not skew it the way
 yesterday's close would. The hedge is always further out of the money than
@@ -58,6 +61,10 @@ SHORT_DELTA = 0.55
 HEDGE_DELTA = 0.20
 SHORT_BAND = (0.50, 0.60)
 HEDGE_BAND = (0.15, 0.25)
+BAND_HALF_WIDTH = 0.05
+SHORT_DELTA_RANGE = (0.30, 0.80)
+HEDGE_DELTA_RANGE = (0.05, 0.45)
+MIN_DELTA_GAP = 0.10  # the hedge sits at least this much further out than the short
 MAX_SPREAD_PCT = 5.0
 STRIKE_COUNT = 20
 RETRY_SECONDS = 15
@@ -73,7 +80,11 @@ _JOB_PREFIX = "delta_spread_"
 
 _lock = threading.Lock()
 _picks: dict[tuple[str, str], dict[str, Any]] = {}  # (underlying, day) -> result
-_settings: dict[str, Any] = {"repick_at_920": True}
+_settings: dict[str, Any] = {
+    "repick_at_920": True,
+    "short_delta": SHORT_DELTA,
+    "hedge_delta": HEDGE_DELTA,
+}
 _scheduler: BackgroundScheduler | None = None
 _pick_locks: dict[str, threading.Lock] = {u: threading.Lock() for u in UNDERLYINGS}
 _last_pick_at: dict[str, float] = {}
@@ -159,8 +170,17 @@ def _load_once() -> None:
                 return
             body = json.loads(path.read_text(encoding="utf-8"))
             today = _now().date().isoformat()
-            if isinstance(body.get("settings"), dict) and "repick_at_920" in body["settings"]:
-                _settings["repick_at_920"] = bool(body["settings"]["repick_at_920"])
+            saved = body.get("settings")
+            if isinstance(saved, dict):
+                if "repick_at_920" in saved:
+                    _settings["repick_at_920"] = bool(saved["repick_at_920"])
+                try:
+                    short, hedge = _valid_deltas(saved.get("short_delta"), saved.get("hedge_delta"))
+                    _settings["short_delta"], _settings["hedge_delta"] = short, hedge
+                except DeltaSpreadError:
+                    logger.warning(
+                        "Delta spreads: saved delta targets were invalid; using the defaults"
+                    )
             for row in body.get("picks") or []:
                 key = tuple(row.get("key") or ())
                 if len(key) == 2 and key[1] == today and isinstance(row.get("value"), dict):
@@ -279,12 +299,58 @@ def pick_leg(
     return _leg_out(strike, leg, d, rank[0] == 0)
 
 
-def build_pair(chain: list[dict], side: str) -> dict:
+def _band(target: float) -> tuple[float, float]:
+    return (round(target - BAND_HALF_WIDTH, 4), round(target + BAND_HALF_WIDTH, 4))
+
+
+def _valid_deltas(short_raw: Any, hedge_raw: Any) -> tuple[float, float]:
+    """Both targets as floats, or DeltaSpreadError saying what to change."""
+    try:
+        short, hedge = round(float(short_raw), 2), round(float(hedge_raw), 2)
+    except (TypeError, ValueError):
+        raise DeltaSpreadError(
+            "Enter the sell and buy deltas as numbers, for example 0.55 and 0.20."
+        ) from None
+    lo, hi = SHORT_DELTA_RANGE
+    if not lo <= short <= hi:
+        raise DeltaSpreadError(f"The sell delta must be between {lo:.2f} and {hi:.2f}.")
+    lo, hi = HEDGE_DELTA_RANGE
+    if not lo <= hedge <= hi:
+        raise DeltaSpreadError(f"The buy delta must be between {lo:.2f} and {hi:.2f}.")
+    if short - hedge < MIN_DELTA_GAP - 1e-9:
+        raise DeltaSpreadError(
+            f"The buy delta must be at least {MIN_DELTA_GAP:.2f} below the sell delta, "
+            "so the bought option sits further out than the sold one."
+        )
+    return short, hedge
+
+
+def delta_targets() -> dict[str, Any]:
+    """The sell and buy delta targets in use, with the band each accepts."""
+    _load_once()
+    with _lock:
+        short, hedge = float(_settings["short_delta"]), float(_settings["hedge_delta"])
+    return {"short": short, "hedge": hedge, "short_band": _band(short), "hedge_band": _band(hedge)}
+
+
+def set_delta_targets(short_raw: Any, hedge_raw: Any) -> dict[str, Any]:
+    short, hedge = _valid_deltas(short_raw, hedge_raw)
+    _load_once()
+    with _lock:
+        _settings["short_delta"], _settings["hedge_delta"] = short, hedge
+        _save_locked()
+    return delta_targets()
+
+
+def build_pair(chain: list[dict], side: str, targets: dict[str, Any] | None = None) -> dict:
     """One spread for a side, or a waiting state with the reason."""
     name = "Bear call" if side == "CE" else "Bull put"
-    short = pick_leg(chain, side, SHORT_DELTA, SHORT_BAND)
+    t = targets or delta_targets()
+    short = pick_leg(chain, side, t["short"], t["short_band"])
     hedge = (
-        pick_leg(chain, side, HEDGE_DELTA, HEDGE_BAND, beyond=short["strike"]) if short else None
+        pick_leg(chain, side, t["hedge"], t["hedge_band"], beyond=short["strike"])
+        if short
+        else None
     )
     if not short or not hedge:
         return {"side": side, "name": name, "status": "waiting", "message": "Waiting for prices"}
@@ -337,9 +403,12 @@ def _pick_now(api_key: str, underlying: str, now: datetime, reason: str) -> dict
             ),
             502 if code >= 500 else code,
         )
+    targets = delta_targets()
+    chain = res.get("chain") or []
     return {
         "status": "success",
         "underlying": underlying,
+        "deltas": {"short": targets["short"], "hedge": targets["hedge"]},
         "exchange": exchange,
         "expiry": expiry,
         "spot": res.get("underlying_ltp"),
@@ -348,8 +417,8 @@ def _pick_now(api_key: str, underlying: str, now: datetime, reason: str) -> dict
         "picked_at": now.strftime("%H:%M:%S"),
         "reason": reason,
         "pairs": [
-            build_pair(res.get("chain") or [], "CE"),
-            build_pair(res.get("chain") or [], "PE"),
+            build_pair(chain, "CE", targets),
+            build_pair(chain, "PE", targets),
         ],
     }
 

@@ -656,12 +656,13 @@ def missing_neighbour(chain: list[dict], side: str, leg: dict, band: tuple[float
 
 
 def _checked_pair(chain: list[dict], side: str, underlying: str) -> dict:
-    pair = live.build_pair(chain, side)
+    targets = live.delta_targets()
+    pair = live.build_pair(chain, side, targets)
     if pair.get("status") != "ready":
         return pair
     gaps = [
         name
-        for name, band in (("short", live.SHORT_BAND), ("hedge", live.HEDGE_BAND))
+        for name, band in (("short", targets["short_band"]), ("hedge", targets["hedge_band"]))
         if missing_neighbour(chain, side, pair[name], band)
     ]
     if not gaps:
@@ -673,7 +674,7 @@ def _checked_pair(chain: list[dict], side: str, underlying: str) -> dict:
         "status": "missing",
         "message": (
             f"The stored {underlying} {kind} lack the strikes near the "
-            f"{' and '.join('0.55' if g == 'short' else '0.20' for g in gaps)} delta, so this "
+            f"{' and '.join(f'{targets[g]:.2f}' for g in gaps)} delta, so this "
             "spread would differ from the live pick. Download the day from the broker to fill them."
         ),
     }
@@ -861,6 +862,9 @@ def _start_download(api_key: str, underlying: str, day_raw: Any) -> dict:
 
     underlying = live.normalise_underlying(underlying)
     day, _ = _parse_when(day_raw, "09:20")
+    current = weekly_expiry(underlying, day) if underlying in WEEKLY_WEEKDAY else None
+    if current is not None and current >= _today():
+        return _start_live_download(api_key, underlying, day, current)
     ok, cap, _ = fno.get_expired_fno_capability(api_key)
     if not (ok and cap.get("supported")):
         raise HistoryError(
@@ -921,10 +925,100 @@ def _start_download(api_key: str, underlying: str, day_raw: Any) -> dict:
     }
 
 
+LIVE_JOB = "h:"
+
+
+def _today() -> date:
+    return datetime.now(IST).date()
+
+
+def _start_live_download(api_key: str, underlying: str, day: date, expiry: date) -> dict:
+    """Download a day of an expiry that has not passed yet.
+
+    Its contracts are still in the master contract, so Historify's own job
+    fetches them through the logged-in broker's ordinary history; the expired
+    contract service only knows contracts that have expired.
+    """
+    from database.symbol import SymToken, db_session
+    from services import historify_service as historify
+
+    # One job covers one day here, so a job for another day is not reused.
+    key = (underlying, f"{expiry.isoformat()}|{day.isoformat()}")
+    with _downloads_lock:
+        running = _downloads.get(key)
+    if running and running.startswith(LIVE_JOB):
+        okj, body, _ = historify.get_job_status(running[len(LIVE_JOB) :])
+        if okj and (body.get("job") or {}).get("status") in ("pending", "running"):
+            return {
+                "status": "success",
+                "job_id": running,
+                "expiry": expiry.isoformat(),
+                "reused": True,
+            }
+    low, high = _index_range(api_key, underlying, day)
+    pad = high * STRIKE_BAND
+    exchange = "BFO" if underlying in ("SENSEX", "BANKEX") else "NFO"
+    prefix = f"{underlying}{expiry:%d%b%y}".upper()
+    rows = (
+        db_session.query(SymToken.symbol)
+        .filter(
+            SymToken.exchange == exchange,
+            SymToken.symbol.like(f"{prefix}%"),
+            SymToken.strike.between(low - pad, high + pad),
+        )
+        .all()
+    )
+    symbols = [{"symbol": r[0], "exchange": exchange} for r in rows if r[0].endswith(("CE", "PE"))]
+    if not symbols:
+        raise HistoryError(
+            f"The master contract lists no {underlying} {expiry:%d %b %Y} options. "
+            "Download the master contract and try again.",
+            404,
+        )
+    ok, body, _ = historify.create_and_start_job(
+        "custom", symbols, "1m", day.isoformat(), day.isoformat(), api_key
+    )
+    if not ok:
+        raise HistoryError(
+            body.get("message") or "The download could not start. Try again in a moment.", 502
+        )
+    job_id = LIVE_JOB + str(body.get("job_id"))
+    with _downloads_lock:
+        _downloads[key] = job_id
+    return {"status": "success", "job_id": job_id, "expiry": expiry.isoformat()}
+
+
+def _live_status(job_id: str) -> dict:
+    from services import historify_service as historify
+
+    ok, body, _ = historify.get_job_status(job_id)
+    if not ok:
+        raise HistoryError("That download is no longer known. Press Show to start again.", 404)
+    job = body.get("job") or {}
+    state = job.get("status")
+    # Historify's start-up zombie sweep, run in another process, can label a
+    # job failed while this process is still downloading it; the in-memory
+    # running set is the truth.
+    if job_id in historify._running_jobs:
+        state = "running"
+    if state in ("completed", "failed", "cancelled"):
+        clear_caches()
+    return {
+        "status": "success",
+        "state": state,
+        "total": job.get("total_symbols") or 0,
+        "done": (job.get("completed_symbols") or 0) + (job.get("failed_symbols") or 0),
+        "failed": job.get("failed_symbols") or 0,
+        "message": job.get("error_message"),
+    }
+
+
 def download_status(job_id: Any) -> dict:
     """Progress of a download; stored prices are re-read once it has finished."""
     from services import expired_fno_service as fno
 
+    if str(job_id or "").startswith(LIVE_JOB):
+        return _live_status(str(job_id)[len(LIVE_JOB) :])
     ok, body, code = fno.get_job_status(str(job_id or ""))
     if not ok:
         raise HistoryError("That download is no longer known. Press Show to start again.", 404)

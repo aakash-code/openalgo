@@ -403,6 +403,68 @@ function PickCard({
 
 /* ── panel ──────────────────────────────────────────────────────────────── */
 
+function DeltaTargets({
+  shortDelta,
+  hedgeDelta,
+  onSave,
+}: {
+  shortDelta: number
+  hedgeDelta: number
+  onSave: (shortDelta: number, hedgeDelta: number) => void
+}) {
+  const [sell, setSell] = useState(String(shortDelta))
+  const [buy, setBuy] = useState(String(hedgeDelta))
+  const s = Number(sell)
+  const b = Number(buy)
+  const problem = !(s >= 0.3 && s <= 0.8)
+    ? 'Sell delta between 0.30 and 0.80'
+    : !(b >= 0.05 && b <= 0.45)
+      ? 'Buy delta between 0.05 and 0.45'
+      : s - b < 0.1 - 1e-9
+        ? 'Buy delta at least 0.10 below sell'
+        : null
+  const changed = s !== shortDelta || b !== hedgeDelta
+  return (
+    <div className="space-y-1.5 border-b pb-2">
+      <div className="flex items-center gap-2">
+        <label className="flex flex-1 flex-col gap-0.5">
+          <span className="text-muted-foreground">Sell delta</span>
+          <input
+            type="number"
+            step="0.05"
+            min="0.3"
+            max="0.8"
+            value={sell}
+            onChange={(e) => setSell(e.target.value)}
+            className="h-6 rounded border bg-background px-1 tabular-nums"
+          />
+        </label>
+        <label className="flex flex-1 flex-col gap-0.5">
+          <span className="text-muted-foreground">Buy delta</span>
+          <input
+            type="number"
+            step="0.05"
+            min="0.05"
+            max="0.45"
+            value={buy}
+            onChange={(e) => setBuy(e.target.value)}
+            className="h-6 rounded border bg-background px-1 tabular-nums"
+          />
+        </label>
+      </div>
+      {problem && <p className="text-[11px] text-destructive">{problem}</p>}
+      <button
+        type="button"
+        disabled={!!problem || !changed}
+        onClick={() => onSave(s, b)}
+        className="h-6 w-full rounded bg-primary text-[12px] text-primary-foreground disabled:opacity-50"
+      >
+        Save and pick again
+      </button>
+    </div>
+  )
+}
+
 interface PanelProps {
   apiKey: string
   /** Loads a spread formula into the focused chart, scrolled to `at` when given. */
@@ -619,6 +681,17 @@ export function DeltaSpreadsPanel({ apiKey, onChart, onChartBoth }: PanelProps) 
     }
   }
 
+  const saveDeltas = async (shortDelta: number, hedgeDelta: number) => {
+    try {
+      const t = await deltaSpreadsApi.setDeltas(apiKey, shortDelta, hedgeDelta)
+      setData((d) => (d ? { ...d, short_delta: t.short_delta, hedge_delta: t.hedge_delta } : d))
+      showToast.success(`Deltas saved: sell ${t.short_delta}, buy ${t.hedge_delta}. Picking again.`)
+      load('repick')
+    } catch (err) {
+      showToast.error(errorText(err))
+    }
+  }
+
   return (
     <PanelShell
       id="oa-panel-deltaspreads"
@@ -669,10 +742,19 @@ export function DeltaSpreadsPanel({ apiKey, onChart, onChartBoth }: PanelProps) 
               />
               Pick again at 09:20, once deltas settle after the open
             </label>
+            {data && (
+              <DeltaTargets
+                key={`${data.short_delta}-${data.hedge_delta}`}
+                shortDelta={data.short_delta ?? 0.55}
+                hedgeDelta={data.hedge_delta ?? 0.2}
+                onSave={saveDeltas}
+              />
+            )}
             <p className="text-[11px] text-muted-foreground">
-              Sell near 0.55 delta, buy near 0.20, nearest weekly expiry. Picked at 09:15 once both
-              strikes trade with a bid-ask gap within 5%. Entry buys the hedge first; exit buys back
-              the short first. On the chart, a falling spread is profit for you.
+              Sell near {(data?.short_delta ?? 0.55).toFixed(2)} delta, buy near{' '}
+              {(data?.hedge_delta ?? 0.2).toFixed(2)}, nearest weekly expiry. Picked at 09:15 once
+              both strikes trade with a bid-ask gap within 5%. Entry buys the hedge first; exit buys
+              back the short first. On the chart, a falling spread is profit for you.
             </p>
           </PopoverContent>
         </Popover>
