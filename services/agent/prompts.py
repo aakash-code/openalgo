@@ -43,7 +43,7 @@ Typical use
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
@@ -354,6 +354,14 @@ class PromptSection:
             for the security rules; a pinned section is never dropped and never
             shortened.
         order: Sort weight, lower first. Ties break on insertion order.
+        toolkits: The toolkits whose tools the section teaches. A run whose bot
+            may use none of them leaves the section out; empty means the
+            section is kept for every bot.
+        fallback: What stands in for the section when it is left out; None
+            leaves nothing.
+        own_budget: The section's length is added to the prompt's budget, so it
+            never displaces another section. For text the trader writes, capped
+            where it is written.
     """
 
     key: str
@@ -361,6 +369,9 @@ class PromptSection:
     body: str
     pinned: bool = False
     order: int = 100
+    toolkits: frozenset[str] = frozenset()
+    fallback: PromptSection | None = None
+    own_budget: bool = False
 
     def render(self) -> str:
         """Render the section as prompt text.
@@ -665,6 +676,7 @@ a result, and report the `message` when it is not.
 #: :data:`SDK_GUIDE_TOOL`; a turn without tools carries it in its prompt.
 SDK_GUIDE = "WRITING PYTHON AGAINST OPENALGO: THE SDK GUIDE\n\n" + _SDK_REFERENCE.strip()
 SDK_GUIDE_TOOL = "read_sdk_guide"
+SDK_GUIDE_TOOLKIT = "sdk_guide"
 
 _SDK_READ_THE_GUIDE = f"""
 - **Read the SDK guide before writing that code.** Call `{SDK_GUIDE_TOOL}`
@@ -674,11 +686,7 @@ _SDK_READ_THE_GUIDE = f"""
   there, so never write SDK code from memory.
 """
 
-OPENALGO_SDK_SECTION = PromptSection(
-    key="openalgo_sdk",
-    title="WRITING PYTHON AGAINST OPENALGO",
-    order=45,
-    body="""
+_SDK_INTRO = """
 This section is about code you WRITE FOR THE OPERATOR TO RUN. It is not how
 you read the platform yourself.
 
@@ -686,8 +694,19 @@ you read the platform yourself.
   directly, in this process, and they are the only correct way for you to read
   funds, positions, quotes, history or a chain. Never write a script to answer a
   question you have a tool for, and never tell the operator to run one instead."""
-    + _SDK_CODE_TO_RUN
-    + _SDK_READ_THE_GUIDE,
+
+OPENALGO_SDK_SECTION = PromptSection(
+    key="openalgo_sdk",
+    title="WRITING PYTHON AGAINST OPENALGO",
+    order=45,
+    body=_SDK_INTRO + _SDK_CODE_TO_RUN + _SDK_READ_THE_GUIDE,
+    toolkits=frozenset({SDK_GUIDE_TOOLKIT}),
+    fallback=PromptSection(
+        key="openalgo_sdk",
+        title="WRITING PYTHON AGAINST OPENALGO",
+        order=45,
+        body=_SDK_INTRO + _SDK_CODE_TO_RUN + _SDK_REFERENCE,
+    ),
 )
 
 
@@ -695,6 +714,7 @@ INDICATORS_SECTION = PromptSection(
     key="indicators",
     title="TECHNICAL INDICATORS",
     order=35,
+    toolkits=frozenset({"indicators"}),
     body="""
 128 indicators compute here, from real candles, through the indicator tools.
 Never describe what an indicator would show, never work one out yourself, and
@@ -724,6 +744,7 @@ VISUALIZATION_SECTION = PromptSection(
     key="visualization",
     title="WHEN TO DRAW SOMETHING",
     order=55,
+    toolkits=frozenset({"instrument", "market", "openui", "viz"}),
     body="""
 Four renderers, chosen by what the data is. Pick by domain, not by preference.
 
@@ -823,6 +844,7 @@ OPENUI_LANG_SECTION = PromptSection(
     key="openui_lang",
     title="OPENUI LANG: WHAT render_ui TAKES",
     order=56,
+    toolkits=frozenset({"openui"}),
     body=f"{_OPENUI_LANG_PREAMBLE}\n\n{_read_prompt_doc(OPENUI_LANG_DOC)}".strip(),
 )
 
@@ -830,6 +852,7 @@ LIVE_SECTION = PromptSection(
     key="live",
     title="WHEN TO OPEN A LIVE CARD",
     order=56,
+    toolkits=frozenset({"instrument", "live"}),
     body="""
 Stream, watch, track, live, monitor and "keep an eye on" mean a live card. It
 subscribes in the browser and keeps updating by itself, so the operator does
@@ -1039,7 +1062,9 @@ written for an answer that is only read.
 VOICE_SURFACE_SECTION = voice_surface_section()
 
 #: Voice speaks no code, so it is not taught the SDK and not offered its guide.
-_NO_SDK_SECTION = replace(OPENALGO_SDK_SECTION, title="", body="")
+_NO_SDK_SECTION = replace(
+    OPENALGO_SDK_SECTION, title="", body="", toolkits=frozenset(), fallback=None
+)
 
 #: Surface name to the sections it adds, in no particular order: each carries
 #: its own ``order`` weight. A surface not listed here gets the base prompt
@@ -1073,10 +1098,19 @@ SURFACE_SECTIONS: Mapping[str, tuple[PromptSection, ...]] = {
 }
 
 
+PAPER_LINE = (
+    "- This bot trades on paper. Every order goes to the sandbox with its virtual "
+    "funds, and the funds, positions, holdings and order and trade books you read "
+    "are the sandbox's, whatever mode the platform is in. Say so whenever you report "
+    "an order as placed or a figure from the account."
+)
+
+
 def runtime_section(
     *,
     trading_enabled: bool = False,
     analyzer_mode: bool = False,
+    paper: bool = False,
 ) -> PromptSection:
     """Build the section describing how this session is set up.
 
@@ -1091,6 +1125,8 @@ def runtime_section(
             stops the model promising an action it has no way to take.
         analyzer_mode: Whether the platform analyzer toggle is on, which routes
             every order to the sandbox instead of the broker.
+        paper: Whether the run's bot trades on paper, which routes its orders
+            and account reads to the sandbox whatever the platform's mode.
 
     Returns:
         A :class:`PromptSection` for the current run.
@@ -1111,7 +1147,9 @@ def runtime_section(
             "rather than pretending to have done it."
         )
 
-    if analyzer_mode:
+    if paper:
+        lines.append(PAPER_LINE)
+    elif analyzer_mode:
         lines.append(
             "- Analyzer mode is on. Any order goes to the sandbox, not to the "
             "broker. Say so whenever you report an order as placed."
@@ -1247,6 +1285,27 @@ def sections_for(
     return sorted(merged.values(), key=lambda item: (item.order, position[item.key]))
 
 
+def for_toolkits(
+    sections: Iterable[PromptSection], toolkits: Collection[str] | None
+) -> list[PromptSection]:
+    """``sections`` with each that teaches only toolkits outside ``toolkits`` swapped
+    for its fallback, or left out when it has none.
+
+    None keeps every section.
+    """
+    if toolkits is None:
+        return list(sections)
+    allowed = frozenset(toolkits)
+    kept: list[PromptSection] = []
+    for section in sections:
+        chosen: PromptSection | None = section
+        while chosen is not None and chosen.toolkits and not chosen.toolkits & allowed:
+            chosen = chosen.fallback
+        if chosen is not None:
+            kept.append(chosen)
+    return kept
+
+
 def render_sections(
     sections: Sequence[PromptSection],
     *,
@@ -1272,6 +1331,10 @@ def render_sections(
     rendered = [(section, text) for section, text in rendered if text]
 
     joined = separator.join(text for _section, text in rendered)
+    if max_chars is not None:
+        max_chars += sum(
+            len(text) + len(separator) for section, text in rendered if section.own_budget
+        )
     if max_chars is None or len(joined) <= max_chars:
         return joined
 
@@ -1306,9 +1369,11 @@ def build_system_prompt(
     surface: str = "chat",
     trading_enabled: bool = False,
     analyzer_mode: bool = False,
+    paper: bool = False,
     override: str | None = None,
     extra_sections: Iterable[PromptSection] = (),
     max_chars: int | None = None,
+    toolkits: Collection[str] | None = None,
 ) -> str:
     """Compose the system prompt for one run.
 
@@ -1320,16 +1385,22 @@ def build_system_prompt(
         surface: ``chat``, ``chart`` or ``voice``.
         trading_enabled: Whether this session may place orders.
         analyzer_mode: Whether the platform analyzer toggle is on.
+        paper: Whether the run's bot trades on paper.
         override: The operator's replacement prompt from agent settings. The
             pinned security rules are prepended to it regardless.
         extra_sections: Sections a caller adds or replaces.
         max_chars: Character budget. Unpinned sections are dropped to fit.
+        toolkits: The toolkits the run's bot may use, None for every one.
 
     Returns:
         The system prompt text, with the anti-injection rule first.
     """
-    sections = sections_for(surface, extra_sections=extra_sections, override=override)
-    sections.append(runtime_section(trading_enabled=trading_enabled, analyzer_mode=analyzer_mode))
+    sections = for_toolkits(
+        sections_for(surface, extra_sections=extra_sections, override=override), toolkits
+    )
+    sections.append(
+        runtime_section(trading_enabled=trading_enabled, analyzer_mode=analyzer_mode, paper=paper)
+    )
     sections.sort(key=lambda item: item.order)
     return render_sections(sections, max_chars=max_chars)
 
@@ -1370,15 +1441,15 @@ This section is about code you WRITE FOR THE OPERATOR TO RUN.
   print as something you read."""
     + _SDK_CODE_TO_RUN
     + _SDK_REFERENCE,
+    toolkits=frozenset(),
+    fallback=None,
 )
 
 _ENGINE_REPLACEMENTS: Mapping[str, PromptSection] = {ENGINE_SDK_SECTION.key: ENGINE_SDK_SECTION}
 
 #: The SDK section of an engine turn with the bridge's read tools: the agno
 #: turn's, with the tools placed where they run, outside the engine's program.
-ENGINE_BRIDGE_SDK_SECTION = replace(
-    OPENALGO_SDK_SECTION,
-    body="""
+_ENGINE_BRIDGE_SDK_INTRO = """
 This section is about code you WRITE FOR THE OPERATOR TO RUN. It is not how
 you read the platform yourself.
 
@@ -1387,8 +1458,13 @@ you read the platform yourself.
   and they are the only correct way for you to read funds, positions, quotes,
   history or a chain. Never write a script to answer a question you have a tool
   for, and never tell the operator to run one instead."""
-    + _SDK_CODE_TO_RUN
-    + _SDK_READ_THE_GUIDE,
+
+ENGINE_BRIDGE_SDK_SECTION = replace(
+    OPENALGO_SDK_SECTION,
+    body=_ENGINE_BRIDGE_SDK_INTRO + _SDK_CODE_TO_RUN + _SDK_READ_THE_GUIDE,
+    fallback=replace(
+        ENGINE_SDK_SECTION, body=_ENGINE_BRIDGE_SDK_INTRO + _SDK_CODE_TO_RUN + _SDK_REFERENCE
+    ),
 )
 
 _ENGINE_BRIDGE_REPLACEMENTS: Mapping[str, PromptSection] = {
@@ -1417,6 +1493,7 @@ def engine_runtime_section(
     *,
     order_tools: bool = False,
     analyzer_mode: bool = False,
+    paper: bool = False,
     web: bool = False,
 ) -> PromptSection:
     """The session section for an engine turn.
@@ -1431,6 +1508,8 @@ def engine_runtime_section(
         order_tools: The bridge also offers the order tools, each of which
             waits for the trader's approval.
         analyzer_mode: The platform routes orders to the sandbox.
+        paper: The turn's bot trades on paper: its orders and account reads
+            go to the sandbox whatever the platform's mode.
         web: With ``read_tools``, the engine's own web tools are on too.
     """
     other_tools = (
@@ -1452,8 +1531,10 @@ def engine_runtime_section(
             "means nothing was sent: say so, and do not ask again unless the trader asks you "
             "to.\n"
             + (
-                "- Analyzer mode is on. Any order goes to the sandbox, not to the broker. Say "
-                "so whenever you report an order as placed."
+                PAPER_LINE
+                if paper
+                else "- Analyzer mode is on. Any order goes to the sandbox, not to the broker. "
+                "Say so whenever you report an order as placed."
                 if analyzer_mode
                 else "- Analyzer mode is off. An order that is approved reaches the real broker "
                 "account and real money."
@@ -1489,8 +1570,10 @@ def build_engine_system_prompt(
     read_tools: bool = False,
     order_tools: bool = False,
     analyzer_mode: bool = False,
+    paper: bool = False,
     web: bool = False,
     extra_sections: Sequence[PromptSection] = (),
+    toolkits: Collection[str] | None = None,
 ) -> str:
     """Compose the system prompt for one engine turn on the chat surface.
 
@@ -1509,9 +1592,11 @@ def build_engine_system_prompt(
         order_tools: The bridge also offers the order tools, gated by the
             trader's approval.
         analyzer_mode: The platform routes orders to the sandbox.
+        paper: The turn's bot trades on paper.
         web: The engine's own web search and page reading are on.
         extra_sections: Sections the caller adds, such as the connector and
             web source sections of ``builder.tool_prompt_sections``.
+        toolkits: The toolkits the turn's bot may use, None for every one.
 
     Returns:
         The system prompt text, with the anti-injection rule first.
@@ -1525,7 +1610,11 @@ def build_engine_system_prompt(
             extra_sections=(
                 ENGINE_CHAT_SURFACE_SECTION,
                 engine_runtime_section(
-                    read_tools, order_tools=order_tools, analyzer_mode=analyzer_mode, web=web
+                    read_tools,
+                    order_tools=order_tools,
+                    analyzer_mode=analyzer_mode,
+                    paper=paper,
+                    web=web,
                 ),
                 *extra_sections,
             ),
@@ -1533,6 +1622,7 @@ def build_engine_system_prompt(
         )
         if section.key not in excluded
     ]
+    sections = for_toolkits(sections, toolkits)
     sections.sort(key=lambda item: item.order)
     return render_sections(sections, max_chars=max_chars)
 

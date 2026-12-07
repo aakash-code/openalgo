@@ -252,14 +252,15 @@ def test_a_call_after_the_turn_closed_is_refused(bridge, quotes):
 
 
 def _agno_functions(context):
-    """What an agno run's model is offered for ``context``: agno's own parse_tools."""
+    """agno's own parse_tools of the toolkits a run builds for ``context``, before the
+    chat surface moves some behind the tool directory."""
     from agno.agent import Agent
     from agno.agent._tools import parse_tools
     from agno.models.litellm import LiteLLM
 
     from services.agent import builder, tool_guard
 
-    toolkits = builder.tool_factory(context)(None)
+    toolkits = builder.run_toolkits(context)
     agent = Agent(
         model=LiteLLM(id="openai/gpt-4o-mini", api_key="x"),
         tool_hooks=[tool_guard.argument_guard],
@@ -301,6 +302,15 @@ def test_a_deferring_session_sends_the_core_tools_whole_and_the_rest_by_name(bri
         assert not any("_meta" in tool for tool in session.listing)
 
 
+def test_every_memory_tool_is_sent_whole_so_a_save_needs_no_lookup():
+    from services.agent.engines.bridge_tools import ALWAYS_LOADED
+    from services.agent.tools.memory import MemoryToolkit
+
+    toolkit = MemoryToolkit(_context())
+
+    assert set(toolkit.functions) <= ALWAYS_LOADED
+
+
 def test_no_order_tool_is_listed_even_when_the_session_asked_for_trading(bridge, switches):
     from services.agent.tools.orders import MUTATING_TOOLS
 
@@ -319,7 +329,9 @@ def test_the_connectors_are_listed_without_the_action_that_asks_the_trader(
         spec=SimpleNamespace(key="acme", title="Acme", use_for="data", description="data"),
         asks_approval=True,
     )
-    monkeypatch.setattr("services.agent.tools.mcp.connectors_for_surface", lambda s: (connector,))
+    monkeypatch.setattr(
+        "services.agent.tools.mcp.connectors_for_surface", lambda s, _allowed=None: (connector,)
+    )
     switches["mcp"] = True
     with bridge.open_session(_context()) as session:
         assert {"list_mcp_tools", "call_mcp_tool"} <= set(session.tool_names)
@@ -337,7 +349,9 @@ def _write_connector(monkeypatch, switches) -> None:
         asks_approval=True,
     )
     for where in ("services.agent.tools.mcp", "services.agent.mcp.prompt"):
-        monkeypatch.setattr(f"{where}.connectors_for_surface", lambda s: (connector,))
+        monkeypatch.setattr(
+            f"{where}.connectors_for_surface", lambda s, _allowed=None: (connector,)
+        )
     switches["mcp"] = True
 
 

@@ -1120,11 +1120,20 @@ def setup_environment(app):
                 name="WhatsAppAutoStart",
             ).start()
 
+            try:
+                from blueprints.agent import start_unattended_turn
+                from services.agent import clock as agent_clock
+
+                agent_clock.start(app, start_unattended_turn)
+            except Exception:
+                logger.exception("Could not start the agent clock")
+
             # Auto-start analyzer mode services (depends on DB being ready)
             try:
+                from database.agent_db import any_paper_bot
                 from database.settings_db import get_analyze_mode
 
-                if get_analyze_mode():
+                if get_analyze_mode() or any_paper_bot():
                     from sandbox.execution_thread import start_execution_engine
                     from sandbox.squareoff_thread import start_squareoff_scheduler
 

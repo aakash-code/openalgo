@@ -192,7 +192,9 @@ export default function ({ fromGradient, withAlpha, roundToTick, precisionForSte
   const bounded = clamp(ratio, 0, 1)
 
   // The canonical price sources, for a `select` that mirrors a `source` input.
-  const sourceOptions = INDICATOR_SOURCES.map((s) => ({ label: s, value: s }))
+  // INDICATOR_SOURCES is already a list of { label, value } (the seven price
+  // sources, no volume), so it is the options list as it stands.
+  const sourceOptions = INDICATOR_SOURCES.map(({ label, value }) => ({ label, value }))
 }
 ```
 
@@ -251,42 +253,128 @@ inputs: [
   { key: 'source',  type: 'source',  label: 'Source',  default: 'close', group: 'Periods' },
   { key: 'mode',    type: 'select',  label: 'Mode',    default: 'fast', group: 'Periods',
     options: [{ label: 'Fast', value: 'fast' }, { label: 'Slow', value: 'slow' }] },
-
-  // The four semantic types. The first three are strings you parse yourself.
-  { key: 'window',  type: 'session',   label: 'Session',   default: '0915-1015', group: 'Instrument' },
-  { key: 'tf',      type: 'timeframe', label: 'Timeframe', default: '5m', group: 'Instrument' },
-  { key: 'sym',     type: 'symbol',    label: 'Symbol',    default: '', group: 'Instrument' },
-  // These two are numbers a host may also resolve from a chart click.
-  { key: 'anchor',  type: 'price',     label: 'Anchor Price', default: 0, group: 'Instrument' },
-  { key: 'from',    type: 'time',      label: 'Anchor Time',  default: 0, group: 'Instrument' },
-
-  // OpenAlgo's own type, not the library's: the settings dialog renders it as a
-  // tick list of the underlying's nearest option expiries and hands back the
-  // picks as a comma-separated string ('22SEP26,29SEP26').
-  { key: 'expiryDate', type: 'expiries', label: 'Expiry Used', default: '', group: 'Instrument' },
+  // 2.4.0. `/trading` renders an interval as a select of the intervals the
+  // broker serves ('' is the chart's own), and a time as a YYYY-MM-DD HH:MM
+  // text box in the chart zone with a Pick button that reads it off the chart.
+  { key: 'tf',      type: 'interval', label: 'Timeframe', default: '', group: 'Periods' },
+  { key: 'anchor',  type: 'time',    label: 'Anchor',  default: '', group: 'Periods' },
 ]
 ```
 
-Do **not** add an input for the tick size: `ctx.tickSize` carries it.
+**Those eight are all `/trading` takes.** The library added `symbol`,
+`session`, `multiline`, `price` and `timestamp` in 2.5.4, but the terminal's
+loader refuses a descriptor that declares one (pitfall 25), and there is no
+`timeframe` or `enum` type. In a host that does not refuse it, an unknown type
+is worse than an error: the dialog switches on `input.type` with no default
+case, so it is dropped in silence. The default still applies and the study
+computes correctly, while the control never renders and the user cannot change
+it.
+
+Express the rest with the eight that exist:
+
+```js
+inputs: [
+  // A session you parse yourself is a text box.
+  { key: 'window', type: 'text', label: 'Session', default: '0915-1015', group: 'Instrument',
+    tooltip: 'Start and end in HHMM, exchange time. Parsed with parseSessionSpec.' },
+  // A reference `input.timeframe(...)` is an interval input ('' is the chart's
+  // own); one limited to a fixed set of choices is a select.
+  { key: 'tf', type: 'interval', label: 'Timeframe', default: '', group: 'Instrument' },
+  // A time anchor is a time input. A price anchor is a number: /trading does
+  // not take the library's `price` type, so nothing picks it from the chart.
+  { key: 'at', type: 'time', label: 'Anchor Time', default: '', group: 'Instrument' },
+  { key: 'level', type: 'number', label: 'Anchor Price', default: 0, group: 'Instrument' },
+]
+```
+
+Do **not** add an input for the tick size: `ctx.tickSize` carries it. Do not add
+one for the symbol either: `ctx.symbol` carries it when the host has set a data
+context. Another instrument's bars come through `ctx.requestBars` in `attach`
+(or a Tier-2 descriptor), never from a symbol input the study fetches itself.
 
 ---
 
-## Gradient fills
+## Help text on an input (2.2.1)
 
-A fill is flat by default. `gradient` grades it between two prices, which is
-what makes a band read as a scale rather than a block:
+Every input variant takes `tooltip`. `/trading`'s dialog draws it as a line of
+help text under the input's row (the packaged widget draws a focusable `?`
+after the label); the core ignores the field.
 
 ```js
-fills: [
-  { between: ['upper', 'lower'], colorUpKey: 'bandColor', colorDownKey: 'bandColor', opacity: 0.12 },
-  { between: ['hi', 'lo'],
-    gradient: { topValue: 70, bottomValue: 30, topColor: '#ef5350', bottomColor: '#26a69a' },
-    opacity: 0.2 },
+inputs: [
+  { key: 'length', type: 'number', label: 'Length', default: 20, min: 2 },
+  { key: 'per', type: 'number', label: 'Days per bar unit', default: 1, min: 1,
+    tooltip: 'Calendar days each bar covers: 1 for intraday and daily, 7 for weekly and above.' },
+  { key: 'smooth', type: 'boolean', label: 'Smooth', default: false,
+    tooltip: 'Runs the result through a 3-bar average before plotting.' },
 ]
 ```
 
-Omit `topValue` and `bottomValue` and the gradient spans the filled region
-itself instead of being anchored in price.
+A label has to stay short enough for a dense panel, which leaves nowhere to say
+what a parameter does. Put the sentence here, not in a parenthetical that
+stretches every row. An empty string draws no mark.
+
+---
+
+## Labelling a plot's axis (2.2.1)
+
+`priceFormat` sets the axis and crosshair formatting of the scale a plot maps to:
+
+```js
+plots: [
+  { key: 'hv', type: 'line', title: 'HV', priceFormat: { type: 'percent' } },
+  { key: 'cum', type: 'line', title: 'Cumulative', priceFormat: { type: 'volume' } },
+  { key: 'r', type: 'line', title: 'Ratio',
+    priceFormat: { type: 'custom', formatter: (v) => v.toFixed(3) + 'x' } },
+]
+```
+
+`percent` suffixes the value and does **not** scale it: a study returning 0..100
+reads `62.24%`, one returning a 0..1 fraction reads `0.62%`. Multiplying inside
+`calc` to make the axis read better changes the plotted value, and the legend,
+the crosshair and every downstream calculation with it. Keep the value, label it.
+
+Like `style.precision`, this belongs to the price **scale**, not the series, so
+set it on a plot that owns its pane. On an `'onchart'` plot it reformats the
+instrument's own axis.
+
+---
+
+## Fills: flat, graded, or coloured per bar (2.5.4)
+
+```js
+fills: [
+  // Flat, restyleable from the settings dialog.
+  { between: ['upper', 'lower'], colorUpKey: 'bandColor', colorDownKey: 'bandColor', opacity: 0.12 },
+  // Graded by price across the whole band.
+  { between: ['ob', 'os'],
+    gradient: { topValue: 70, bottomValue: 30, topColor: '#ef5350', bottomColor: '#26a69a' } },
+  // Coloured per bar from the two edges; a per-bar `gradientBy` takes the same context.
+  { between: ['fast', 'slow'],
+    colorBy: ({ a, b }) => (a == null || b == null ? undefined : a > b ? '#26a69a' : '#ef5350') },
+]
+```
+
+`IndicatorFillSpec` takes `between`, `colorUp`, `colorDown`, `colorUpKey`,
+`colorDownKey` and `opacity`, and from 2.5.4 also:
+
+- `gradient`: a `FillGradient` (`topValue`, `bottomValue`, `topColor`,
+  `bottomColor`; an omitted value is the band's own extreme) for the whole band,
+  or a function of `{ bars, values, settings }` returning one, resolved after
+  each calculation.
+- `gradientBy({ index, a, b, values, settings })`: a gradient per bar, which
+  takes precedence over `gradient`.
+- `colorBy({ index, a, b, values, settings })`: a colour per bar, which takes
+  precedence over both gradients and the up and down colours. Return
+  `undefined` to keep the default for that bar.
+- `overlay: true`: draw the band on the price pane from a study in its own pane.
+
+`between` may also name a column `calc` returns that no plot draws; that
+column uses the band's local scale.
+
+The `IndicatorFill` primitive (`attach` plus `ctx.addPrimitive`) still exists
+for a band the descriptor cannot express, but it means owning the point list
+and the teardown yourself, which `fills` does for you.
 
 ---
 

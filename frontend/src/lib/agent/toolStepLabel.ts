@@ -10,6 +10,10 @@ const STEP_WORDS: Record<string, string> = {
   webfetch: 'Open a web page',
   fetch: 'Open a web page',
   open_url: 'Open a web page',
+  ask_trader: 'Ask you',
+  memory_update: 'Update its memory',
+  memory_search: 'Search its memory',
+  profile_update: 'Change its name',
 }
 
 /** The OpenAlgo tools that reach a connector; the step is the connector tool they name. */
@@ -66,6 +70,7 @@ export function toolStepLabel(tool: StepTool): string {
     return inner ? humanizeToolName(inner) : 'Use a tool'
   }
   if (tool.name === 'list_mcp_tools') return "Check a connector's tools"
+  if (tool.name === 'describe_tools') return 'Look up tools'
   return humanizeToolName(tool.name)
 }
 

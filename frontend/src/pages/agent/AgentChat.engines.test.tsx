@@ -15,12 +15,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AgentModel, ChatMessage, Conversation } from '@/api/agent'
 import type { AgentFrame, AgentStreamRequest } from '@/lib/agent/stream'
 import { claudeSnapshot, engineModelRow, listing, modelRow } from '@/test/engineFixtures'
-import { render, screen, userEvent, waitFor } from '@/test/test-utils'
+import { fireEvent, render, screen, userEvent, waitFor, within } from '@/test/test-utils'
+import { ENGINE_COMPACTION_HINT, ENGINE_COMPACTION_TITLE } from '@/components/agent/CompactionNote'
+import { COMPACT_NOW } from '@/components/agent/ContextReading'
 import AgentChat from './AgentChat'
 
 let replies: AgentFrame[] = []
 let realStream = false
 const sent: Record<string, unknown>[] = []
+const compacted: Array<[number, unknown]> = []
+let openedModel: number | null = null
 
 const charts = vi.hoisted(() => {
   const drawn: Array<{ host: HTMLElement; bars: unknown[] }> = []
@@ -154,20 +158,42 @@ const storedTurns: ChatMessage[] = [
         model: 'claude-opus-5-5',
         ttft_ms: 700,
         billing: 'engine',
+        context_tokens: 12_000,
+        context_window: 200_000,
       },
     ],
     created_at: '2026-12-04T09:00:05+00:00',
   },
 ]
 
+const engineCompaction: ChatMessage = {
+  id: 303,
+  conversation_id: 41,
+  role: 'compaction',
+  content: '',
+  tools: [],
+  notices: [{ type: 'compaction', by: 'engine' }],
+  created_at: '2026-12-04T09:06:00+00:00',
+}
+
+const usageSetting = vi.hoisted(() => ({ on: true }))
+
 vi.mock('@/api/agent', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/api/agent')>()),
   listModels: async () => models,
   listCatalogModels: async () => ({ available: false, provider: null, data: [] }),
-  getSettings: async () => ({ data: { trading_enabled: false } }),
+  getSettings: async () => ({ data: { trading_enabled: false, show_usage: usageSetting.on } }),
   getVoiceConfig: async () => ({ data: {} }),
   listConversations: async () => [pinnedRow],
-  getConversation: async () => ({ conversation: pinnedRow, messages: storedTurns }),
+  getConversation: async () => ({
+    conversation: { ...pinnedRow, model_id: openedModel },
+    messages: storedTurns,
+  }),
+  compactConversation: async (conversationId: number, modelId: unknown) => {
+    compacted.push([conversationId, modelId])
+    return engineCompaction
+  },
+  listBots: async () => ({ bots: [], builtin: { id: null, name: 'OpenAlgo' }, toolkits: [] }),
 }))
 
 vi.mock('@/api/agentEngines', async (importOriginal) => ({
@@ -187,13 +213,31 @@ function wrap(node: ReactElement) {
 
 async function apiRowInPicker(trigger: RegExp) {
   await userEvent.click(await screen.findByRole('button', { name: trigger }))
-  return screen.findByRole('menuitemradio', { name: /GPT-6\.1 Sol/ })
+  const rail = await screen.findByRole('group', { name: 'Providers' })
+  await userEvent.click(within(rail).getByRole('menuitemradio', { name: 'OpenAI' }))
+  return screen.findByRole('menuitemradio', { name: /^GPT-6\.1 Sol/ })
+}
+
+/** The engine's model row, after opening the engine in the picker's rail. */
+async function claudeCodeRow() {
+  const rail = await screen.findByRole('group', { name: 'Providers' })
+  await userEvent.click(await within(rail).findByRole('menuitemradio', { name: 'Claude Code' }))
+  return screen.findByRole('menuitemradio', { name: /Claude Code: its default model/ })
+}
+
+/** Give the new chat Claude Code before its first message. */
+async function pickClaudeCode() {
+  await userEvent.click(await screen.findByRole('button', { name: /^Model GPT-6\.1 Sol/ }))
+  await userEvent.click(await claudeCodeRow())
+  await screen.findByRole('button', { name: /^Model Claude Code/ })
 }
 
 beforeEach(() => {
   replies = []
   realStream = false
   sent.length = 0
+  compacted.length = 0
+  openedModel = null
   charts.drawn.length = 0
   localStorage.clear()
 })
@@ -207,29 +251,40 @@ async function drawnChart(symbol: string) {
 
 afterEach(() => {
   vi.restoreAllMocks()
+  usageSetting.on = true
 })
 
 describe('AgentChat engine conversations', () => {
-  it('opens a conversation pinned to an engine with API models refused and its billing named', async () => {
+  it('shows no usage line while the token usage setting is off', async () => {
+    usageSetting.on = false
     const user = userEvent.setup()
     wrap(<AgentChat />)
 
     await user.click(await screen.findByRole('button', { name: /^Nifty outlook/ }))
     expect(await screen.findByText('The RBI policy on Friday.')).toBeInTheDocument()
-    await waitFor(() =>
-      expect(screen.getAllByText('billed to your Claude Code account').length).toBeGreaterThan(0)
-    )
+    expect(screen.queryByText('900 in')).not.toBeInTheDocument()
+    expect(screen.queryByText('940 tokens')).not.toBeInTheDocument()
+  })
+
+  it('opens a conversation pinned to an engine with API models refused and its usage shown', async () => {
+    const user = userEvent.setup()
+    wrap(<AgentChat />)
+
+    await user.click(await screen.findByRole('button', { name: /^Nifty outlook/ }))
+    expect(await screen.findByText('The RBI policy on Friday.')).toBeInTheDocument()
+    await waitFor(() => expect(screen.getAllByText('900 in').length).toBeGreaterThan(0))
+    expect(screen.queryByText(/billed to/)).not.toBeInTheDocument()
 
     const apiRow = await apiRowInPicker(/^Model GPT-6\.1 Sol/)
     expect(apiRow).toHaveAttribute('aria-disabled', 'true')
     expect(apiRow).toHaveAttribute('title', API_REFUSED)
-    expect(
-      screen.getByRole('menuitemradio', { name: /Claude Code: its default model/ })
-    ).not.toHaveAttribute('aria-disabled')
+    const followRow = screen.getByRole('menuitemradio', { name: /^Use OpenAlgo's model/ })
+    expect(followRow).toHaveAttribute('aria-disabled', 'true')
+    expect(followRow).toHaveAttribute('title', API_REFUSED)
+    expect(await claudeCodeRow()).not.toHaveAttribute('aria-disabled')
   })
 
   it('pins a new conversation to the engine its first accepted turn ran on, until New chat', async () => {
-    localStorage.setItem('oa-agent-model', '2')
     replies = [
       { type: 'start', run_id: 'run-1', session_id: 'session-1', conversation_id: 50 },
       { type: 'token', delta: 'Hello from the engine.' },
@@ -250,21 +305,24 @@ describe('AgentChat engine conversations', () => {
     const user = userEvent.setup()
     wrap(<AgentChat />)
 
-    const before = await apiRowInPicker(/^Model Claude Code/)
+    const before = await apiRowInPicker(/^Model GPT-6\.1 Sol/)
     expect(before).not.toHaveAttribute('aria-disabled')
     await user.keyboard('{Escape}')
+    await pickClaudeCode()
 
     await user.type(screen.getByLabelText('Message the agent'), 'hello{Enter}')
     expect(await screen.findByText('Hello from the engine.')).toBeInTheDocument()
     expect(sent[0]).toMatchObject({ model_id: 2, surface: 'chat' })
-    expect(screen.getAllByText('billed to your Claude Code account').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('10 in').length).toBeGreaterThan(0)
+    expect(screen.queryByText(/billed to/)).not.toBeInTheDocument()
 
     const pinned = await apiRowInPicker(/^Model Claude Code/)
     expect(pinned).toHaveAttribute('title', API_REFUSED)
     await user.keyboard('{Escape}')
 
+    // A new chat follows its bot again, here the built-in one on the default model.
     await user.click(screen.getByRole('button', { name: 'New chat' }))
-    const fresh = await apiRowInPicker(/^Model Claude Code/)
+    const fresh = await apiRowInPicker(/^Model GPT-6\.1 Sol/)
     expect(fresh).not.toHaveAttribute('aria-disabled')
   })
 
@@ -289,7 +347,6 @@ describe('AgentChat engine conversations', () => {
   })
 
   it("shows an engine turn's tool calls and chart as it streams, as on an API-model turn", async () => {
-    localStorage.setItem('oa-agent-model', '2')
     replies = [
       { type: 'start', run_id: 'run-2', session_id: 'session-2', conversation_id: 51 },
       {
@@ -339,6 +396,7 @@ describe('AgentChat engine conversations', () => {
     ]
     const user = userEvent.setup()
     wrap(<AgentChat />)
+    await pickClaudeCode()
 
     await user.type(await screen.findByLabelText('Message the agent'), 'Plot NIFTY{Enter}')
     expect(await screen.findByText('NIFTY closed at 26150.')).toBeInTheDocument()
@@ -351,7 +409,72 @@ describe('AgentChat engine conversations', () => {
     ).toBeVisible()
     await user.click(screen.getByRole('button', { name: 'Get quote · Failed · Tool details' }))
     expect(screen.getByText(/used its 25 tool calls/)).toBeVisible()
-    expect(screen.getAllByText('billed to your Claude Code account').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('1,200 in').length).toBeGreaterThan(0)
+    expect(screen.queryByText(/billed to/)).not.toBeInTheDocument()
+  })
+
+  it("shows an engine chat's context reading on /context, below the share it shows from", async () => {
+    const user = userEvent.setup()
+    wrap(<AgentChat />)
+
+    await user.click(await screen.findByRole('button', { name: /^Nifty outlook/ }))
+    expect(await screen.findByText('The RBI policy on Friday.')).toBeInTheDocument()
+    expect(screen.queryByTestId('context-reading')).toBeNull()
+
+    await user.type(screen.getByLabelText('Message the agent'), '/context{Enter}')
+
+    const readings = await screen.findAllByTestId('context-reading')
+    expect(readings[0]).toHaveTextContent('Context 12K (6% of 200K)')
+    expect(screen.getByLabelText('Message the agent')).toHaveValue('')
+  })
+
+  it('sends a pasted image with the first message of an engine chat', async () => {
+    replies = [{ type: 'done', reason: 'stop' }]
+    const user = userEvent.setup()
+    wrap(<AgentChat />)
+    await pickClaudeCode()
+
+    fireEvent.paste(screen.getByLabelText('Message the agent'), {
+      clipboardData: {
+        files: [new File(['png bytes'], 'levels.png', { type: 'image/png' })],
+        types: ['Files'],
+      },
+    })
+    expect(await screen.findByText('levels.png')).toBeInTheDocument()
+    await user.type(screen.getByLabelText('Message the agent'), 'Read these levels{Enter}')
+
+    await waitFor(() => expect(sent).toHaveLength(1))
+    expect(sent[0]).toMatchObject({ model_id: 2, attachments: [{ name: 'levels.png' }] })
+  })
+
+  it('compacts an engine chat from its context reading', async () => {
+    openedModel = claude.id
+    const user = userEvent.setup()
+    wrap(<AgentChat />)
+
+    await user.click(await screen.findByRole('button', { name: /^Nifty outlook/ }))
+    expect(await screen.findByText('The RBI policy on Friday.')).toBeInTheDocument()
+    await user.type(screen.getByLabelText('Message the agent'), '/context{Enter}')
+    const [reading] = await screen.findAllByTestId('context-reading')
+    await user.click(within(reading).getByRole('button', { name: COMPACT_NOW }))
+
+    expect(await screen.findByRole('button', { name: ENGINE_COMPACTION_TITLE })).toBeInTheDocument()
+    expect(compacted).toEqual([[41, claude.id]])
+  })
+
+  it('compacts an engine chat on /compact', async () => {
+    openedModel = claude.id
+    const user = userEvent.setup()
+    wrap(<AgentChat />)
+
+    await user.click(await screen.findByRole('button', { name: /^Nifty outlook/ }))
+    expect(await screen.findByText('The RBI policy on Friday.')).toBeInTheDocument()
+    await user.type(screen.getByLabelText('Message the agent'), '/compact{Enter}')
+
+    await user.click(await screen.findByRole('button', { name: ENGINE_COMPACTION_TITLE }))
+    expect(screen.getByText(ENGINE_COMPACTION_HINT)).toBeInTheDocument()
+    expect(compacted).toEqual([[41, claude.id]])
+    expect(screen.getByLabelText('Message the agent')).toHaveValue('')
   })
 
   it("shows a stored engine turn's tool calls and chart after a reload", async () => {

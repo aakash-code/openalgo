@@ -235,6 +235,40 @@ export interface QuickModelFrame {
   model: string
 }
 
+/**
+ * The backup model answers this message because the chat's engine cannot:
+ * `reason` is the engine's own sentence, its usage limit or a sign-out.
+ */
+export interface BackupModelFrame {
+  type: 'backup_model'
+  model: string
+  reason: string
+}
+
+/**
+ * An engine took in a message sent mid-answer: the answer so far ends here,
+ * and what follows answers that message.
+ *
+ * `answer_id` is the stored row of the answer so far, empty when it had
+ * nothing to keep; `message_id` is the stored row of the message.
+ */
+export interface SteeredFrame {
+  type: 'steered'
+  content: string
+  message_id: number | string
+  answer_id: number | string
+}
+
+/**
+ * Questions the model put to the trader with `ask_trader`. Its turn ends with
+ * them, and the trader's next message is the answer.
+ */
+export interface QuestionFrame {
+  type: 'question'
+  id: string
+  questions: unknown[]
+}
+
 /** The run failed. The upstream message is carried verbatim. */
 export interface ErrorFrame {
   type: 'error'
@@ -265,6 +299,9 @@ export type AgentFrame =
   | UsageFrame
   | CompactionFrame
   | QuickModelFrame
+  | BackupModelFrame
+  | SteeredFrame
+  | QuestionFrame
   | ErrorFrame
   | DoneFrame
 
@@ -272,8 +309,11 @@ export type AgentFrame =
 // The client
 // ---------------------------------------------------------------------------
 
-/** The two streaming routes. A closed set, so a typo is a compile error. */
-export type AgentStreamPath = '/chat/stream' | '/chat/confirm'
+/**
+ * The streaming routes. A closed set, so a typo is a compile error. `live`
+ * follows the answer already running in a conversation, from its first frame.
+ */
+export type AgentStreamPath = '/chat/stream' | '/chat/confirm' | `/conversations/${number}/live`
 
 export interface AgentStreamRequest {
   /** Which streaming route to post to, relative to `/agent/api`. */
@@ -376,8 +416,9 @@ async function httpFailureFrame(response: Response): Promise<ErrorFrame> {
  * Stream one turn, delivering every frame to `onFrame`.
  *
  * Resolves when the stream ends, for any reason: a done frame, a confirm frame
- * that terminated the run, an abort, or a failure that was reported as an error
- * frame. It rejects only if `onFrame` itself throws.
+ * that terminated the run, an abort, a failure that was reported as an error
+ * frame, or a 204 from `live` when nothing runs there any more, which delivers
+ * no frame at all. It rejects only if `onFrame` itself throws.
  *
  * @param request - Route, body, abort signal and frame callback.
  */
@@ -424,6 +465,7 @@ export async function streamAgentFrames({
     onFrame(await httpFailureFrame(response))
     return
   }
+  if (response.status === 204) return
   if (!response.body) {
     onFrame(errorFrame('The agent stream returned no body', 'internal'))
     return

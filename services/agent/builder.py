@@ -45,7 +45,7 @@ policy all come from the database.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
@@ -55,12 +55,13 @@ from zoneinfo import ZoneInfo
 from database import agent_db
 from database.agent_vault import SecretUnreadable, unreadable_sentence
 from database.engine_factory import create_db_engine
-from services.agent import chatgpt_oauth, chatgpt_plan, prompts, settings
+from services.agent import chatgpt_oauth, chatgpt_plan, litellm_model, prompts, settings
 from services.agent import tools as agent_tools
 from services.agent.frames import ErrorKind
 from services.agent.providers import (
     litellm_kwargs,
     litellm_model_id,
+    pdf_capable,
     reasoning_capable,
     validate_provider_config,
     vision_capable,
@@ -175,7 +176,7 @@ DEFAULT_MAX_PROMPT_CHARS = 40000
 IST = ZoneInfo("Asia/Kolkata")
 
 #: The refusal for an engine model anywhere but a plain Agent chat turn.
-ENGINE_CHAT_ONLY = "Engines answer in the Agent chat, without attachments, for now."
+ENGINE_CHAT_ONLY = "Engines answer in the Agent chat, for now."
 
 
 # ---------------------------------------------------------------------------
@@ -252,6 +253,13 @@ class VisionUnsupported(AgentBuildError):
     status = 400
 
 
+class PdfUnsupported(AgentBuildError):
+    """The turn carries a PDF and the resolved model cannot read one; refused as an image is."""
+
+    kind = ErrorKind.INPUT
+    status = 400
+
+
 class EngineOnlyInChat(AgentBuildError):
     """The resolved model runs on an engine, which answers only an Agent chat turn.
 
@@ -285,7 +293,7 @@ def _require_agno() -> tuple[type, type, type]:
     """Import the agno classes this module builds with.
 
     Returns:
-        The ``Agent``, ``LiteLLM`` and ``SqliteDb`` classes.
+        The ``Agent`` class, :func:`litellm_model.model_class` and ``SqliteDb``.
 
     Raises:
         AgnoNotInstalled: When the package is not installed, carrying the
@@ -294,13 +302,14 @@ def _require_agno() -> tuple[type, type, type]:
     try:
         from agno.agent import Agent
         from agno.db.sqlite import SqliteDb
-        from agno.models.litellm import LiteLLM
+
+        model_cls = litellm_model.model_class()
     except ImportError as exc:
         raise AgnoNotInstalled(
             "The agent module requires the 'agno' package, which is not installed. "
             "Install it with: uv add agno"
         ) from exc
-    return Agent, LiteLLM, SqliteDb
+    return Agent, model_cls, SqliteDb
 
 
 # ---------------------------------------------------------------------------
@@ -333,6 +342,7 @@ class ResolvedModel:
         supports_vision: Resolved against LiteLLM, not the raw column. The
             operator's checkbox only decides for a model LiteLLM has never
             heard of.
+        supports_pdf: Whether LiteLLM says the model reads a PDF file part.
         tools_unreliable: Operator-set flag. A tool-driven agent has to know.
         is_default: Whether this is the ``is_default`` row.
         has_key: Whether a key is stored for this model or its provider.
@@ -352,6 +362,7 @@ class ResolvedModel:
     is_default: bool
     has_key: bool
     secret_name: str | None
+    supports_pdf: bool = False
 
 
 def resolve_model(model_id: int | str | None = None) -> ResolvedModel:
@@ -444,6 +455,7 @@ def resolve_model(model_id: int | str | None = None) -> ResolvedModel:
         supports_reasoning=reasoning_capable(litellm_id, bool(row.supports_reasoning)),
         default_reasoning_effort=str(row.default_reasoning_effort or "off").strip().lower(),
         supports_vision=vision_capable(litellm_id, bool(row.supports_vision)),
+        supports_pdf=pdf_capable(litellm_id),
         tools_unreliable=bool(row.tools_unreliable),
         is_default=bool(row.is_default),
         has_key=has_key,
@@ -894,6 +906,10 @@ def build_session_state(context: ToolContext, **extra: Any) -> dict[str, Any]:
         "web_search_enabled": bool(context.web_search_enabled),
         "mcp_enabled": switches.mcp,
         "analyzer_mode": bool(context.analyzer_mode),
+        # Read back by this run's tool factory. agno 3.0.5 resumes a paused run
+        # with an empty state, so a resumed run takes paper from what its
+        # question stored instead.
+        "paper": bool(context.paper),
         "conversation_id": context.conversation_id,
         "user_id": context.user_id,
     }
@@ -964,7 +980,11 @@ def _effective_mcp_enabled(context_flag: Any, surface: str) -> bool:
 
 
 def _mcp_section(
-    surface: str, state: Mapping[str, Any], *, approvals: bool = True
+    surface: str,
+    state: Mapping[str, Any],
+    *,
+    approvals: bool = True,
+    connectors: Collection[str] | None = None,
 ) -> prompts.PromptSection | None:
     """The MCP prompt section, when this run is offered the MCP toolkit.
 
@@ -972,6 +992,7 @@ def _mcp_section(
         surface: The run's surface.
         state: The session state just built, which carries ``mcp_enabled``.
         approvals: The run can ask the operator to approve a call.
+        connectors: The connector keys the run's bot may reach, None for every one.
 
     Returns:
         The section, or None when the toolkit is withheld from this run.
@@ -980,7 +1001,7 @@ def _mcp_section(
         return None
     from services.agent.mcp.prompt import mcp_prompt_section
 
-    return mcp_prompt_section(surface, approvals=approvals)
+    return mcp_prompt_section(surface, approvals=approvals, connectors=connectors)
 
 
 def tool_prompt_sections(
@@ -996,11 +1017,20 @@ def tool_prompt_sections(
     Returns:
         The sections for the toolkits the run is offered, in prompt order.
     """
-    return _tool_sections(context.surface, build_session_state(context), approvals=approvals)
+    return _tool_sections(
+        context.surface,
+        build_session_state(context),
+        approvals=approvals,
+        connectors=context.connectors,
+    )
 
 
 def _tool_sections(
-    surface: str, state: Mapping[str, Any], *, approvals: bool = True
+    surface: str,
+    state: Mapping[str, Any],
+    *,
+    approvals: bool = True,
+    connectors: Collection[str] | None = None,
 ) -> list[prompts.PromptSection]:
     """The MCP section, then the web sources section, each only when its tools are offered.
 
@@ -1008,7 +1038,7 @@ def _tool_sections(
     """
     sections: list[prompts.PromptSection] = []
     try:
-        section = _mcp_section(surface, state, approvals=approvals)
+        section = _mcp_section(surface, state, approvals=approvals, connectors=connectors)
         if section is not None:
             sections.append(section)
     except Exception:
@@ -1107,6 +1137,7 @@ def tool_factory(context: ToolContext) -> Callable[..., list[Any]]:
             surface=state.get("surface", context.surface),
             user_id=state.get("user_id", context.user_id),
             analyzer_mode=state.get("analyzer_mode", context.analyzer_mode),
+            paper=bool(state.get("paper", context.paper)),
             trading_enabled=bool(state.get("trading_enabled", context.trading_enabled)),
             web_search_enabled=bool(state.get("web_search_enabled", context.web_search_enabled)),
             # agno's run state does not carry these keys, so the fallback is
@@ -1116,8 +1147,14 @@ def tool_factory(context: ToolContext) -> Callable[..., list[Any]]:
             run_id=run_context_id,
             session_id=session_id,
             extras=context.extras,
+            toolkits=context.toolkits,
+            connectors=context.connectors,
+            bot_id=context.bot_id,
+            bot_setup=context.bot_setup,
         )
-        return run_toolkits(asked)
+        from services.agent import tool_directory
+
+        return tool_directory.as_sent(asked.surface, run_toolkits(asked))
 
     return build_tools
 
@@ -1137,6 +1174,7 @@ ENGINE_TOOLKITS: frozenset[str] = frozenset(
         "sdk_guide",
         "websearch",
         "mcp",
+        "memory",
     }
 )
 
@@ -1183,6 +1221,7 @@ def build_agent(
     reasoning_effort: str | None = None,
     extra_sections: Iterable[prompts.PromptSection] = (),
     require_vision: bool = False,
+    require_pdf: bool = False,
     tool_call_limit: int = DEFAULT_TOOL_CALL_LIMIT,
     num_history_runs: int = DEFAULT_NUM_HISTORY_RUNS,
     max_prompt_chars: int | None = DEFAULT_MAX_PROMPT_CHARS,
@@ -1204,6 +1243,8 @@ def build_agent(
         extra_sections: Prompt sections the surface adds or replaces.
         require_vision: True when the turn carries an image. The build is
             refused, by name, on a model that cannot read one.
+        require_pdf: True when the turn carries a PDF, refused the same way on
+            a model that cannot read one.
         tool_call_limit: Maximum tool calls for the whole run.
         num_history_runs: How many previous runs are replayed into context.
         max_prompt_chars: Budget for the system prompt. The pinned security
@@ -1230,6 +1271,11 @@ def build_agent(
             f"{resolved.display_name} cannot read images. Remove the image, or "
             "choose a model that supports vision."
         )
+    if require_pdf and not resolved.supports_pdf:
+        raise PdfUnsupported(
+            f"{resolved.display_name} cannot read PDF files. Remove the PDF, or "
+            "choose a model that reads them."
+        )
 
     model = build_model(resolved, reasoning_effort=reasoning_effort)
 
@@ -1249,15 +1295,17 @@ def build_agent(
     except Exception:
         logger.exception("The agent skills section could not be built; continuing without it")
 
-    tool_sections = _tool_sections(context.surface, state)
+    tool_sections = _tool_sections(context.surface, state, connectors=context.connectors)
 
     system_prompt = prompts.build_system_prompt(
         surface=context.surface,
         trading_enabled=bool(state["trading_enabled"]),
         analyzer_mode=bool(state["analyzer_mode"]),
+        paper=bool(state["paper"]),
         override=settings.get_system_prompt_override(),
         extra_sections=[*skill_sections, *tool_sections, *extra_sections],
         max_chars=max_prompt_chars,
+        toolkits=context.toolkits,
     )
 
     agent = agent_cls(

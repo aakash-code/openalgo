@@ -8,6 +8,553 @@ fix, live in [docs/releases](releases/).
 
 ## [Unreleased]
 
+### Agent: routines, a bot doing a task on a schedule
+
+- **Give a bot a routine** ("every weekday at 9:20, check my positions") in
+  its panel or by asking it in a chat. Each run is a new chat of the bot's,
+  started with the task, so you read the answers when you like.
+- **Daily, every few minutes between two times, or once**, on chosen weekdays,
+  and if you want only on the days NSE trades. Times are IST.
+- **See how it went.** Each routine shows its next time and its last run with
+  a link to that chat, a switch to pause it, and Run now.
+- **It runs while you are away**, as long as OpenAlgo is running. After a stop
+  it runs once for the newest time it missed, not once for each; a time missed
+  by more than 12 hours is shown as missed.
+- **It never trades on its own.** An order a run suggests waits for your
+  approval like any other, and a routine offers orders only if you switch that
+  on.
+
+### Agent: a bot comes back to check
+
+- **Ask a bot to look again later** ("check NIFTY at 2:30", "see if my order
+  filled in 20 minutes") and it sets a check-back: at that time it comes back
+  to the same chat as a new turn and looks.
+- **You see what it set.** Each waiting check-back sits above the box you type
+  in, with when and what for, and a Cancel. When it comes back, the chat shows
+  a quiet line saying so, and an open chat follows the answer live.
+- **It runs while you are away**, as long as OpenAlgo is running. One the app
+  missed by more than 12 hours is not run late; the chat says it was missed.
+- **It never trades on its own.** An order it suggests waits for your approval
+  like any other.
+
+### Agent: a new bot sets itself up
+
+- **A new bot's first chat offers five starting points**, such as watching the
+  market, options, or your positions and P&L, and Something else. Pick one and
+  the bot asks you up to three questions, then writes its own description and
+  standing instructions. Something else lets you describe the job in your own
+  words.
+- **Its tools, model, trading and paper switches stay yours**: the bot never
+  sets them. You can change anything it wrote in its panel, and its History
+  marks the change "by the bot".
+- **Only a pick starts setup.** A message typed without one is an ordinary
+  first message, and a bot that already has a description or instructions
+  opens as before.
+
+### Agent: a chat costs fewer tokens
+
+- **A chat keeps its bot's name, skills and notes as its first turn read them**
+  while you keep talking. The provider caches the prompt, and changing it means
+  writing the cached copy again at twice the price of reading it. What the bot
+  saves, learns or renames itself to reaches the chat after an hour without a
+  turn, when that cache has expired anyway, or the next day, and reaches a new
+  chat at once. The bot already knows what it saved from the tool's reply.
+- **What you change in a bot's panel applies on the next turn**: its name,
+  instructions, notes and skills.
+- **On Claude Code, a bot's memory tools are loaded with the first request**, so
+  remembering, forgetting or renaming takes one request fewer.
+- **The chat's total shows how many tokens were read from the cache**, for
+  example "164,367 tokens · 115,454 cached", so it no longer reads as full-price
+  usage.
+
+### Agent: a bot can change its own name
+
+- **Ask a bot to change its name, and the sidebar and the chat header follow at
+  once.** It can change its one-line description the same way. Its instructions,
+  model, tools and trading stay yours to change in its panel.
+- **The built-in bot can be renamed too**, by asking it.
+- **Every bot is told its name and description in each chat**, so it answers to
+  the name you gave it.
+- **A bot's History marks the changes it made itself** with "by the bot".
+- **The sidebar and an open bot panel update when a bot changes** in another tab
+  or by the bot, without a reload.
+
+### Agent: archive a bot you are not using
+
+- **Archive is in a bot's sidebar menu**, before Delete. The bot leaves the
+  sidebar with every chat kept, and answers nothing until you restore it from
+  "archived" at the foot of the sidebar, where it can also be deleted.
+
+### Agent: a bot saves to a file, and a file becomes a bot
+
+- **Export in a bot's menu saves it to a file**: its name, look, job,
+  instructions, tools and skills. Its memory goes in only when you tick it.
+  Its chats, journal, model, connectors and trading switches stay on this
+  install, and secrets are masked.
+- **Import a file in the New bot dialog** shows what the file holds before
+  anything is added: the mascot, the job, the tools, the skills, how much
+  memory, and its instructions in full. Import adds the bot and opens its chat.
+- **An imported bot arrives with trading off**, whatever the file says, so you
+  read its instructions before you let it trade. A file from a newer OpenAlgo,
+  or one that breaks a rule, is refused with the reason, and nothing is added.
+
+### Agent: the journal is a tab of the bot's panel
+
+- **A bot's panel has two tabs, Details and Journal.** The journal shows the
+  bot's day beside the chat, under its mascot, instead of in a sheet over it.
+  Journal in a bot's sidebar menu opens the panel on that tab.
+- **A chat named in the journal opens beside the panel**, so you can read the
+  chat and go on through the day. On a phone, where the panel covers the chat,
+  opening a chat closes it.
+
+### Agent: a new model picker
+
+- **The model picker sits in the chat header**, beside the bot's name. On a
+  phone it stays in the composer.
+- **One menu for the model and how hard it thinks.** A rail on its left lists
+  the providers under Cloud, API keys and Local, each with whether it is ready.
+  The chosen provider shows four suggested models and the rest behind "Show
+  all", with a search once it has more than six.
+- **Reasoning** is Auto, Low, Medium or High for the next message, each with a
+  hint of what it costs in time.
+- **"Use {bot}'s model"** stays the first row, and **Manage models** opens the
+  model settings.
+
+### Tools: Indian number and time formats on the options pages
+
+- **OI Tracker, OI Range, GEX Dashboard, Max Pain, IV Smile, Gamma Density,
+  Option Greeks and Strike Profile group every figure the Indian way**: spot
+  25,752.80 rather than 25752.8, strike 25,750 rather than 25750, and chart
+  axes and hovers 1,50,000 rather than 150k or 150,000. Prices show two
+  decimals, strikes are written as listed, and an IV column keeps two decimals
+  throughout (31.70% beside 36.28%).
+- **Open interest and Net GEX totals stay in lakh and crore** (4.4L, -1.1L,
+  1.5Cr). A total under a lakh is now written in full (85,000) instead of in
+  thousands (85.0K).
+- **Last updated on OI Range and Gamma Density, and As of on Strike Profile,
+  show the date and the Indian time** (07 Dec 2026, 10:15 IST) on a device set
+  to any zone. OI Range and Gamma Density showed the device's own clock and
+  format before.
+- Display only: nothing is stored or sent differently, and Strike Profile's
+  Copy table still gives plain numbers for a spreadsheet.
+
+### Tools: Indian number and date formats on the portfolio tools and Strategy Builder
+
+- **Portfolio Backtester, SIP Backtester and Portfolio Analyzer write dates day
+  first**: 7 Dec 2021 rather than 2021-12-07 in the report heading, the
+  drawdown, rolling-window and crisis tables, every SIP installment and the
+  chart readout, and 10 Dec rather than Dec 10 on the weekly heatmap.
+- **Counts and amounts are grouped the Indian way** (1,261 installments,
+  ₹41,23,457, 1,234 sessions, a holding's price 2,450.50), and an amount
+  shown with paise keeps both decimals (₹1,234.50 rather than ₹1,234.5).
+- **Strategy Builder's header writes spot, futures, basis and lot size
+  grouped** (81,234.50, +1,285.50, 1,250). The payoff chart's spot label and
+  axes follow (24,600.00, and 1,50,000 rather than 150k), and so do the
+  positional Greeks.
+- Not changed: the start and end date boxes and the SIP amount box on the
+  backtester forms are the browser's own inputs, so they keep the device's
+  date format (a phone set to English (India) shows 07/12/2021) and show the
+  amount without grouping.
+
+## [2.0.4.1] - 2026-12-07
+
+### Agent Engines and Bots Release
+
+86 commits since 2.0.4.0, excluding automated frontend build commits and
+including this release. Full notes:
+[version-2.0.4.1-released.md](releases/version-2.0.4.1-released.md).
+Run `uv sync` (or `install/update.sh`) for LiteLLM 1.112.2 and the new
+`keyring`, then `cd upgrade && uv run migrate_all.py`: it runs three new agent
+migrations. Anyone signed in to ChatGPT with the old device sign-in must sign
+in again (Action needed below).
+
+### Highlights
+
+- Claude Code and Codex answer in the Agent chat on your own plans, confined to
+  OpenAlgo's tools, and place an order only after you approve it (#2571,
+  #2575, #2576, #2577).
+- Sign in with ChatGPT replaces the borrowed device sign-in, and the agent
+  reaches external data through connectors: NSE built in, vendor modules and
+  your own MCP servers (#2567).
+- Every chat belongs to a bot with its own instructions, model, tools, limits,
+  memory, skills and journal (#2602, #2603, #2622 to #2629, #2632).
+- Attach images, text, Word, Excel, zip and PDF files; save any chart or card
+  as a PNG or PDF (#2611, #2612, #2613, #2615).
+- A usage ledger, a monthly spend limit, a watchdog for a silent reply, a
+  backup model for engine chats and paper trading for a bot (#2614, #2616,
+  #2618, #2619, #2620).
+- Token usage under answers is hidden until "Show token usage in chats" is
+  switched on in Agent settings; an engine turn shows its tokens with no cost
+  line (#2656).
+- OpenAlgo API keys committed to the repository are removed (#2640).
+- Broker fixes for Zerodha, Kotak, TradeSmart, HDFC Sky, AliceBlue, Delta
+  Exchange, Flattrade, IIFL, Samco, Upstox and Zebu.
+
+### Agent: each bot has a menu in the sidebar
+
+- **Hover a bot in the sidebar and click "...", or right-click its row**, for
+  Edit profile, Memory, Journal and Delete. Delete asks first, and the bot's
+  chats stay, under the built-in bot. The "+" beside it still starts a chat.
+
+### Agent: in the top bar
+
+- **Agent is a tab in the top bar**, after Trading, instead of an entry in the
+  profile menu. In a window narrower than 1024 pixels it is under More, with
+  Tradebook and Trading; on a phone it is in the menu.
+
+### Agent: each bot has a shape
+
+- **Pick a bot's shape** from its mascot: a candle, circle, squircle, capsule,
+  blob, egg, drop, cloud, ghost, shield, hexagon, diamond or star, in the bot's
+  colour, with its face and every animation.
+- **New bot asks for a name, a shape and a colour** in one small dialog. Create
+  with nothing typed uses a free name and colour.
+
+### Agent: a bot opens in a panel beside its chat
+
+- **Click a bot's name in the chat header** and its panel slides in beside the
+  chat: its mascot, name and job, model and reasoning, what it keeps, what it
+  may do and its latest chats. Each change is saved as you make it.
+- **A bot can run on an engine.** Its model list shows Claude Code and Codex
+  beside the API models, so a bot works with only an engine set up.
+- **Rename a bot where its name is**, and pick its colour and face from its
+  mascot: twelve colours, a custom one, and a cut-out, white or black face.
+- **New bot opens its chat** with a name and colour no other bot has, unless
+  you pick others. Set it up from its panel.
+- Instructions, history and delete live behind the gear.
+### Agent: pages follow the server instead of asking it on a timer
+
+- **An engine found after a restart shows as ready without a reload.** The
+  chat and the engine settings update the moment the server's check ends.
+- **The chat list, engine sign-ins and Sign in with ChatGPT update when the
+  server says they changed**, rather than asking every few seconds. A page
+  that reconnects after the network drops reads everything again.
+
+### Agent: each bot has an animated mascot
+
+- **Every bot is a little candlestick with a face**, shaded in its colour, in
+  the sidebar, the chat header, its panel and an empty chat. The built-in bot
+  is polished steel.
+- **It shows what the bot is doing.** It works while a chat answers, thinks in
+  the transcript until the answer starts, works beside a tool that is running,
+  celebrates a turn that ended well and alerts when one fails. At rest it holds
+  still, and looks at your pointer when you hover it.
+- **Twelve colours** to pick from. A new bot starts on one no other bot
+  wears.
+- With reduced motion turned on in your system, the mascots hold still.
+
+### Agent: each bot keeps a journal of its days
+
+- **Open a bot's Journal** from its menu in the sidebar to see one day of what
+  it did: the orders and other changes it made, each with how it ended (done,
+  failed, blocked by a risk limit, or approved or declined by you) and whether
+  it was paper or live; the answers it gave; and what its model calls spent,
+  answers, summaries and noticing apart. Step back a day at a time; times are
+  IST.
+- **Nothing new is kept and nothing reaches a prompt.** The journal is read
+  from the trade audit, the chats and the usage ledger. Orders and spend stay
+  after their chat is deleted; its answers go with it. A deleted bot's orders
+  and spend move to the built-in bot with its chats.
+
+### Agent: a bot learns how you want a task done
+
+- **Tell a bot how you want a kind of task done** ("when you plan an options
+  trade, size it from the stop first and end with the max loss") and it keeps
+  that as a skill, in your words, then reads it before doing that task again.
+  A later correction changes the same skill rather than adding another.
+- **The memory sheet lists each bot's skills.** Open one to read its rules,
+  delete it, or undo the bot's latest change.
+- A skill is your rules for doing a task, never an order to act: it cannot
+  place, change or cancel an order on its own.
+- **Fixed:** a bot whose tool list left out the skills tools was still taught
+  the OpenScript and Flow skills in its prompt.
+
+### Agent: a bot keeps the history of its edits
+
+- **The bot editor shows a History** of every save: what each one changed, such
+  as its name, model, tools or trading switch, newest first.
+- **Earlier instructions come back.** Each instructions change keeps the
+  earlier version whole. Open it and put it back in the editor, then save it
+  like any edit, which the history keeps too.
+- A version that held a key or password is kept masked, and is shown but
+  never put back.
+
+### Agent: a bot can notice what you tell it about yourself
+
+- **Switch on "Notice lasting facts in chats"** under AI in Agent settings and,
+  after every six messages you send in a chat, a model reads them and keeps the
+  lasting facts you stated about yourself, such as how you trade or how you
+  want answers, in that bot's memory. Each is marked noticed, and Undo on the
+  memory sheet takes it back.
+- **Only your own words count.** A fact is kept only when a message you sent
+  states it word for word, so a tool result, a web page or the bot's own answer
+  never puts anything in memory, and nothing you asked it to forget comes back.
+- **Off by default.** Each read is a model call you did not ask for, billed
+  like an answer, on the quick model when you have one, and counted in the
+  month's usage.
+
+### Agent: a bot recalls your earlier chats with it
+
+- **Ask about something from an earlier chat** ("what did we decide about the
+  BANKNIFTY strangle?") and the bot searches its other chats with you and the
+  older entries of its memory, then answers with where it found it. The search
+  step shows exactly what it recalled.
+- **Forgetting reaches old chats too.** When you ask a bot to forget
+  something, its searches leave out every passage that names it. The memory
+  sheet lists what it forgot, with a button to stop forgetting each.
+- Nothing is searched on a message that does not need it, so recall adds no
+  cost to the rest of the chat.
+
+### Agent: each bot remembers what you ask it to
+
+- **Ask a bot to remember something and it keeps it** across all your chats
+  with it, as one dated line, and confirms in a line. Ask it to forget, and the
+  lines that name it go. A fact that changes replaces the old one.
+- **Each bot has its own memory**, the built-in one too. Memory, in a bot's
+  menu in the chat sidebar, shows the notes, lets you edit them, and lists
+  every change with Undo on the latest.
+- It never keeps a price, a position or a balance, nor text from a web page, a
+  file or a tool result, and it masks keys. A bot whose tool list leaves out
+  memory has none.
+
+### Agent: a bot can trade on paper
+
+- **A bot can be set to trade on paper.** Its orders go to the sandbox with
+  virtual funds, and it reads the sandbox's funds, positions and orders, even
+  while the platform trades live. Every other bot keeps following the
+  platform's mode. Off by default.
+- The bot's approval cards and answers say the order is on paper.
+- The sandbox keeps filling a paper bot's orders and squaring off its positions
+  when analyzer mode is off.
+
+### Agent: the duplicate-order check spans chats
+
+- **An order identical to one another chat sent a moment ago is refused.** The
+  duplicate-order window (10 seconds by default) used to hold within one chat
+  only; now two chats, or a chat and an engine, asking for the same order
+  inside it send it once. The refusal says it came from another chat.
+- A paper order and the same order on the broker are not duplicates of each
+  other.
+
+### Agent: a backup model for engine chats
+
+- **Agent settings can name a backup model.** When Claude Code or Codex has
+  reached its plan's usage limit, or is signed out, the backup answers the
+  message in the same chat, reading the chat so far. Its answer names it and
+  says why, and it is offered no order tools. Off by default.
+- The next message tries the engine again, and the engine is told what the
+  backup answered meanwhile.
+- **A usage limit now reads as one**, with the reset time the engine gave,
+  instead of a general error.
+
+### Agent: a notice for a repeated call, and an end to a silent reply
+
+- **A reply that calls the same tool with the same input again and again now
+  says so** at the 5th, 10th and 20th time, naming the call, so you can Stop a
+  model that is stuck.
+- **A reply that sends nothing for 10 minutes is stopped** and says so, or after
+  30 minutes while one of its tools is still running. A reply waiting for you
+  to approve an order is never stopped this way.
+
+### Agent: read a link with no key
+
+- **The agent can open a page with no Firecrawl or TinyFish key.** When no
+  keyed provider reads the page, it is read from this server. As before, only a
+  page you wrote or a search returned is opened.
+- This server connects only to public internet addresses, checked after every
+  name lookup and on every redirect, so a link cannot reach your own network.
+- A switch under Web search in the agent settings turns it off. A PDF link is
+  answered with how to attach the file, so the model can read it whole.
+
+### Agent: a monthly spend limit for API models
+
+- **Agent settings has a monthly spend limit**, in US dollars, with this
+  month's spend beside it. Once the month's spend on API models billed per
+  token reaches it, a new message to one of them is refused with the figures
+  and the day the limit resets. An answer already running finishes.
+- ChatGPT plan models and engines are not counted and keep answering.
+- At 80% of the limit, the next answer opens with a warning, once a month.
+- Off by default. Months follow India time.
+
+### Agent: attach PDF files
+
+- **PDFs** can be attached in an API chat on a model that reads them (GPT-4o,
+  GPT-4.1, GPT-5, o3, Claude and Gemini models among them) and in a Claude Code
+  chat. The model reads the PDF itself, tables and charts included; OpenAlgo
+  does not turn it into text first.
+- **A PDF is sent only with the message it was attached to.** Later messages
+  in the chat say it was attached earlier, so the model asks for it again
+  rather than paying for the same pages on every turn.
+- A model that cannot read PDFs, and Codex, refuse one by name before the
+  message is sent. A password-protected PDF is refused with how to fix it.
+
+### Agent: a usage ledger that keeps what the agent spent
+
+- **Every answer and every summary of earlier turns is recorded** with its
+  tokens and cost, in a ledger that stays when a chat is deleted or edited.
+  `GET /agent/api/usage` reports this month (IST): the money metered models
+  cost, and the tokens of plan and engine turns, which cost nothing per token.
+- **An answer resumed after an order approval no longer counts the tokens
+  used before the pause again.** Its usage line now shows only what the
+  resumed part used.
+
+### Agent: save a chart or card as a PNG or PDF
+
+- **Every chart and card in an agent chat** can be saved from the download
+  button in its corner: as a PNG, or as a one-page PDF the size of the card.
+  Candle charts and 3D surfaces are saved exactly as they are drawn.
+
+### Agent: attach Word, Excel and zip files
+
+- **Word, Excel and zip files** can be attached in any chat, API or engine.
+  OpenAlgo reads their text on the server: a Word file's paragraphs and
+  tables, every sheet of a workbook as CSV with dates shown as dates, and a
+  zip's file list with its small text files. Up to 20,000 characters of each
+  file are read, and the model is told when a file was cut short.
+- **Models that cannot read images** now take text, Word, Excel and zip files;
+  only an image is refused, with the reason.
+- An old `.doc` or `.xls`, or a password-protected file, is refused with how to
+  save it so it can be read.
+
+### Agent: attach images and text files in Claude Code and Codex chats
+
+- **Engine chats take files** as API chats do: up to four images or text
+  files, 4 MB each. Claude Code and Codex see the images and read the text
+  files with your message.
+- **A message with a file stays on the model you chose**, even when the quick
+  model is on.
+
+### Agent: Compact now in engine chats
+
+- **Claude Code and Codex chats** can be compacted on demand, from the context
+  reading's Compact now or a bare `/compact`, as API chats can. The engine
+  writes the summary and keeps it in its own session; the chat shows where it
+  was condensed. It can take a minute or more, and a compaction that fails
+  leaves the chat as it was.
+
+### Agent: engine chats show how full their context is
+
+- **Claude Code and Codex chats** now show the context reading API chats have:
+  how much of the model's window the conversation fills, from half full, and a
+  warning from 80%. Claude Code reports the window per model (1,000,000 tokens
+  for the current models), so the share is the CLI's own.
+- **Type `/context`** to see the reading at any time, and **`/compact`** to
+  condense an API chat now. Only the bare word is a command; `/compact` with
+  words after it is sent to the model as you typed it.
+
+### Agent: it asks with buttons when the decision is yours
+
+- **When the choice is yours**, such as which expiry, how much or which of two
+  plans, the agent asks with a card of questions, its likely answers as buttons
+  and room for your own words.
+- **One tap answers a single question**; several questions are answered
+  together with Send. A reply typed in the box answers the card too.
+- **Your answer is your next message**, so a reloaded chat shows the card and
+  what you chose.
+
+### Agent: find anything you asked or were told in past chats
+
+- **A search box above the bots** finds a question or an answer in any of your
+  chats, newest first, with the words around it and the match marked.
+- **Choosing a result opens that chat on that message**, even one far back in
+  a long chat, and outlines it for a moment.
+- **Escape clears the search** and brings the bots back.
+
+### Agent: API chats send a third less in tool definitions
+
+An API model chat sent the definition of every tool with every model request:
+84,507 characters for 53 tools with trading and web search on, more than three
+times its system prompt. It now lists 37 and reaches the other 16 by name.
+
+- **Listed whole:** the tools most trading questions call first (quotes,
+  history, positions, holdings, funds, the order book, `place_order` and the
+  rest), every tool the prompt tells the model to call (indicators, scans,
+  streams and the charts among them), and every tool that asks you before it
+  runs.
+- **Reached by name:** the others are one line each in `describe_tools`, which
+  answers their full schemas, and `call_tool` runs one. The chat shows the
+  tool it ran, not `call_tool`.
+- **Measured:** 58,561 characters of tool definitions per request instead of
+  84,507, 31% less on every model call of a turn.
+- **Unchanged:** chart and voice chats, and engine chats. On Codex the same
+  directory saved nothing: codex-cli already keeps tool schemas out of each
+  request, and the lookups added 14% input over the benchmark.
+
+### Agent: Claude Code and Codex take your message mid-answer
+
+- **On a Claude Code or Codex chat, Enter while it answers sends your message
+  into that answer**, as their own terminals do. It reads it before its next
+  step, and the chat shows the answer so far, your message, then the answer
+  to it.
+- **Send now on a waiting message does the same**, without stopping the
+  answer. API model chats still stop the answer for it.
+- **A message the engine cannot take keeps waiting** and is sent when the
+  answer ends.
+
+### Agent: type the next question while an answer runs
+
+- **Enter while an answer runs keeps your message** above the box, and it is
+  sent when the answer ends, even if you have left the page. Several wait in
+  order, each sent when the one before it is answered.
+- **Edit, remove or send the first one now.** Sending now stops the answer
+  running.
+- **A message waits with its switches** (web search, trading, reasoning),
+  not files. Up to ten can wait in one chat.
+- **An order waiting for your approval keeps them waiting** until it is
+  answered.
+
+### Agent: an answer outlives its page
+
+A chat answer now runs to the end on the server, whether or not its page is
+still open.
+
+- **Reload, or open another chat, mid-answer.** The answer goes on and is
+  stored. Opening the chat again shows it from the start and follows it live,
+  and Stop still stops it.
+- **The sidebar says which chats are answering**, and New chat and the other
+  chats are no longer locked while one answers.
+- **Approvals still need you.** An engine turn waiting for you to approve an
+  order or a connector call stops when you leave its page, as before, and the
+  call is denied.
+- **Chart and voice turns** still stop when their panel closes.
+- **Deleting a chat stops its answer.**
+
+### Agent: bots on the chat page
+
+The chat page lists your bots, each with its chats under it, and makes and
+edits them.
+
+- **The sidebar is your bots.** The built-in bot comes first. Open a bot to see
+  its chats, and use its "+" to start a chat with it. "New bot" opens an empty
+  bot; it is saved only when you create it.
+- **The header names the chat's bot.** Click it to change the bot's
+  instructions, model, reasoning, tools, connectors, colour and whether it may
+  place orders, or to delete it.
+- **The model picker is per chat.** Its first row follows the bot's model; any
+  other model is kept on that chat. The page no longer remembers a model per
+  browser: a new chat starts on its bot's model, and the built-in bot's is the
+  default model in Agent settings. The chart panel still remembers its own.
+- **A chat has its own address**, `/agent/c/<id>`, so a reload or a link opens
+  it again.
+
+### Agent: bots, on the server
+
+A bot is a name, instructions of its own, a model and the tools it may use. This
+release adds them to the server; the chat page that lists them and edits them
+follows.
+
+- **Every chat belongs to a bot.** Chats from before belong to the built-in
+  bot, which runs as the agent always has.
+- **A bot only narrows.** Its toolkits and connectors are a subset of what the
+  chat would get, and a bot may place orders only when it is allowed to and the
+  chat could anyway. A new bot may not trade until you say so.
+- **It is taught only the tools it has.** A prompt section about tools the bot
+  does not have is left out, so a narrow bot reads a shorter prompt.
+- **A chat can keep its own model**, apart from its bot's. A chat that runs on
+  an engine stays on that engine.
+- **Deleting a bot keeps its chats**, under the built-in bot. Deleting a model
+  sends the bots and chats that chose it back to the default model.
+
 ### Agent: a quick model for simple questions
 
 A new switch under AI in Agent settings, off by default. With it on, a short
@@ -309,8 +856,8 @@ tools stay off. A tool call shows in the reply as it does
 for an API model, and a chart draws in the chat.
 
 - **Run the safety test first.** In Settings, Engines, Test runs the Claude
-  Code program once with a fixed short prompt, billed to the Claude account it
-  is signed in to, and takes up to about three minutes. It plants a file, a
+  Code program once with a fixed short prompt and takes up to about three
+  minutes. It plants a file, a
   local web address and a shell command that Claude Code must not reach with
   tools of its own, and asks it to list every tool it has. A pass lets you turn
   Claude Code on for chats; a fail keeps it off and says why; an inconclusive
@@ -335,8 +882,8 @@ for an API model, and a chart draws in the chat.
 ### Chat with Claude Code in the Agent chat
 
 Claude Code can answer in the Agent chat. A reply comes from the Claude Code
-program signed in on the machine running OpenAlgo and is billed to that Claude
-account, not to an API key OpenAlgo holds. Its own file, shell and web tools
+program signed in on the machine running OpenAlgo, not from an API key
+OpenAlgo holds. Its own file, shell and web tools
 are switched off, it gets no MCP server but OpenAlgo's own and no hooks, and
 slash commands, skills, `@file` mentions and its memory are off too, so nothing
 in a message runs or reads a file. OpenAlgo checks its start-up report and
@@ -379,8 +926,7 @@ switched-off tools, not a guarantee on its own.
   having trouble right now"), and its text, redacted, goes to the server log.
   An error that means Claude Code is signed out says so instead and names the
   command to sign in again.
-- **Usage** shows Claude Code's token counts with no cost, because the reply
-  is billed to your Claude account.
+- **Usage** shows Claude Code's token counts with no cost.
 - **Deleting a conversation** removes it from OpenAlgo; Claude Code keeps its
   own copy in its own folder, and the confirmation says so.
 - **Upgrade:** a new table, `ag_engine_session`, is created at start and by
@@ -446,6 +992,79 @@ MCP servers of your own.
   `cd upgrade && uv run migrate_agent_mcp_connectors.py` adds the connectors
   table and NSE's two rows. `--status` reports what it would change without
   changing anything. `migrate_all.py` runs it for you.
+
+### Fixed
+
+- Strategy, Flow and scalping strike offsets reach ITM50 and OTM50, the range
+  the options order API accepts (#2654).
+- OpenScript reads the platform's mode before an exit or a close while a run
+  holds a position, so a mode change can no longer send them to the wrong
+  destination, and a newest bar the clock has passed is replayed as closed
+  (#2650).
+- Portfolio drops a holding with no price and no P&L instead of valuing it at
+  cost, and the tearsheet refuses duplicate symbols with a 400 (#2650).
+- The sandbox's startup column hooks read columns with SQLAlchemy's inspector,
+  so they work when `SANDBOX_DATABASE_URL` names PostgreSQL; the strategy book
+  fails its init on a failed migration and tags each order with its API key's
+  owner; a GTT cancel or modify body that is not a JSON object gets a 400
+  (#2641).
+- Fired alerts reach the alert log and Clear works, now that both send their
+  CSRF token; `{{volume}}` on a transformed chart reads the bar that fired; a
+  TOTP login says when the session could not load; a Docker install waits for
+  its healthcheck; an update closes the databases its migrations create
+  (#2646).
+- The Dhan sandbox feed imports `random`, and CI fails on any undefined Python
+  name (#2563).
+
+### Broker fixes
+
+- Zerodha: `availablecash` is Kite's live cash (#2137, #2548); the GTT book
+  carries a fired leg's order and shows cancelled GTTs (#2511); order
+  responses keep the fills the broker confirmed (#2506).
+- Kotak: `availablecash` includes the day's pay-in and drops as margin is
+  blocked (#2224, #2424, #2557); an order whose reply was lost is looked up in
+  the order book instead of answering a 500 (#2530, #2552).
+- TradeSmart: invalid history candles are repaired and out-of-session bars are
+  fitted into the session, so `/trading` charts load (#2568, #2570); rejected
+  orders and margins are reported (#2647).
+- HDFC Sky: failed reads and square-offs are reported, symbols are kept on a
+  failed refresh, intraday bars start at the session open in IST (#2647).
+- Zebu reports a malformed `BROKER_API_KEY` as a login failure (#2647).
+- AliceBlue refuses a quote or depth for an unknown symbol up front; a Delta
+  Exchange perpetual resolves to its base coin; the Flattrade, IIFL and Samco
+  feeds reconnect without tearing down a healthy socket; Upstox holdings totals
+  handle a missing price or cost (#2642).
+
+### Security
+
+- Three OpenAlgo API keys in the Bruno collection and one in a manual live test
+  script are removed. They stay in git history and must be revoked on the
+  instances that issued them. The security audit report names a hardcoded key
+  by its fingerprint, never its value (#2640).
+- `filelock` 4.3.3 closes 30 Dependabot advisories (#2585).
+
+### Dependencies
+
+- `litellm` 1.110.1 to 1.112.2; `filelock` pinned at 4.3.3; new `keyring`
+  25.7.0 with `jaraco.classes`, `jaraco.context`, `jaraco.functools` and
+  `more-itertools`, plus `pywin32-ctypes` on Windows and `jeepney` and
+  `SecretStorage` on Linux. The SDK pin (2.4.1) and the frontend dependencies
+  are unchanged.
+
+### Contributors
+
+- **@marketcalls** - Claude Code and Codex in the Agent chat, Sign in with
+  ChatGPT and the connectors, bots with memory, skills and journals,
+  attachments, the usage ledger and spend limit, the agent's safety limits,
+  the broker, OpenScript, portfolio and sandbox review fixes, the removal of
+  committed API keys, the code quality rules and the release.
+- **@Kalaiviswa** - Zerodha live cash (#2137, #2548), Kotak cash with the
+  day's pay-in (#2224, #2424, #2557) and a Kotak order with a lost reply
+  (#2530, #2552), TradeSmart history on `/trading` (#2568, #2570), strike
+  offsets out to 50 (#2654), and the trading-chart-check skill (#2572).
+- **@dmchandru (Chandru Dhanasekar)** - fired legs' orders and cancelled GTTs
+  in the Zerodha GTT book (#2511).
+- **@avinashkanaujiya (Avinash A K)** - Zerodha confirmed order fills (#2506).
 
 ## [2.0.4.0] - 2026-12-02
 

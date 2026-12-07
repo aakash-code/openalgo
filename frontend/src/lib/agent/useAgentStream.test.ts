@@ -1,23 +1,37 @@
 import { act, renderHook, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { UsageBilling } from '@/api/agent'
-import type { AgentFrame, EngineRequestFrame, UsageFrame } from './stream'
-import { type AgentMessage, useAgentStream } from './useAgentStream'
+import type { AgentFrame, AgentStreamRequest, EngineRequestFrame, UsageFrame } from './stream'
+import { type AgentMessage, createAgentMessage, useAgentStream } from './useAgentStream'
 
 /** A frame to deliver, or a wait the stream holds open on before the next one. */
-type Step = AgentFrame | (() => Promise<void>)
+type Step = AgentFrame | ((signal?: AbortSignal) => Promise<void>)
 
 let replies: Step[] = []
 
+/** What each stream was asked for, in order. */
+const requests: Array<{ path: string; body: unknown }> = []
+
 vi.mock('./stream', async (importOriginal) => ({
   ...(await importOriginal<typeof import('./stream')>()),
-  streamAgentFrames: async ({ onFrame }: { onFrame: (frame: AgentFrame) => void }) => {
+  streamAgentFrames: async ({ path, body, signal, onFrame }: AgentStreamRequest) => {
+    requests.push({ path, body })
     for (const step of replies) {
-      if (typeof step === 'function') await step()
+      if (typeof step === 'function') await step(signal)
       else onFrame(step)
     }
   },
 }))
+
+function untilAborted(signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve) =>
+    signal?.addEventListener('abort', () => resolve(), { once: true })
+  )
+}
+
+function nextTask(): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, 0))
+}
 
 function usageFrame(billing?: UsageBilling): UsageFrame {
   return {
@@ -50,6 +64,7 @@ async function answerWith(frames: AgentFrame[]) {
 
 beforeEach(() => {
   replies = []
+  requests.length = 0
 })
 
 describe('useAgentStream usage', () => {
@@ -197,5 +212,188 @@ describe('useAgentStream engine requests', () => {
       decision: 'deny',
       source: 'timeout',
     })
+  })
+})
+
+describe('useAgentStream rejoin', () => {
+  const question = () => createAgentMessage('user', 'How is NIFTY?', { id: 'stored-31' })
+  const liveStart: AgentFrame = {
+    type: 'start',
+    run_id: 'run-9',
+    session_id: 'session-9',
+    conversation_id: 7,
+    user_message_id: 31,
+  }
+
+  it('replays the running answer after the stored question', async () => {
+    replies = [liveStart, { type: 'token', delta: 'Still ' }, { type: 'token', delta: 'working' }]
+    const { result } = renderHook(() => useAgentStream())
+
+    let followed = false
+    await act(async () => {
+      result.current.setConversation(7, [question()])
+      followed = await result.current.rejoin()
+    })
+
+    expect(followed).toBe(true)
+    expect(requests).toEqual([{ path: '/conversations/7/live', body: { after: 0 } }])
+    expect(result.current.messages.map((item) => [item.id, item.content])).toEqual([
+      ['stored-31', 'How is NIFTY?'],
+      [expect.stringMatching(/^assistant-/), 'Still working'],
+    ])
+    expect(result.current.messages[1].runId).toBe('run-9')
+    expect(result.current.running).toBe(false)
+  })
+
+  it('adds nothing when no answer is left to follow', async () => {
+    replies = []
+    const { result } = renderHook(() => useAgentStream())
+
+    let followed = true
+    await act(async () => {
+      result.current.setConversation(7, [question()])
+      followed = await result.current.rejoin()
+    })
+
+    expect(followed).toBe(false)
+    expect(result.current.messages.map((item) => item.id)).toEqual(['stored-31'])
+  })
+
+  it('follows nothing in a chat that has no id yet', async () => {
+    const { result } = renderHook(() => useAgentStream())
+
+    let followed = true
+    await act(async () => {
+      followed = await result.current.rejoin()
+    })
+
+    expect(followed).toBe(false)
+    expect(requests).toEqual([])
+  })
+
+  it('keeps following a chat opened while another was answering', async () => {
+    replies = [
+      { type: 'start', run_id: 'run-5', session_id: 'session-5', conversation_id: 5 },
+      { type: 'token', delta: 'Old answer' },
+      untilAborted,
+    ]
+    const { result } = renderHook(() => useAgentStream())
+    let first: Promise<void> = Promise.resolve()
+    act(() => {
+      first = result.current.send('first question')
+    })
+    await waitFor(() => expect(result.current.running).toBe(true))
+
+    replies = [liveStart, nextTask, { type: 'token', delta: 'Live answer' }]
+    let followed = false
+    await act(async () => {
+      result.current.setConversation(7, [question()])
+      followed = await result.current.rejoin()
+      await first
+    })
+
+    expect(followed).toBe(true)
+    expect(result.current.messages.map((item) => item.content)).toEqual([
+      'How is NIFTY?',
+      'Live answer',
+    ])
+    expect(result.current.running).toBe(false)
+  })
+})
+
+describe('useAgentStream questions', () => {
+  it('puts the questions asked on the answer', async () => {
+    const answer = await answerWith([
+      { type: 'question', id: 'q_1', questions: [{ question: 'Which expiry?', options: [] }] },
+      { type: 'question', id: 'q_2', questions: [] },
+    ])
+
+    expect(answer?.questions).toEqual([
+      { id: 'q_1', questions: [{ question: 'Which expiry?', options: [] }] },
+    ])
+  })
+})
+
+describe('useAgentStream steer', () => {
+  const steered = (answerId: number | string): AgentFrame => ({
+    type: 'steered',
+    content: 'And BANKNIFTY?',
+    message_id: 41,
+    answer_id: answerId,
+  })
+
+  it('closes the answer so far, then shows the message, then streams the rest', async () => {
+    replies = [
+      { type: 'start', run_id: 'run-1', session_id: 'session-1', conversation_id: 7 },
+      { type: 'token', delta: 'Looking at NIFTY.' },
+      steered(40),
+      { type: 'token', delta: 'BANKNIFTY is up.' },
+      { type: 'done', reason: 'stop' },
+    ]
+    const { result } = renderHook(() => useAgentStream())
+
+    await act(async () => {
+      await result.current.send('How is NIFTY?')
+    })
+
+    expect(result.current.messages.map((item) => [item.id, item.role, item.content])).toEqual([
+      [expect.stringMatching(/^user-/), 'user', 'How is NIFTY?'],
+      ['stored-40', 'assistant', 'Looking at NIFTY.'],
+      ['stored-41', 'user', 'And BANKNIFTY?'],
+      [expect.stringMatching(/^assistant-/), 'assistant', 'BANKNIFTY is up.'],
+    ])
+    expect(result.current.messages[1].streaming).toBe(false)
+  })
+
+  it('shows only the message when the answer had nothing yet', async () => {
+    replies = [
+      { type: 'start', run_id: 'run-1', session_id: 'session-1', conversation_id: 7 },
+      steered(''),
+      { type: 'token', delta: 'BANKNIFTY is up.' },
+      { type: 'done', reason: 'stop' },
+    ]
+    const { result } = renderHook(() => useAgentStream())
+
+    await act(async () => {
+      await result.current.send('How is NIFTY?')
+    })
+
+    expect(result.current.messages.map((item) => [item.role, item.content])).toEqual([
+      ['user', 'How is NIFTY?'],
+      ['user', 'And BANKNIFTY?'],
+      ['assistant', 'BANKNIFTY is up.'],
+    ])
+  })
+
+  it('adds nothing twice for a page that rejoined after the split was stored', async () => {
+    replies = [
+      {
+        type: 'start',
+        run_id: 'run-9',
+        session_id: 'session-9',
+        conversation_id: 7,
+        user_message_id: 31,
+      },
+      { type: 'token', delta: 'Looking at NIFTY.' },
+      steered(40),
+      { type: 'token', delta: 'BANKNIFTY is up.' },
+    ]
+    const { result } = renderHook(() => useAgentStream())
+
+    await act(async () => {
+      result.current.setConversation(7, [
+        createAgentMessage('user', 'How is NIFTY?', { id: 'stored-31' }),
+        createAgentMessage('assistant', 'Looking at NIFTY.', { id: 'stored-40' }),
+        createAgentMessage('user', 'And BANKNIFTY?', { id: 'stored-41' }),
+      ])
+      await result.current.rejoin()
+    })
+
+    expect(result.current.messages.map((item) => [item.id, item.content])).toEqual([
+      ['stored-31', 'How is NIFTY?'],
+      ['stored-40', 'Looking at NIFTY.'],
+      ['stored-41', 'And BANKNIFTY?'],
+      [expect.stringMatching(/^assistant-/), 'BANKNIFTY is up.'],
+    ])
   })
 })
