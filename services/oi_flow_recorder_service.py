@@ -471,6 +471,10 @@ def record_once(now_ist: datetime | None = None, only: str | None = None) -> int
 
     sample_time = now_ist.replace(second=0, microsecond=0, tzinfo=None)
     started = time.monotonic()
+    # The feed's state at this minute's boundary, taken before any chain call:
+    # the book keeps only the latest boundary, so an underlying whose chain
+    # comes back after the next one could no longer reach its own minute.
+    fed = {u: _feed_minute(u, sample_time) for u, _ in active}
     written = 0
     for underlying, quote_exchange in active:
         if stream_registry.should_stop():
@@ -486,26 +490,21 @@ def record_once(now_ist: datetime | None = None, only: str | None = None) -> int
                 underlying, quote_exchange, expiry, recorded_strikes(), api_key
             )
             broker_call_stats.note("oi_flow_recorder", "option_chain")
-            if not ok:
-                logger.warning(
-                    f"oi_flow: option chain for {underlying} was not available this minute"
-                )
-                continue
-            _overlay_feed(chain, underlying, sample_time)
             # A chain that came back after its minute ended holds a later
             # minute's open interest. Stored under this one it drew a jump that
             # never happened (19-Oct-2026, NIFTY 09:59 and 10:00, when Upstox
-            # calls waited minutes); left out, the gap fill supplies the minute
-            # from history, stamped where it belongs.
-            if now_ist.second + (time.monotonic() - started) >= 60:
-                logger.warning(
-                    f"oi_flow: option chain for {underlying} arrived after its minute "
-                    f"({sample_time:%H:%M}); the gap fill will take that minute from history"
+            # calls waited minutes).
+            late = ok and now_ist.second + (time.monotonic() - started) >= 60
+            if ok and not late:
+                _overlay_feed(chain, underlying, sample_time, fed[underlying])
+                written += insert_samples(
+                    chain_samples(chain, underlying, quote_exchange, expiry, sample_time, "live")
+                )
+            else:
+                written += _record_from_feed(
+                    underlying, quote_exchange, expiry, sample_time, fed[underlying], late
                 )
                 continue
-            written += insert_samples(
-                chain_samples(chain, underlying, quote_exchange, expiry, sample_time, "live")
-            )
         except Exception:
             logger.exception(f"oi_flow: recording {underlying} failed this minute")
             continue
@@ -516,7 +515,96 @@ def record_once(now_ist: datetime | None = None, only: str | None = None) -> int
     return written
 
 
-def _overlay_feed(chain: dict, underlying: str, sample_time: datetime) -> int:
+def _feed_minute(underlying: str, sample_time: datetime) -> tuple[dict[str, dict], float | None]:
+    """The live feed's {symbol: {ltp, oi, volume}} at `sample_time`'s boundary
+    and the underlying's price then; ({}, None) when the book is off or holds
+    another minute."""
+    try:
+        from services.live_option_book import enabled, get_book
+    except ImportError:
+        return {}, None
+    if not enabled():
+        return {}, None
+    book = get_book()
+    return book.minute_state(underlying, sample_time), book.minute_spot(underlying, sample_time)
+
+
+def _feed_chain(
+    underlying: str,
+    quote_exchange: str,
+    expiry: str,
+    fed: tuple[dict[str, dict], float | None],
+) -> dict | None:
+    """An option chain of the contracts the feed spoke for at the minute's
+    boundary, or None when it held none or no price for the underlying then.
+
+    Contracts come from the symbol master, so this makes no broker call.
+    """
+    state, spot = fed
+    if not state or not spot:
+        return None
+    from services.live_option_book import get_book
+
+    listed = get_book().contracts(underlying, options_exchange(quote_exchange), expiry)
+    rows: dict[float, dict] = {}
+    for symbol, leg in state.items():
+        meta = listed.get(symbol)
+        if meta is None:
+            continue
+        strike, side, lot = meta
+        rows.setdefault(strike, {"strike": strike})[side.lower()] = {
+            "symbol": symbol,
+            "ltp": leg["ltp"],
+            "oi": leg["oi"],
+            "volume": leg.get("volume"),
+            "lotsize": lot,
+            "_source": "feed",
+        }
+    if not rows:
+        return None
+    return {"underlying_ltp": spot, "chain": [rows[k] for k in sorted(rows)]}
+
+
+def _record_from_feed(
+    underlying: str,
+    quote_exchange: str,
+    expiry: str,
+    sample_time: datetime,
+    fed: tuple[dict[str, dict], float | None],
+    late: bool,
+) -> int:
+    """Store a minute whose option chain failed or came back late from the feed alone.
+
+    The feed holds the contracts around the price (OI_BOOK_STRIKES), which is
+    every one the Writer Flow readers use. Dropped instead, the minute waited
+    for the gap fill, which asks history once per contract from the same
+    Upstox allowance the chains wait on. On 7-Dec-2026, with seven
+    underlyings recorded whole one after another, NIFTY had no live reading
+    for 48 of 385 minutes and MIDCPNIFTY, fifth in line, for 325.
+    """
+    what = "arrived after its minute" if late else "was not available"
+    chain = _feed_chain(underlying, quote_exchange, expiry, fed)
+    if chain is None:
+        logger.warning(
+            f"oi_flow: option chain for {underlying} {what} ({sample_time:%H:%M}) and the "
+            "live feed held nothing for it; the gap fill will take that minute from history"
+        )
+        return 0
+    logger.warning(
+        f"oi_flow: option chain for {underlying} {what} ({sample_time:%H:%M}); "
+        "stored the contracts the live feed held at the minute"
+    )
+    return insert_samples(
+        chain_samples(chain, underlying, quote_exchange, expiry, sample_time, "feed")
+    )
+
+
+def _overlay_feed(
+    chain: dict,
+    underlying: str,
+    sample_time: datetime,
+    fed: tuple[dict[str, dict], float | None] | None = None,
+) -> int:
     """Put the live feed's state at the minute boundary over the chain's values.
 
     The chain call answers a few seconds after the minute ends, so its open
@@ -524,21 +612,14 @@ def _overlay_feed(chain: dict, underlying: str, sample_time: datetime) -> int:
     book (OI_BOOK_ENABLED) copies the feed at the boundary itself; for every
     contract the feed updated during the minute, that is the state the minute
     ended with. Contracts the feed did not speak for keep the chain's values.
-    Returns how many legs were taken from the feed.
+    Returns how many legs were taken from the feed. `fed` is the state as
+    _feed_minute took it; read now when not given.
     """
-    try:
-        from services.live_option_book import enabled, get_book
-    except Exception:
-        return 0
-    if not enabled():
-        return 0
-    book = get_book()
-    state = book.minute_state(underlying, sample_time)
+    state, spot = fed if fed is not None else _feed_minute(underlying, sample_time)
     if not state:
         return 0
     # The index at the same instant, so a premium move and the index move
     # read against it come from one moment.
-    spot = book.minute_spot(underlying, sample_time)
     if spot:
         chain["underlying_ltp"] = spot
     taken = 0

@@ -14,7 +14,9 @@ page is about reading it.
    restart). It records NIFTY, BANKNIFTY and SENSEX by default; add
    commodities to `OI_FLOW_UNDERLYINGS` as `CRUDEOIL:MCX`, `NATURALGAS:MCX`.
    Each one records while its own market is open, by the market calendar:
-   NIFTY options to 15:40 (closing auction), MCX to 23:55.
+   NIFTY options to the calendar's F&O close (15:40 as shipped; F&O has
+   traded to 15:45 since 7-Dec-2026, so set NFO and BFO to 15:45 under
+   Admin, Market Timings to record the last minutes), MCX to 23:55.
 2. On `/trading`, chart the **index** (NIFTY on NSE_INDEX, SENSEX on
    BSE_INDEX), or for a commodity the **near-month future**
    (CRUDEOIL19NOV26FUT), which is what MCX options are priced against. Any

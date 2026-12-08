@@ -49,9 +49,11 @@ def _zipped_csv(rows=ROWS):
 def _clear_book_cache():
     bhav._book_cache.clear()
     bhav._failed_at.clear()
+    bhav._sessions.clear()
     yield
     bhav._book_cache.clear()
     bhav._failed_at.clear()
+    bhav._sessions.clear()
 
 
 def test_a_row_maps_onto_the_symbol_the_platform_uses():

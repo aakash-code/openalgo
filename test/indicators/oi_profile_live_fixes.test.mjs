@@ -459,3 +459,26 @@ test('the walls are the biggest put strike at or below the money and the biggest
   // Calls shed on net: no ratio to give rather than a negative one.
   assert.equal(changeSummary([{ ce_oi_change: -5, pe_oi_change: 10 }]).ratio, null)
 })
+
+test('before the open the build-up is named by its session, not called today', async () => {
+  // 9-Dec-2026 at 03:56 the profile read 8 Dec's build and called it today's.
+  const lastSession = { ...success, market_open: false, change_session: '2026-12-08' }
+  const h = harness({ settings: { mode: 'oi', outline: true }, fetchImpl: routine(lastSession) })
+  try {
+    await waitFor(() => h.texts().some((t) => t.includes('calls +26.37L')), 'the build-up')
+    const line = h.texts().find((t) => t.startsWith('OI Profile:'))
+    assert.match(line, / \| 8 Dec calls \+26\.37L, puts \+15\.42L \(change PCR 0\.58\)/)
+    assert.doesNotMatch(line, /Today calls/)
+  } finally {
+    h.teardown()
+  }
+})
+
+test('changeLabel names an earlier session by its date and today as today', () => {
+  const at0358 = Date.UTC(2026, 11, 8, 22, 28) // 9 Dec 03:58 IST
+  assert.equal(indicator.changeLabel('2026-12-08', at0358), '8 Dec')
+  assert.equal(indicator.changeLabel('2026-12-09', at0358), 'Today')
+  assert.equal(indicator.changeLabel('2026-12-09', Date.UTC(2026, 11, 8, 18, 29)), '9 Dec') // 23:59 IST on 8 Dec
+  assert.equal(indicator.changeLabel(null, at0358), 'Today')
+  assert.equal(indicator.changeLabel('not a date', at0358), 'Today')
+})

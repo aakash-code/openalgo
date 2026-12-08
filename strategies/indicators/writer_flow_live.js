@@ -1118,7 +1118,7 @@ export default function ({ registerIndicator, nulls, onServerEvent: listen }) {
           const text = state.problem
             ? `Writer Flow: ${state.problem}`
             : body
-              ? `Writer Flow ${body.underlying} ${body.expiry}, ${Math.round((body.step_seconds || 60) / 60)} min steps, OI in ${body.oi_unit === 'lots' ? 'lots' : 'lakh qty'}, ${body.times[body.times.length - 1] ?? ''}${pastNote(state.past)}`
+              ? `Writer Flow ${body.underlying} ${body.expiry}${expiredNote(body)}, ${Math.round((body.step_seconds || 60) / 60)} min steps, OI in ${body.oi_unit === 'lots' ? 'lots' : 'lakh qty'}, ${body.times[body.times.length - 1] ?? ''}${pastNote(state.past)}`
               : 'Writer Flow: loading'
           c.font = `${11 * dpr}px sans-serif`
           c.globalAlpha = 0.8
@@ -1570,6 +1570,16 @@ const LINE_MAX = 6 // px, the strongest wall of the recorded cycle
  * drew BANKNIFTY 64,500 as resistance under a price of 64,635 (20-Nov-2026).
  * Within half a strike of the price either side may hold it.
  */
+/**
+ * " (expired)" once the series an answer reads has stopped trading, else "".
+ * From the close of an expiry to the next open, the last session shown is the
+ * expired series', whose walls no longer hold anything. Pure.
+ */
+export function expiredNote(body, now = Date.now()) {
+  const close = Number(body?.expiry_close)
+  return Number.isFinite(close) && close > 0 && now / 1000 >= close ? ' (expired)' : ''
+}
+
 export function levelSide(wall, spot, half) {
   if (!Number.isFinite(spot)) return wall.put >= wall.call
   const below = wall.strike <= spot + half
@@ -1907,18 +1917,27 @@ function levelsIndicator(underlyingInput, nulls) {
             }
           }
 
-          // The gamma flip's price, small, beside its line.
+          // Words stay left of the strike tags: on the 8-Dec-2026 NIFTY chart
+          // the status line ran under the 25,900 tag and was cut off.
+          const wordsRight = rc.plotWidth - 6 - state.edgeHeld - (tagsWidth ? tagsWidth + 4 : 0)
+
+          // The gamma flip's price, small, beside its line, on the chart's
+          // background: it sits over the latest candles, which hid it.
           const flip = body?.gamma?.flip
           if (body && flip != null && settings.gamma !== false) {
             const y = yOf(rc, flip)
             if (y != null && y > 8 && y < rc.plotHeight - 8) {
               const text = `Gamma flip ${formatStrike(Math.round(flip))}`
-              const right = rc.plotWidth - 6 - state.edgeHeld
               c.font = `${10 * dpr}px sans-serif`
               c.textBaseline = 'middle'
-              c.globalAlpha = 0.8
+              const tw = c.measureText(text).width / dpr
+              const x = wordsRight - tw
+              c.globalAlpha = 0.75
+              c.fillStyle = rc.theme?.background || '#131722'
+              c.fillRect((x - 3) * dpr, (y - 16) * dpr, (tw + 6) * dpr, 14 * dpr)
+              c.globalAlpha = 0.85
               c.fillStyle = rc.theme?.lineColor || rc.theme?.axisText
-              c.fillText(text, (right - c.measureText(text).width / dpr) * dpr, (y - 9) * dpr)
+              c.fillText(text, x * dpr, (y - 9) * dpr)
             }
           }
 
@@ -1934,14 +1953,14 @@ function levelsIndicator(underlyingInput, nulls) {
           const text = state.problem
             ? `Option levels: ${state.problem}`
             : body
-              ? `Option levels ${body.underlying} ${body.expiry}, ${body.minute}`
+              ? `Option levels ${body.underlying} ${body.expiry}${expiredNote(body)}, ${body.minute}`
               : 'Option levels: loading'
           c.font = `${11 * dpr}px sans-serif`
           c.textBaseline = 'bottom'
           c.globalAlpha = 0.8
           c.fillStyle = rc.theme?.axisText || NEUTRAL
           const tw = c.measureText(text).width / dpr
-          c.fillText(text, (rc.plotWidth - 8 - state.edgeHeld - tw) * dpr, (rc.plotHeight - 6) * dpr)
+          c.fillText(text, (wordsRight - 2 - tw) * dpr, (rc.plotHeight - 6) * dpr)
           c.restore()
           state.labelCanvas = c
           holdRightLabels(c, labelsOwner, { width: tagsWidth ? tagsWidth + 6 : 0, note: true })

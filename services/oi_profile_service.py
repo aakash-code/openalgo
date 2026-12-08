@@ -28,6 +28,7 @@ from database.market_calendar_db import is_market_open
 from database.token_db_enhanced import fno_search_symbols
 from services.history_service import get_history
 from services.nse_oi_bhavcopy import cached_previous_session_oi as _nse_cached_book
+from services.nse_oi_bhavcopy import displayed_session as _nse_displayed_session
 from services.nse_oi_bhavcopy import previous_session_oi as _nse_previous_session_oi
 from services.nse_oi_bhavcopy import underlying_of as _underlying_of
 from services.option_chain_service import get_option_chain
@@ -517,7 +518,11 @@ def _fetch_prev_session_oi(
         answer, not a pending one.
     """
     ist = pytz.timezone("Asia/Kolkata")
-    today = datetime.now(ist).strftime("%Y-%m-%d")
+    # The session on screen, not the date: before the open it is the last
+    # session, whose anchor is the one before it. Anchors are cached under it,
+    # and it ends the history range, so the broker fallback's "row before the
+    # latest" is that same session's previous close.
+    today = _nse_displayed_session(options_exchange).strftime("%Y-%m-%d")
     # Two weeks back: the range has to hold two sessions that traded even
     # across a long weekend and a holiday, because the anchor is the row
     # before the latest one.
@@ -894,6 +899,9 @@ def get_oi_profile_data(
         prev_oi_map = {}
         change_pending = False
         windowed_requested = 0
+        # The session whose build the change columns show. Before the open it
+        # is the last one, so the chart names it rather than calling it today.
+        change_session: str | None = None
         if include_change:
             if windowed:
                 oi_change_map = _fetch_windowed_oi_changes(
@@ -912,6 +920,7 @@ def get_oi_profile_data(
                 prev_oi_map, change_pending = _fetch_prev_session_oi(
                     option_symbols_for_history, options_exchange, api_key, interval
                 )
+                change_session = _nse_displayed_session(options_exchange).isoformat()
 
         # Step 4: Compute OI changes, summed over every selected expiry.
         # Each leg also goes out with the OI it is measured against ("base"), so
@@ -960,6 +969,7 @@ def get_oi_profile_data(
             # columns are not, so a client showing them should ask again soon
             # rather than wait out its usual beat.
             "oi_change_pending": change_pending,
+            "change_session": change_session,
         }
         # The nearest expiry's strikes outside the window, for a whole-chain
         # max pain (see beyond_window). Only that expiry: max pain is where one

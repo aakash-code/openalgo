@@ -75,6 +75,8 @@ def test_the_day_reads_as_a_bull_run(client):
     body = r.get_json()
     assert body["status"] == "success"
     assert (body["expiry"], body["date"], body["step_seconds"]) == ("19OCT26", "2026-10-16", 60)
+    # 19 Oct 15:40 IST: the chart calls the series expired after it.
+    assert body["expiry_close"] == 1792404600
     assert body["strikes"] == [23000.0, 23050.0]
     assert len(body["times"]) == 21 and body["times"][0] == "09:15"
     # Heatmap rows match the strikes, columns the times; the first minute has

@@ -327,14 +327,11 @@ def market_minutes(base: str, quotes: list[dict]):
 # ---------------------------------------------------------------------- read
 
 
-def _expiry_at(expiry: str) -> datetime:
-    return datetime.strptime(expiry, "%d%b%y").replace(hour=15, minute=30)
-
-
 def compute(day: date) -> dict | None:
     """The read for a day from what is stored. Makes no broker call."""
     from database.oi_flow_db import expiry_for_day, load_day, load_market_quotes
     from services.market_read.core import ReadInputs, build_read
+    from services.oi_flow_analysis import expiry_close
     from services.option_greeks_service import calculate_chain_greeks
 
     base = main_underlying()
@@ -347,11 +344,12 @@ def compute(day: date) -> dict | None:
         if other_expiry:
             others[name] = load_day(name, other_expiry, day)
     market, prev_close = market_minutes(base, load_market_quotes(day))
+    samples = load_day(base, expiry, day)
     read = build_read(
         ReadInputs(
             underlying=base,
-            samples=load_day(base, expiry, day),
-            expiry_at=_expiry_at(expiry),
+            samples=samples,
+            expiry_at=expiry_close(expiry, samples[0].get("exchange") if samples else "NFO", base),
             market=market,
             prev_close=prev_close,
             others=others,

@@ -307,9 +307,7 @@ def _official_close(day: date, samples: list[dict]):
     from services.nse_oi_bhavcopy import cached_previous_session_oi, underlying_of
 
     exchange = str(samples[0].get("exchange") or "").upper() if samples else ""
-    book = _books.get((exchange, day))
-    if book is None and day == _today():
-        book = cached_previous_session_oi(exchange)
+    book = _books.get((exchange, day)) or cached_previous_session_oi(exchange, day)
     if book is None:
         _fetch_book(exchange, day)
         return None

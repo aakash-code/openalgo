@@ -16,6 +16,7 @@ from __future__ import annotations
 import os
 import re
 import time
+from collections import defaultdict
 from collections.abc import Callable
 from contextlib import contextmanager
 from datetime import date, datetime, timedelta
@@ -354,6 +355,49 @@ def near_money(rows: list[dict], strikes: int) -> list[dict]:
     return out
 
 
+# A history fill between two live readings of the same contract no further
+# apart than this is dropped (drop_bridged_fills).
+FILL_BRIDGE_MINUTES = 5
+
+
+def drop_bridged_fills(rows: list[dict]) -> list[dict]:
+    """Rows without the history fills that sit inside a contract's live readings. Pure.
+
+    A minute the live recording missed is filled from the broker's one-minute
+    candles, and a candle's open interest is from another moment than the live
+    readings around it: 8-Dec-2026, NIFTY 26000 CE read 2.74 Cr live at 13:13,
+    2.10 Cr filled at 13:14 and 2.57 Cr live at 13:15, so the fill drew a false
+    unwind and rebuild of 64 lakh. Over 24 Nov to 8 Dec a fill inside live
+    readings added six times the back-and-forth of a live minute. Dropped, the
+    next live reading carries the minute's change. Fills before a contract's
+    first live reading, after its last, or across a longer gap are kept: there
+    they are the only record. `rows` are ordered by sample_time.
+    """
+    by_symbol: dict[str, list[int]] = defaultdict(list)
+    for i, r in enumerate(rows):
+        by_symbol[r.get("symbol") or ""].append(i)
+    bridge = timedelta(minutes=FILL_BRIDGE_MINUTES)
+    dropped: set[int] = set()
+    for order in by_symbol.values():
+        before: int | None = None
+        run: list[int] = []
+        for i in order:
+            if rows[i].get("source") == "backfill":
+                run.append(i)
+                continue
+            if (
+                run
+                and before is not None
+                and rows[i]["sample_time"] - rows[before]["sample_time"] <= bridge
+            ):
+                dropped.update(run)
+            run = []
+            before = i
+    if not dropped:
+        return rows
+    return [r for i, r in enumerate(rows) if i not in dropped]
+
+
 def load_day(
     underlying: str,
     expiry: str,
@@ -363,7 +407,8 @@ def load_day(
 ) -> list[dict]:
     """Every sample for one underlying and expiry on one day, oldest first.
 
-    Each minute's ATM +-window_strikes() only (near_money), unless
+    History fills inside a contract's live readings are left out
+    (drop_bridged_fills). Each minute's ATM +-window_strikes() only (near_money), unless
     `full_chain`: Smart OI sums a fixed window over the whole day and needs
     every strike the record holds.
 
@@ -388,6 +433,7 @@ def load_day(
             while batch := cur.fetchmany(LOAD_BATCH):
                 out.extend(dict(zip(SAMPLE_COLUMNS, row, strict=True)) for row in batch)
                 pause()
+    out = drop_bridged_fills(out)
     return out if full_chain else near_money(out, window_strikes())
 
 
@@ -403,7 +449,12 @@ def recorded_minutes(underlying: str, expiry: str, trade_date: date) -> set[date
     sixteen NIFTY minutes with 12 of 31 strikes; counted as held because they
     had any row, they were never asked for again, and most strips on the chart
     stayed blank through them. A minute counts once it holds at least
-    COMPLETE_MINUTE_SHARE of the day's median contracts per minute.
+    COMPLETE_MINUTE_SHARE of the day's median contracts per minute, or of the
+    window a fill supplies (ATM +-window_strikes()) when that is smaller.
+    Measured against the whole chain alone (OI_FLOW_RECORD_FULL_CHAIN, NIFTY
+    about 267 contracts a minute), a minute filled from history (62) or stored
+    from the live feed (about 82) never counted as held, and every one was
+    asked of history again.
     """
     where = _day_filter(underlying, expiry, trade_date)
     with get_connection() as conn:
@@ -414,8 +465,8 @@ def recorded_minutes(underlying: str, expiry: str, trade_date: date) -> set[date
     if not counts:
         return set()
     ordered = sorted(counts.values())
-    typical = ordered[len(ordered) // 2]
-    return {t for t, n in counts.items() if n >= typical * COMPLETE_MINUTE_SHARE}
+    whole = min(ordered[len(ordered) // 2], 2 * (2 * window_strikes() + 1))
+    return {t for t, n in counts.items() if n >= whole * COMPLETE_MINUTE_SHARE}
 
 
 def day_row_count(underlying: str, expiry: str, trade_date: date) -> int:

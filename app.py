@@ -1258,7 +1258,7 @@ def _restore_caches_background():
             logger.debug(f"Cache restoration skipped: {e}")
 
         try:
-            from services.nse_oi_bhavcopy import previous_session_oi
+            from services.nse_oi_bhavcopy import warm_up
 
             # NSE's daily F&O file carries the previous session's open interest
             # for every contract in the market - the anchor "Change in OI" is
@@ -1271,8 +1271,8 @@ def _restore_caches_background():
             # for the database and holds an app context, which the market
             # calendar needs to work out which session to anchor on. A failure
             # here is not recorded, so it cannot hold off the first real request.
-            previous_session_oi("NFO", record_failure=False)
-            previous_session_oi("BFO", record_failure=False)  # BSE's, for SENSEX
+            warm_up("NFO")
+            warm_up("BFO")  # BSE's, for SENSEX
         except Exception as e:
             logger.debug(f"NSE open interest warm-up skipped: {e}")
 

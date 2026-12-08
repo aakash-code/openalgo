@@ -278,23 +278,47 @@ BEARISH = {("CE", WRITING), ("CE", UNWINDING), ("PE", COVERING), ("PE", BUYING)}
 # underlying explains, and that sign is not sensitive to the rate.
 RATE = 0.065
 YEAR_SECONDS = 365.0 * 86400.0
-# Expiry close by exchange: index and stock options at 15:30 IST, MCX at 23:30.
-EXPIRY_CLOSE = {"MCX": (23, 30)}
+# Expiry close by exchange: currency options at 12:30 IST, MCX by season
+# (mcx_close). NSE and BSE equity options by the schedule of their expiry day
+# (EQUITY_EXPIRY_CLOSES): 15:30 until 2-Aug-2026; 15:40 for every series from
+# 3-Aug-2026, when SEBI's cash auction moved the derivatives close; and from
+# 7-Dec-2026 (SEBI's circular of 15-Oct-2026) 15:30 for an expiring index
+# series and 15:45 for an expiring stock series. The record shows both:
+# NIFTY 01DEC26 traded every minute to 15:39 on its expiry day, and NIFTY
+# 08DEC26 stopped at 15:30 on its.
+EXPIRY_CLOSE = {"MCX": (23, 30), "CDS": (12, 30), "BCD": (12, 30)}
 DEFAULT_EXPIRY_CLOSE = (15, 30)
+# Newest first: (from this expiry day, index close, stock close).
+EQUITY_EXPIRY_CLOSES = (
+    (date(2026, 12, 7), (15, 30), (15, 45)),
+    (date(2026, 8, 3), (15, 40), (15, 40)),
+)
+# The NSE and BSE indices with options, as oi_profile_service lists them
+# (NSE_INDEX_SYMBOLS and BSE_INDEX_SYMBOLS; a test holds the two equal). Kept
+# here because this module imports nothing from the platform.
+INDEX_UNDERLYINGS = frozenset(
+    {"NIFTY", "BANKNIFTY", "FINNIFTY", "MIDCPNIFTY", "NIFTYNXT50", "SENSEX", "BANKEX", "SENSEX50"}
+)
 # Under this many minutes to expiry, delta swings too fast to trust.
 MIN_MINUTES_TO_EXPIRY = 20
 
-# SEBI's Closing Auction Session (from 3-Aug-2026, database/market_calendar_db)
-# pauses the equity cash market at 15:15 and sets its close by auction at
-# 15:30, while index options trade on to 15:40. So from 15:15 an NSE or BSE
-# index has no price of its own: NIFTY read 25,971.55 every minute from 15:15
-# to 15:29 on 30-Nov-2026, then the auction's 26,150.55, while the 26000 call
-# and put put the forward near 26,040. Read against that index, the net
-# premium had no index move for fifteen minutes and then a 179-point one.
-# In that window the forward put-call parity gives is the price the options
-# move against, so the index move is read from it (index_paused).
-CASH_AUCTION_SINCE = date(2026, 8, 3)
-CASH_AUCTION_FROM = (15, 15)
+# SEBI's Closing Auction Session stops the equity cash market's continuous
+# trading and sets its close by auction, while index options trade on: from
+# 3-Aug-2026 the cash market stopped at 15:15 and options at 15:40; from
+# 7-Dec-2026 (circular of 15-Oct-2026) it stops at 15:30 and options on a
+# normal day at 15:45. In that window an NSE or BSE index has no price of its
+# own: NIFTY read 25,971.55 every minute from 15:15 to 15:29 on 30-Nov-2026,
+# then the auction's 26,150.55, while the 26000 call and put put the forward
+# near 26,040. Read against that index, the net premium had no index move for
+# fifteen minutes and then a 179-point one. On 8-Dec-2026 NIFTY moved every
+# minute to 15:30. In the window the forward put-call parity gives is the
+# price the options move against, so the index move is read from it
+# (index_paused). Before 3-Aug-2026 both markets closed at 15:30 together.
+# Newest first: (from this day, when the cash market stops trading continuously).
+CASH_AUCTION_FROM = (
+    (date(2026, 12, 7), (15, 30)),
+    (date(2026, 8, 3), (15, 15)),
+)
 CASH_AUCTION_EXCHANGES = frozenset({"NFO", "BFO", "NSE_INDEX", "BSE_INDEX", "NSE", "BSE"})
 
 
@@ -302,9 +326,8 @@ def index_paused(t: datetime, exchange: str | None) -> bool:
     """Whether an index underlying has no traded price at `t` (the cash auction)."""
     if str(exchange or "").upper() not in CASH_AUCTION_EXCHANGES:
         return False
-    if t.date() < CASH_AUCTION_SINCE:
-        return False
-    return (t.hour, t.minute) >= CASH_AUCTION_FROM
+    stops = next((at for since, at in CASH_AUCTION_FROM if t.date() >= since), None)
+    return stops is not None and (t.hour, t.minute) >= stops
 
 
 def _ncdf(x: float) -> float:
@@ -379,16 +402,31 @@ def option_delta(
     return _black(forward, strike, years, vol, side)[1], vol
 
 
-def expiry_close(expiry: str, exchange: str | None) -> datetime | None:
-    """When an expiry like '03NOV26' closes, in the samples' own clock (IST, naive)."""
+def expiry_close(
+    expiry: str, exchange: str | None, underlying: str | None = None
+) -> datetime | None:
+    """When an expiry like '03NOV26' stops trading, in the samples' own clock
+    (IST, naive). An NSE or BSE series is read as an index's unless
+    `underlying` names a stock."""
     try:
         day = datetime.strptime(str(expiry), "%d%b%y")
     except (TypeError, ValueError):
         return None
-    if str(exchange or "").upper() == "MCX":
+    exchange = str(exchange or "").upper()
+    if exchange == "MCX":
         hour, minute = mcx_close(day.date())
+    elif exchange in EXPIRY_CLOSE:
+        hour, minute = EXPIRY_CLOSE[exchange]
     else:
-        hour, minute = EXPIRY_CLOSE.get(str(exchange or "").upper(), DEFAULT_EXPIRY_CLOSE)
+        stock = underlying is not None and str(underlying).upper() not in INDEX_UNDERLYINGS
+        hour, minute = next(
+            (
+                stock_close if stock else index_close
+                for since, index_close, stock_close in EQUITY_EXPIRY_CLOSES
+                if day.date() >= since
+            ),
+            DEFAULT_EXPIRY_CLOSE,
+        )
     return day.replace(hour=hour, minute=minute)
 
 
@@ -574,7 +612,9 @@ def analyse(
                 if both:
                     k = min(both, key=lambda x: abs(x - spot_t))
                     smp = pairs[k]["CE"]
-                    close_t = expiry_close(smp.get("expiry"), smp.get("exchange"))
+                    close_t = expiry_close(
+                        smp.get("expiry"), smp.get("exchange"), smp.get("underlying")
+                    )
                     if close_t is not None:
                         years = (close_t - t).total_seconds() / YEAR_SECONDS
                         if years > 0:
@@ -620,9 +660,8 @@ def analyse(
             in_lots += 1
         else:
             in_quantity += 1
-        close = expiry_close(
-            next(iter(series.values())).get("expiry"), next(iter(series.values())).get("exchange")
-        )
+        first = next(iter(series.values()))
+        close = expiry_close(first.get("expiry"), first.get("exchange"), first.get("underlying"))
         seed = 0.2
 
         def delta_of(sample: dict, close=close, strike=strike, side=side) -> float | None:

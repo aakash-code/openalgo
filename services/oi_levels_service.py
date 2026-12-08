@@ -21,6 +21,7 @@ from datetime import date, datetime
 import pytz
 
 from database.oi_flow_db import available_sessions, generation, load_day
+from services.oi_flow_analysis import expiry_close
 from services.oi_levels.core import LevelInputs, build_levels
 from services.writer_flow_service import Built, _on_builder, _pause, recorder_enabled
 from utils.keyed_locks import KeyedLocks
@@ -57,22 +58,6 @@ def _hhmm(t: datetime) -> str:
 
 def _epoch(t: datetime) -> int:
     return int(IST.localize(t).timestamp())
-
-
-def _expiry_at(expiry: str, exchange: str) -> datetime | None:
-    from services.option_greeks_service import get_exchange_expiry_time
-
-    try:
-        day = datetime.strptime(expiry, "%d%b%y")
-    except ValueError:
-        return None
-    if (exchange or "").upper() == "MCX":
-        from services.oi_flow_analysis import mcx_close
-
-        hour, minute = mcx_close(day.date())
-    else:
-        hour, minute = get_exchange_expiry_time(exchange or "NFO")
-    return day.replace(hour=hour, minute=minute)
 
 
 # Finished days' results, kept on disk so a restart does not work out twenty
@@ -225,7 +210,7 @@ def _beyond_legs(
     from services.oi_flow_analysis import option_delta
 
     options_exchange = {"NSE_INDEX": "NFO", "BSE_INDEX": "BFO"}.get(exchange, exchange)
-    book = cached_previous_session_oi(options_exchange)
+    book = cached_previous_session_oi(options_exchange, trade_date)
     if book is None or expiry_at is None or book.trade_date >= trade_date or not book.close:
         return []
     key = (underlying, expiry, book.trade_date)
@@ -286,7 +271,7 @@ def levels_payload(view: LevelsView) -> dict:
     chosen = held[0]
     rows = load_day(view.underlying, chosen["expiry"], chosen["trade_date"], pause=_pause)
     exchange = rows[0].get("exchange") if rows else "NFO"
-    expiry_at = _expiry_at(chosen["expiry"], exchange)
+    expiry_at = expiry_close(chosen["expiry"], exchange, view.underlying)
     read = build_levels(
         LevelInputs(
             underlying=view.underlying,
@@ -327,6 +312,9 @@ def levels_payload(view: LevelsView) -> dict:
         "status": "success",
         "underlying": view.underlying,
         "expiry": chosen["expiry"],
+        # When the series stops trading, so a chart can say a session it shows
+        # after that belongs to an expired series.
+        "expiry_close": _epoch(expiry_at) if expiry_at else None,
         "date": chosen["trade_date"].isoformat(),
         "minute": _hhmm(read["minute"]),
         "epoch": _epoch(read["minute"]),

@@ -30,6 +30,7 @@ import re
 import threading
 import zipfile
 from datetime import date, datetime, timedelta
+from datetime import time as dtime
 from typing import NamedTuple
 
 import pytz
@@ -66,11 +67,13 @@ _TIMEOUT = 30.0
 # fallback should take over rather than a walk down the calendar.
 _MAX_LOOKBACK_DAYS = 10
 
-# One parsed file is ~18,000 entries, a few MB. Keyed by the IST date it was
-# resolved for, so the first request after midnight resolves again; two entries
-# are enough to hold today's and last night's.
-_CACHE_TTL = 12 * 60 * 60
-_book_cache: TTLCache = TTLCache(maxsize=4, ttl=_CACHE_TTL)  # (exchange, day)
+# One parsed file is ~18,000 entries, a few MB. Keyed by the session it anchors
+# (exchange, session), never by the date: before the open the session on
+# screen is the last one. A key is read for at most a day (from the open
+# before, or a load after midnight, to the open after), so the TTL is a day;
+# four entries hold NFO's and BFO's sessions either side of the open.
+_CACHE_TTL = 24 * 60 * 60
+_book_cache: TTLCache = TTLCache(maxsize=4, ttl=_CACHE_TTL)  # (exchange, session)
 _lock = threading.Lock()
 
 # A failed resolve must not be retried on every miss - nor cached for the day,
@@ -79,6 +82,12 @@ _RETRY_AFTER_SECONDS = 600
 _failed_at: dict[tuple[str, date], float] = {}
 
 _IST = pytz.timezone("Asia/Kolkata")
+
+# NSE and BSE options trade from 09:15; before it the open interest on screen
+# is the last session's close.
+SESSION_OPEN = dtime(9, 15)
+# (exchange, IST date, before the open) -> the session on screen; today's only.
+_sessions: dict[tuple[str, date, bool], date] = {}
 
 # The leading name of an OpenAlgo option symbol: everything before its DDMMMYY
 # expiry. `NIFTY22SEP2623200PE` -> `NIFTY`, `TVSMOTOR29SEP263850CE` -> `TVSMOTOR`.
@@ -232,16 +241,22 @@ def _newest_before(cutoff: date, exchange: str = "NFO") -> Bhavcopy | None:
     return None
 
 
-def _displayed_session(today: date, exchange: str = "NFO") -> date:
+def _displayed_session(today: date, exchange: str = "NFO", before_open: bool = False) -> date:
     """The session the chart's *current* open interest belongs to.
 
-    On a trading day that is today, whether or not the close has passed - the
-    anchor stays the previous session all day, which is what the day's change
-    is measured against. On a holiday or weekend it is the last session that
+    On a trading day that is today once the session has opened, and stays
+    today after the close: the anchor is the previous session all day, which
+    is what the day's change is measured against. Before the open
+    (`before_open`) the open interest on screen is still the last session's
+    close, so that session is the one displayed. Anchored on its own file it
+    read as no change: at 03:56 on 9-Dec-2026 NIFTY 15DEC26 showed calls +1.40
+    lakh, puts +4.62 lakh (change PCR 3.30), only the gap between the broker's
+    last reading and NSE's settled figure, where 8 Dec's build was calls +2.95
+    Cr, puts +2.75 Cr. On a holiday or weekend it is the last session that
     traded, so a chart opened on a Saturday still shows Friday's build.
     """
     try:
-        if not is_market_holiday(today, exchange):
+        if not before_open and not is_market_holiday(today, exchange):
             return today
     except Exception:
         # A calendar that will not answer is no reason to skip the anchor; a
@@ -258,6 +273,29 @@ def _displayed_session(today: date, exchange: str = "NFO") -> date:
     return today
 
 
+def displayed_session(exchange: str, now: datetime | None = None) -> date:
+    """The session on screen now (_displayed_session), remembered for the day.
+
+    The calendar cannot change within a day, so each answer is kept: a request
+    pays the calendar read once per exchange, day and side of the open. An
+    exchange the files do not cover (MCX) is answered with the date, as before.
+    """
+    now = now.astimezone(_IST) if now is not None else datetime.now(_IST)
+    if exchange not in _SOURCES:
+        return now.date()
+    key = (exchange, now.date(), now.time() < SESSION_OPEN)
+    with _lock:
+        known = _sessions.get(key)
+    if known is not None:
+        return known
+    session = _displayed_session(now.date(), exchange, key[2])
+    with _lock:
+        for k in [k for k in _sessions if k[1] != now.date()]:
+            del _sessions[k]
+        _sessions[key] = session
+    return session
+
+
 def _session_before(day: date, exchange: str = "NFO") -> date | None:
     """The last trading session strictly before `day`, or None if the calendar
     will not say. Used to check that the file found is the one expected."""
@@ -272,7 +310,9 @@ def _session_before(day: date, exchange: str = "NFO") -> date | None:
     return None
 
 
-def previous_session_oi(exchange: str, record_failure: bool = True) -> Bhavcopy | None:
+def previous_session_oi(
+    exchange: str, record_failure: bool = True, session: date | None = None
+) -> Bhavcopy | None:
     """
     Closing open interest for every NSE option, as of the session before the
     one on screen. Downloads once and serves the parsed file thereafter.
@@ -284,6 +324,7 @@ def previous_session_oi(exchange: str, record_failure: bool = True) -> Bhavcopy 
         record_failure: False for a speculative warm-up. A failed warm-up then
             leaves no retry cooldown behind, so the first chart after NSE
             recovers still tries the file instead of falling back per leg.
+        session: The session to anchor; the one on screen now when omitted.
 
     Returns:
         The parsed file, or None when NSE cannot supply one.
@@ -292,8 +333,10 @@ def previous_session_oi(exchange: str, record_failure: bool = True) -> Bhavcopy 
     if exchange not in _SOURCES:
         return None
 
-    today = datetime.now(_IST).date()
-    key = (exchange, today)
+    displayed = session or displayed_session(exchange)
+    # Keyed by the session, not the date: the file read before the open
+    # anchors the last session, and must not answer for today's.
+    key = (exchange, displayed)
     with _lock:
         cached = _book_cache.get(key)
         if cached is not None:
@@ -302,7 +345,6 @@ def previous_session_oi(exchange: str, record_failure: bool = True) -> Bhavcopy 
     if failed is not None and (datetime.now(_IST).timestamp() - failed) < _RETRY_AFTER_SECONDS:
         return None
 
-    displayed = _displayed_session(today, exchange)
     book = _newest_before(displayed, exchange)
 
     # The walk back takes the newest file it finds. If NSE has not published the
@@ -320,8 +362,8 @@ def previous_session_oi(exchange: str, record_failure: bool = True) -> Bhavcopy 
     with _lock:
         if book is None:
             if record_failure:
-                for k in [k for k in _failed_at if k[1] != today]:
-                    del _failed_at[k]  # only today's attempts matter
+                for k in [k for k in _failed_at if k[1] != displayed]:
+                    del _failed_at[k]  # only this session's attempts matter
                 _failed_at[key] = datetime.now(_IST).timestamp()
             logger.warning("No NSE bhavcopy available; anchors fall back to per-leg history")
         else:
@@ -330,18 +372,40 @@ def previous_session_oi(exchange: str, record_failure: bool = True) -> Bhavcopy 
     return book
 
 
-def cached_previous_session_oi(exchange: str) -> Bhavcopy | None:
+def cached_previous_session_oi(exchange: str, session: date | None = None) -> Bhavcopy | None:
     """The parsed file if it is already in hand, without downloading one.
 
     Safe to call from a request: after the first underlying of the day has
     warmed it, every later symbol switch is answered from here with no network
-    at all.
+    at all. `session` names the session it must anchor (the one a page
+    shows); without it, the session on screen now.
     """
     exchange = (exchange or "").upper()
     if exchange not in _SOURCES:
         return None
+    key = (exchange, session or displayed_session(exchange))
     with _lock:
-        return _book_cache.get((exchange, datetime.now(_IST).date()))
+        return _book_cache.get(key)
+
+
+def warm_up(exchange: str, now: datetime | None = None) -> None:
+    """Load the file for the session on screen, and before the open for today's too.
+
+    Blocking: startup calls it on its own thread. A restart after midnight
+    would otherwise hold only the last session's anchor at 09:15, and the
+    levels and Smart OI read only what is in memory.
+    """
+    now = now.astimezone(_IST) if now is not None else datetime.now(_IST)
+    shown = displayed_session(exchange, now)
+    previous_session_oi(exchange, record_failure=False, session=shown)
+    if shown != now.date() and now.time() < SESSION_OPEN:
+        try:
+            trades_today = not is_market_holiday(now.date(), exchange)
+        except Exception:
+            logger.warning("Could not read the market calendar for the warm-up", exc_info=True)
+            return
+        if trades_today:
+            previous_session_oi(exchange, record_failure=False, session=now.date())
 
 
 def underlying_of(symbol: str) -> str | None:

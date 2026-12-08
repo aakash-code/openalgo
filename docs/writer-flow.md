@@ -68,7 +68,8 @@ OI_FLOW_STRIKES_AROUND_ATM=15
 ```
 
 Restart OpenAlgo. Every minute that the underlying's options market is open (the
-market calendar's hours: F&O to 15:40, MCX to 23:55, holidays and special
+market calendar's hours: F&O to 15:40 as shipped (15:45 since 7-Dec-2026, set
+under Admin, Market Timings), MCX to 23:55, holidays and special
 sessions included) it takes
 one option-chain answer per underlying and stores, for every contract within
 the strike window around ATM, the open interest, premium, volume, lot size and
@@ -91,6 +92,21 @@ A minute goes missing when OpenAlgo is starved of CPU or restarted. On
 16-Oct-2026 a machine at a load average of 103 held the beat back from 12:32
 to 12:35, and a restart cost 12:15; the next fill restored all five minutes
 for NIFTY, BANKNIFTY and SENSEX within four minutes.
+
+A minute whose option chain fails, or comes back after its minute has ended,
+is stored from the live option book instead (`OI_BOOK_ENABLED`): the
+contracts the feed updated during the minute, as they stood at its boundary,
+with the underlying's price from the same instant (`source = feed`). The book
+holds the strikes around the price, which are the ones the readers use; the
+far strikes of a whole-chain record are missing from that minute. Before
+this, such a minute was dropped and left to the gap fill. On 7-Dec-2026, with
+seven underlyings recorded whole one after another, NIFTY had no live reading
+for 48 of 385 minutes, and MIDCPNIFTY, fifth in line, for 325. Each of those
+fills asked history once per contract, from the same Upstox allowance the
+chains wait on. A minute counts as held once it has 80% of the contracts of a
+typical minute, or of the window a fill supplies (ATM +-15) when that is
+smaller, so a whole-chain record no longer asks history again for minutes
+that were filled or stored from the feed.
 
 The record lives in `db/oi_flow.duckdb` (`OI_FLOW_DATABASE_PATH` to move it).
 A strike that drifts outside the window as ATM moves keeps what was recorded
@@ -263,8 +279,11 @@ a reading is treated as no reading (`reading_oi`, `reading_ltp` in
 
 - **Hours**: each underlying records while its options market is open, as
   `database/market_calendar_db.get_effective_session_window` gives it (the
-  same calendar `/api/v1/market/timings` serves): F&O to 15:40 since the
-  closing auction (03-Aug-2026), MCX 09:00 to 23:55, trading holidays, the MCX
+  same calendar `/api/v1/market/timings` serves): F&O to 15:40 as OpenAlgo
+  ships it, which matched the closing auction from 03-Aug-2026; F&O has
+  traded to 15:45 on a normal day since 07-Dec-2026, so set NFO and BFO to
+  15:45 under Admin, Market Timings to record the last minutes. Also MCX
+  09:00 to 23:55, trading holidays, the MCX
   evening session on an NSE holiday, and special sessions. The recorder asks
   once per exchange per day; if the calendar cannot be read it uses the
   calendar module's own defaults.

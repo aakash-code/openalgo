@@ -35,6 +35,11 @@ def isolated(tmp_path, monkeypatch):
     monkeypatch.setenv("OI_FLOW_DATABASE_PATH", str(tmp_path / "oi_flow.duckdb"))
     monkeypatch.setenv("OI_FLOW_UNDERLYINGS", "NIFTY:NSE_INDEX")
     monkeypatch.setenv("OI_FLOW_STRIKES_AROUND_ATM", "1")
+    # A past day reads the options store first, which is the operator's own
+    # Historify: on a machine holding 16-Oct-2026 the rebuild read real open
+    # interest instead of the fake broker's, and on a miss it would keep the
+    # fake candles there.
+    monkeypatch.setenv("OPTIONS_STORE_ENABLED", "false")
     monkeypatch.setattr(rec, "_api_key", lambda: "k")
     rec._expiry_cache.clear()
     rec._gap_tries.clear()
@@ -257,6 +262,15 @@ def test_the_opening_minute_is_never_asked_of_history(fake_broker):
     assert _minute(9, 15) not in rec.missing_minutes(held, date(2026, 10, 16), _minute(9, 50), nfo)
 
 
+def _stored_sources(minute):
+    """The source of every row stored at `minute`, as written, before any reader filters."""
+    with db.get_connection() as conn:
+        rows = conn.execute(
+            "SELECT source FROM oi_flow_samples WHERE sample_time = ?", [minute]
+        ).fetchall()
+    return [source for (source,) in rows]
+
+
 def test_a_gap_mid_session_is_filled_for_the_contracts_recorded_around_it(fake_broker):
     # The beat caught 09:15 and 09:18, then missed 09:16 and 09:17.
     for m in (15, 18):
@@ -268,9 +282,12 @@ def test_a_gap_mid_session_is_filled_for_the_contracts_recorded_around_it(fake_b
 
     held = db.recorded_minutes("NIFTY", "19OCT26", date(2026, 10, 16))
     assert {_minute(9, 16), _minute(9, 17)} <= held
+    filled = _stored_sources(_minute(9, 16))
+    assert len(filled) == 6 and set(filled) == {"backfill"}
     rows = db.load_day("NIFTY", "19OCT26", date(2026, 10, 16))
-    filled = [r for r in rows if r["sample_time"] == _minute(9, 16)]
-    assert len(filled) == 6 and {r["source"] for r in filled} == {"backfill"}
+    # Stored, but between two live readings 3 minutes apart: the reader trusts
+    # the live ones (drop_bridged_fills).
+    assert not [r for r in rows if r["sample_time"] == _minute(9, 16)]
     # 09:15 is the beat's own, and stays so.
     assert {r["source"] for r in rows if r["sample_time"] == _minute(9, 15)} == {"live"}
     # The contracts came from the record; nobody asked for today's chain.
@@ -511,8 +528,7 @@ def test_a_minute_holding_only_some_strikes_is_filled_again(fake_broker):
     assert _minute(9, 16) not in db.recorded_minutes("NIFTY", "19OCT26", date(2026, 10, 16))
     rec.nearest_expiry("NIFTY", "NSE_INDEX", "k", date(2026, 10, 16))
     rec.fill_gaps(datetime(2026, 10, 16, 9, 20, 35, tzinfo=IST))
-    rows = db.load_day("NIFTY", "19OCT26", date(2026, 10, 16))
-    assert len([r for r in rows if r["sample_time"] == _minute(9, 16)]) == 6
+    assert len(_stored_sources(_minute(9, 16))) == 6
 
 
 def test_a_chain_that_arrives_after_its_minute_is_not_stored_under_it(fake_broker, monkeypatch):
@@ -637,3 +653,147 @@ def _not_shutting_down():
     stream_registry._drain_requested = False
     stream_registry.STOP.clear()
     yield
+
+
+# --- a minute whose option chain failed or came back late: stored from the feed
+
+
+@pytest.fixture
+def fed_book(monkeypatch):
+    """A live option book holding NIFTY 23100's call and put at 10:31's boundary."""
+    import services.live_option_book as lob
+
+    book = lob.LiveOptionBook()
+    monkeypatch.setenv("OI_BOOK_ENABLED", "true")
+    monkeypatch.setattr(lob, "get_book", lambda: book)
+    book._contracts[("NIFTY", "NFO", "19OCT26")] = {
+        f"NIFTY19OCT26{k}{side}": (float(k), side, 65)
+        for k in (23050, 23100, 23150)
+        for side in ("CE", "PE")
+    }
+    book._minute["NIFTY"] = (
+        datetime(2026, 10, 16, 10, 31),
+        [
+            {"symbol": "NIFTY19OCT2623100CE", "ltp": 101.5, "oi": 1_100_000, "volume": 12},
+            {"symbol": "NIFTY19OCT2623100PE", "ltp": 98.0, "oi": 900_000, "volume": 7},
+            # Another expiry's contract the book also carries: not this chain's.
+            {"symbol": "NIFTY27OCT2623100CE", "ltp": 150.0, "oi": 50_000, "volume": 1},
+        ],
+        23111.0,
+    )
+    return book
+
+
+def _stored_at(minute):
+    return sorted(
+        (r["symbol"], r["oi"], r["ltp"], r["spot"], r["source"])
+        for r in db.load_day("NIFTY", "19OCT26", date(2026, 10, 16), full_chain=True)
+        if r["sample_time"] == minute
+    )
+
+
+def test_a_minute_whose_chain_failed_is_stored_from_the_feed(fake_broker, fed_book, monkeypatch):
+    # 7-Dec-2026: NIFTY had no live reading for 48 minutes and MIDCPNIFTY for
+    # 325, every one left to the gap fill's history calls.
+    import services.option_chain_service as ocs
+
+    monkeypatch.setattr(ocs, "get_option_chain", lambda *a, **k: (False, {"status": "error"}, 429))
+    assert rec.record_once(FRIDAY_1031) == 2
+    assert _stored_at(_minute(10, 31)) == [
+        ("NIFTY19OCT2623100CE", 1_100_000, 101.5, 23111.0, "feed"),
+        ("NIFTY19OCT2623100PE", 900_000, 98.0, 23111.0, "feed"),
+    ]
+
+
+def test_a_late_chain_is_replaced_by_the_feed_as_it_stood_at_the_minute(
+    fake_broker, fed_book, monkeypatch
+):
+    # The book keeps only the latest boundary: by the time a late chain is
+    # back, it holds the next minute, so the state is taken before the call.
+    clock = [1000.0]
+    monkeypatch.setattr(rec.time, "monotonic", lambda: clock[0])
+    import services.option_chain_service as ocs
+
+    real = ocs.get_option_chain
+
+    def slow(*a, **k):
+        clock[0] += 70.0
+        fed_book._minute["NIFTY"] = (datetime(2026, 10, 16, 10, 32), [], 23200.0)
+        return real(*a, **k)
+
+    monkeypatch.setattr(ocs, "get_option_chain", slow)
+    assert rec.record_once(FRIDAY_1031) == 2
+    assert {row[4] for row in _stored_at(_minute(10, 31))} == {"feed"}
+    assert {row[3] for row in _stored_at(_minute(10, 31))} == {23111.0}
+
+
+def test_a_feed_minute_is_not_filled_again_from_history(fake_broker, fed_book, monkeypatch):
+    import services.option_chain_service as ocs
+
+    monkeypatch.setattr(ocs, "get_option_chain", lambda *a, **k: (False, {"status": "error"}, 429))
+    fed_book._minute["NIFTY"] = (
+        datetime(2026, 10, 16, 9, 16),
+        fed_book._minute["NIFTY"][1],
+        23111.0,
+    )
+    assert rec.record_once(datetime(2026, 10, 16, 9, 16, 5, tzinfo=IST)) == 2
+    assert _minute(9, 16) not in rec.missing_minutes(
+        db.recorded_minutes("NIFTY", "19OCT26", date(2026, 10, 16)),
+        date(2026, 10, 16),
+        datetime(2026, 10, 16, 9, 30),
+        (time(9, 15), time(15, 40)),
+    )
+
+
+def test_without_an_index_price_at_the_minute_nothing_is_stored_from_the_feed(
+    fake_broker, fed_book, monkeypatch
+):
+    import services.option_chain_service as ocs
+
+    fed_book._minute["NIFTY"] = (datetime(2026, 10, 16, 10, 31), fed_book._minute["NIFTY"][1], None)
+    monkeypatch.setattr(ocs, "get_option_chain", lambda *a, **k: (False, {"status": "error"}, 429))
+    assert rec.record_once(FRIDAY_1031) == 0
+    assert _stored_at(_minute(10, 31)) == []
+
+
+def test_a_chain_in_time_still_wins_over_the_feed_for_contracts_the_feed_did_not_hold(
+    fake_broker, fed_book
+):
+    assert rec.record_once(FRIDAY_1031) == 6
+    sources = {row[0]: row[4] for row in _stored_at(_minute(10, 31))}
+    assert sources["NIFTY19OCT2623100CE"] == "feed"
+    assert sources["NIFTY19OCT2623050CE"] == "live"
+
+
+def test_a_minute_holding_the_window_counts_as_held_on_a_whole_chain_day():
+    # OI_FLOW_STRIKES_AROUND_ATM=1 here: a fill supplies 3 strikes, 6 contracts.
+    def rows(minute, strikes, source):
+        return [
+            {
+                "trade_date": date(2026, 10, 16),
+                "sample_time": minute,
+                "underlying": "NIFTY",
+                "exchange": "NFO",
+                "expiry": "19OCT26",
+                "strike": float(k),
+                "side": side,
+                "symbol": f"NIFTY19OCT26{k}{side}",
+                "oi": 1000,
+                "ltp": 10.0,
+                "volume": 1,
+                "spot": 23100.0,
+                "lot_size": 65,
+                "source": source,
+            }
+            for k in strikes
+            for side in ("CE", "PE")
+        ]
+
+    whole_chain = range(23000, 23500, 50)  # 10 strikes, 20 contracts a minute
+    for mm in (16, 17, 18, 19, 20):
+        db.insert_samples(rows(_minute(9, mm), whole_chain, "live"))
+    db.insert_samples(rows(_minute(9, 21), (23050, 23100, 23150), "backfill"))
+    db.insert_samples(rows(_minute(9, 22), (23100,), "backfill"))  # a fill that stopped
+    held = db.recorded_minutes("NIFTY", "19OCT26", date(2026, 10, 16))
+    assert _minute(9, 21) in held
+    assert _minute(9, 22) not in held

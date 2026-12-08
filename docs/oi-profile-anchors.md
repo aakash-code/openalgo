@@ -113,13 +113,17 @@ overlay — instead of waiting out the normal three minutes.
 
 ### Warmed at startup
 
-`app.py` calls `previous_session_oi("NFO")` from the existing
+`app.py` calls `warm_up("NFO")` and `warm_up("BFO")` from the existing
 `_restore_caches_background` daemon thread. That thread already waits for the
 database and holds an app context, which the market calendar needs to resolve
-which session to anchor on. Cost is one sub-second download during boot, off
-the critical path, and it means `oi_change_pending` is never seen in normal
-operation. It passes `record_failure=False`: a warm-up that fails leaves no
-retry cooldown behind, so the first chart after NSE recovers still tries the file.
+which session to anchor on. It loads the file for the session on screen, and
+before 09:15 on a trading day also the file for today's session, so a restart
+after midnight still has today's anchor in memory at the open (Smart OI and the
+levels read only what is in memory). Cost is a sub-second download or two
+during boot, off the critical path, and it means `oi_change_pending` is never
+seen in normal operation. It passes `record_failure=False`: a warm-up that
+fails leaves no retry cooldown behind, so the first chart after NSE recovers
+still tries the file.
 
 ### Which session the file is for
 
@@ -127,12 +131,26 @@ The anchor belongs to the session *before* the one on screen:
 
 | When | On screen | Anchor file |
 |---|---|---|
-| Trading day, any time including after close | today | previous trading day |
+| Trading day from 09:15, including after the close | today | previous trading day |
+| Trading day before 09:15 | last session that traded | the session before that |
 | Weekend or holiday | last session that traded | the session before that |
 
-`_displayed_session()` uses `is_market_holiday()` to tell the two rows apart and
-returns the **On screen** session; `_newest_before()` then walks back day by day
-from it to find the **Anchor file** — an unpublished date 404s, so weekends and
+Before the open the open interest a chart shows is still the last session's
+close, so that session is on screen and its own build is shown. Anchored on
+its own file it would read as no change: on 9-Dec-2026 at 03:56 the NIFTY
+15DEC26 profile read calls +1.40 lakh, puts +4.62 lakh (change PCR 3.30), the
+gap between Upstox's last reading and NSE's settled figure, where 8 Dec's build
+was calls +2.95 Cr, puts +2.75 Cr. The broker path already behaved this way (it
+drops the candle copied onto the new date).
+
+`displayed_session()` uses `is_market_holiday()` and the time of day to tell
+the rows apart and returns the **On screen** session, remembered for the day;
+MCX, which has no file, keeps the date. The parsed files are cached by
+(exchange, session), and `cached_previous_session_oi(exchange, session)` lets
+a page ask for the session it shows (Smart OI and the levels do). The profile
+answer carries `change_session`, so the chart names the session ("8 Dec calls
+...") rather than calling it today. `_newest_before()` walks back day by day
+from the **On screen** session to find the **Anchor file** — an unpublished date 404s, so weekends and
 holidays are skipped without a calendar lookup. If NSE cannot be reached or
 refuses the request, the walk stops at the first failure rather than reading an
 outage as a run of missing dates. The file found must also be the one expected: if it is older than the

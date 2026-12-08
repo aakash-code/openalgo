@@ -137,9 +137,17 @@ def test_beyond_legs_come_from_the_previous_close_and_never_from_a_later_day(mon
         frozenset({"NIFTY"}),
         {"NIFTY24NOV2625000CE": 120.0, "NIFTY24NOV2625000PE": 110.0, "NIFTY24NOV2624000PE": 8.0},
     )
-    monkeypatch.setattr(bhav, "cached_previous_session_oi", lambda exchange: book)
+    asked = []
+    # The file is asked for by the session shown; the stub answers any session
+    # with the 19 Nov file so the look-ahead guard below is still exercised.
+    monkeypatch.setattr(
+        bhav,
+        "cached_previous_session_oi",
+        lambda exchange, session=None: asked.append(session) or book,
+    )
     expiry_at = datetime(2026, 11, 24, 15, 30)
     legs = svc._beyond_legs("NIFTY", "24NOV26", "NFO", date(2026, 11, 20), expiry_at)
+    assert asked == [date(2026, 11, 20)]
     assert {(k, s) for k, s, _, _ in legs} == {(25000.0, "CE"), (25000.0, "PE"), (24000.0, "PE")}
     assert all(0 < iv < 3 for *_, iv in legs)
     svc.forget_views()
@@ -239,12 +247,9 @@ def test_mcx_expiry_closes_at_the_session_end_of_its_season():
     from datetime import date
 
     from services.oi_flow_analysis import expiry_close, mcx_close
-    from services.oi_levels_service import _expiry_at
 
     assert mcx_close(date(2026, 11, 19)) == (23, 55)  # after the first Sunday of November
     assert mcx_close(date(2026, 10, 20)) == (23, 30)
     assert mcx_close(date(2026, 3, 8)) == (23, 30)  # second Sunday of March 2026
     assert mcx_close(date(2026, 3, 7)) == (23, 55)
     assert expiry_close("17DEC26", "MCX") == datetime(2026, 12, 17, 23, 55)
-    assert _expiry_at("17DEC26", "MCX") == datetime(2026, 12, 17, 23, 55)
-    assert _expiry_at("01DEC26", "NFO").hour == 15  # index options unchanged

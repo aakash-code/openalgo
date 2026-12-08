@@ -369,7 +369,60 @@ function resolveExchange(settings, underlying) {
   return /^(SENSEX|BANKEX)/.test(underlying) ? 'BFO' : 'NFO'
 }
 
-/** Nearest `count` option expiries for an underlying, as DDMMMYY. */
+// When a series stops trading on its expiry day, IST. MCX options run into
+// the evening session (23:30 in summer, 23:55 in winter); the later is used.
+const EXPIRY_CLOSE_IST = { CDS: [12, 30], BCD: [12, 30], MCX: [23, 55] }
+// NSE and BSE equity options, by the expiry day, newest first: from
+// 7-Dec-2026 (SEBI's circular of 15-Oct-2026) an expiring index series stops
+// at 15:30 and a stock series at 15:45; from 3-Aug-2026 every series ran to
+// 15:40; before that, 15:30. NIFTY 08DEC26 stopped at 15:30 on its expiry day.
+const EQUITY_EXPIRY_CLOSES = [
+  { since: Date.UTC(2026, 11, 7), index: [15, 30], stock: [15, 45] },
+  { since: Date.UTC(2026, 7, 3), index: [15, 40], stock: [15, 40] },
+]
+const INDEX_UNDERLYINGS = /^(NIFTY|BANKNIFTY|FINNIFTY|MIDCPNIFTY|NIFTYNXT50|SENSEX|BANKEX|SENSEX50)$/
+const MONTHS = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC']
+
+/**
+ * What the status line calls the session a change belongs to: "Today", or its
+ * date ("8 Dec") when it is an earlier one, as before the open, when the open
+ * interest on screen is still the last session's close. Pure.
+ */
+export function changeLabel(session, now = Date.now()) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(session ?? ''))
+  if (!m) return 'Today'
+  const todayIst = new Date(now + 19800 * 1000).toISOString().slice(0, 10)
+  if (session === todayIst) return 'Today'
+  const month = MONTHS[Number(m[2]) - 1]
+  return month ? `${Number(m[3])} ${month[0]}${month.slice(1).toLowerCase()}` : 'Today'
+}
+
+/**
+ * The expiries in `list` (as the search API spells them, 08-DEC-26) that
+ * still trade at `now`. The list comes from the symbol master, which keeps a
+ * series until the next morning's download: at 03:47 on 9-Dec-2026 the chart
+ * read the 08DEC26 series, settled the afternoon before, and drew its walls
+ * for the day ahead. A finished series is skipped only when a later one is
+ * listed; a list holding nothing later is returned as it is. An NSE or BSE
+ * series is read as an index's unless `underlying` names a stock.
+ */
+export function liveExpiries(list, exchange, now = Date.now(), underlying = '') {
+  const fixed = EXPIRY_CLOSE_IST[String(exchange).toUpperCase()]
+  const stock = Boolean(underlying) && !INDEX_UNDERLYINGS.test(String(underlying).toUpperCase())
+  const open = list.filter((e) => {
+    const m = /^(\d{1,2})-?([A-Z]{3})-?(\d{2})$/.exec(String(e).toUpperCase())
+    const month = m ? MONTHS.indexOf(m[2]) : -1
+    if (month < 0) return true
+    const day = Date.UTC(2000 + Number(m[3]), month, Number(m[1]))
+    const era = EQUITY_EXPIRY_CLOSES.find((x) => day >= x.since)
+    const [hh, mm] = fixed ?? (era ? (stock ? era.stock : era.index) : [15, 30])
+    const closeUtc = day + (hh * 60 + mm) * 60000 - 19800 * 1000
+    return closeUtc > now
+  })
+  return open.length > 0 ? open : list
+}
+
+/** Nearest `count` option expiries for an underlying that still trade, as DDMMMYY. */
 async function fetchNearestExpiries(exchange, underlying, count) {
   const url =
     `/search/api/expiries?exchange=${encodeURIComponent(exchange)}` +
@@ -379,7 +432,9 @@ async function fetchNearestExpiries(exchange, underlying, count) {
   const body = await res.json()
   const list = Array.isArray(body?.expiries) ? body.expiries : []
   // The search API answers 26-NOV-25; the profile endpoint wants 26NOV25.
-  return list.slice(0, count).map((e) => String(e).replace(/-/g, '').toUpperCase())
+  return liveExpiries(list, exchange, Date.now(), underlying)
+    .slice(0, count)
+    .map((e) => String(e).replace(/-/g, '').toUpperCase())
 }
 
 /**
@@ -613,6 +668,9 @@ export default function ({ registerIndicator, nulls, subscribeQuotes }) {
         maxPain: null,
         beyond: null,
         marketOpen: true,
+        // The session the change columns belong to (YYYY-MM-DD), from the
+        // backend; null when it did not say.
+        changeSession: null,
         // Set from the backend: some legs' previous-session OI is still being
         // fetched, so the change columns are incomplete and the next beat
         // should come soon rather than in three minutes.
@@ -774,14 +832,15 @@ export default function ({ registerIndicator, nulls, subscribeQuotes }) {
           const blend = state.nearestPrefix ? `, ${Math.max(1, Math.floor(Number(settings.expiries) || 1))} expiries` : ''
           text += ` | PCR ${(pe / ce).toFixed(2)} (ATM ±${window}${blend})`
         }
-        // Today's build-up, the intraday read: what was added since the
-        // previous session, calls against puts. Only once the change is in;
-        // a part-loaded change would read as a direction it is not.
+        // The session's build-up: what was added since the session before it,
+        // calls against puts, named by that session (changeLabel). Only once
+        // the change is in; a part-loaded change would read as a direction it
+        // is not.
         if (state.hasChange && !state.changePending) {
           const sum = changeSummary(state.chain)
           if (sum && (sum.ce || sum.pe)) {
             const fmt = (v) => `${v > 0 ? '+' : ''}${formatLakh(v)}`
-            text += ` | Today calls ${fmt(sum.ce)}, puts ${fmt(sum.pe)}`
+            text += ` | ${changeLabel(state.changeSession)} calls ${fmt(sum.ce)}, puts ${fmt(sum.pe)}`
             if (sum.ratio != null) text += ` (change PCR ${sum.ratio.toFixed(2)})`
           }
         }
@@ -1304,6 +1363,7 @@ export default function ({ registerIndicator, nulls, subscribeQuotes }) {
         state.valueMode = valueMode
         state.hasChange = hasChange
         state.marketOpen = body.market_open !== false
+        state.changeSession = typeof body.change_session === 'string' ? body.change_session : null
         state.updatedAt = Date.now()
         state.problem = null
         state.nearestPrefix = meta.prefix ?? null

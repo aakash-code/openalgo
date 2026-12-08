@@ -102,6 +102,7 @@ def client(recorded):
 def test_the_route_returns_the_zones_for_a_recorded_day(client):
     body = client.get("/writerflow/api/levels?underlying=NIFTY&date=2026-10-21").get_json()
     assert body["status"] == "success" and body["expiry"] == EXPIRY and body["minute"] == "10:23"
+    assert body["expiry_close"] == 1793095800  # 27 Oct 15:40 IST
     roles = {z["role"]: z for z in body["zones"]}
     assert roles["support"]["anchor"] == 22500 and roles["resistance"]["anchor"] == 23000
     assert len(body["history"]["epochs"]) == len(body["history"]["support"]) == 69

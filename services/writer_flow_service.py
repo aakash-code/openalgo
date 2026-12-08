@@ -41,7 +41,7 @@ from datetime import date, datetime
 import pytz
 
 from database.oi_flow_db import available_sessions, generation, load_day
-from services.oi_flow_analysis import FlowSettings, analyse, bias
+from services.oi_flow_analysis import FlowSettings, analyse, bias, expiry_close
 from services.tick_trade_flow import minute_trades
 from utils import real_threading
 from utils.keyed_locks import KeyedLocks
@@ -232,8 +232,12 @@ def flow_payload(view: FlowView) -> dict:
         return {"status": "empty", "message": reason, "recorder_enabled": recorder_enabled()}
     chosen = held[0]
     trades = minute_trades(view.underlying, chosen["trade_date"]) if view.trades else None
+    samples = load_day(view.underlying, chosen["expiry"], chosen["trade_date"], pause=_pause)
+    expiry_at = expiry_close(
+        chosen["expiry"], samples[0].get("exchange") if samples else "NFO", view.underlying
+    )
     out = analyse(
-        load_day(view.underlying, chosen["expiry"], chosen["trade_date"], pause=_pause),
+        samples,
         pause=_pause,
         trades=trades,
         settings=FlowSettings(
@@ -272,6 +276,9 @@ def flow_payload(view: FlowView) -> dict:
         "status": "success",
         "underlying": view.underlying,
         "expiry": chosen["expiry"],
+        # When the series stops trading: fixed, so the cached answer stays
+        # right, and the chart compares it with its own clock.
+        "expiry_close": _epoch(expiry_at) if expiry_at else None,
         "date": chosen["trade_date"].isoformat(),
         "recorder_enabled": recorder_enabled(),
         "step_seconds": out["step_seconds"],

@@ -8,6 +8,71 @@ fix, live in [docs/releases](releases/).
 
 ## [Unreleased]
 
+### Writer tools on the chart: readings that were wrong
+
+- **OI Profile before the open shows the last session's build, named by its
+  date.** From midnight to 09:15 the profile measured the last session's close
+  against itself: on 9 Dec at 03:56 NIFTY 15DEC26 read calls +1.40 lakh, puts
+  +4.62 lakh, change PCR 3.30, which was noise. It now reads "8 Dec calls
+  +2.95 Cr, puts +2.75 Cr (change PCR 0.93)", which agrees with NSE's own
+  files, and says "Today" only once today's session has opened.
+- **OI Profile moves to the next expiry once one has expired.** The morning
+  after an expiry the symbol list still carries the expired series until the
+  master contract is downloaded again, and the chart profiled it. A series is
+  now skipped once its close has passed (15:30 on NFO and BFO, 12:30 on
+  currency, 23:55 on MCX).
+- **Writer Flow no longer reads a missed minute as a sell-off and a rebuild.**
+  A minute the live feed missed is filled from one-minute history, and that
+  history can disagree with the live readings on either side (8 Dec, NIFTY
+  26000 CE: 2.74 Cr live at 13:13, 2.10 Cr filled at 13:14, 2.57 Cr live at
+  13:15). A fill that sits between two live readings of the same contract no
+  more than 5 minutes apart is now left out; a filled morning, a filled close
+  and longer gaps are kept. Writer Flow, its totals, Option Levels, Smart OI
+  and the market read all read the corrected record.
+- **Option Levels' words stay readable.** The status line and the gamma flip
+  price no longer run under the strike tags at the right edge, and the gamma
+  flip price sits on the chart's background so it reads over the candles.
+- **An expiry ends when its exchange stopped trading it that day.** NSE and
+  BSE have changed the close twice: from 3 Aug 2026 every series traded to
+  15:40, expiring ones included (NIFTY 01DEC26 traded every minute to 15:39
+  on 1 Dec); from 7 Dec 2026 (SEBI's circular of 15 Oct 2026) an expiring
+  index series stops at 15:30 and a stock series at 15:45 (NIFTY 08DEC26
+  stopped at 15:30 on 8 Dec). Writer Flow's net reading, Option Levels'
+  gamma, the market read and the OI Profile's list of live series held 15:30
+  for every expiry. Each now uses its expiry day's schedule; a series that
+  expired before 3 Aug 2026 keeps 15:30.
+- **The index's frozen minutes follow the auction's new hours.** From 7 Dec
+  2026 the cash market trades continuously to 15:30 and is auctioned after
+  it. Writer Flow read the index as frozen from 15:15, as it was from 3 Aug,
+  and so read the move from the options' forward for fifteen minutes while
+  the index still traded. It now does so from 15:30 for days from 7 Dec.
+- **An expired series is named.** From an expiry's close to the next open,
+  Writer Flow and Option Levels show the last session, which is the expired
+  series'. Their status lines now say so ("NIFTY 08DEC26 (expired)").
+
+- **Fewer missing minutes, filled from the live feed.** The recorder fetches
+  each underlying's chain in turn, and a chain that failed or came back after
+  its minute was dropped and left to the gap fill, which asks history once per
+  contract from the same Upstox allowance. On 7 Dec 2026, with seven
+  underlyings recorded whole, NIFTY had no live reading for 48 of 385
+  minutes, BANKNIFTY for 122, SENSEX for 223, FINNIFTY for 294 and
+  MIDCPNIFTY for 325. Such a minute is now stored from the live option book
+  as the feed stood at the minute's boundary, for the strikes around the
+  price (`source = feed`; needs `OI_BOOK_ENABLED`). On a whole-chain record,
+  a minute filled from history or stored from the feed no longer counts as
+  incomplete, so it is not asked of history a second time.
+
+Not changed here: OpenAlgo's own option chain, greeks and IV tools end every
+expiry at 15:30 (right again for index series from 7 Dec 2026, ten minutes
+short between 3 Aug and 4 Dec, fifteen short for a stock series now), and
+OpenAlgo's market calendar ends NFO and BFO at 15:40, while F&O has traded to
+15:45 on a normal day since 7 Dec. The Writer Flow recorder follows that
+calendar, so until NFO and BFO are set to 15:45 under Admin, Market Timings,
+it does not record the last five minutes.
+
+No migration. Pull and restart; an open /trading chart picks up the indicator
+changes on its next reload.
+
 ### Agent: routines, a bot doing a task on a schedule
 
 - **Give a bot a routine** ("every weekday at 9:20, check my positions") in
