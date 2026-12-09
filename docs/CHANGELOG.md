@@ -10,6 +10,14 @@ fix, live in [docs/releases](releases/).
 
 ### Writer tools on the chart: readings that were wrong
 
+- **Option Levels and Writer Trend call the walls put walls and call walls.**
+  The hover said "support" and "resistance", and Writer Trend's row read
+  `S / R`. Over 36 recorded sessions to 9 Dec the walls at the open sat about
+  2% from the open price and were rarely reached; when price did reach one it
+  held there no more often than at any other price (BANKNIFTY 13 of 28
+  touches, against 49% for any level). The hover now reads `25,800  put wall`
+  and says the walls measured no better than other prices, and the table row
+  reads `Walls (rec.)`. The lines, colours and thickness are unchanged.
 - **Confluence Levels shows each zone's hold count beside how often any level
   held.** The hold test passes most prices whatever they are: on NIFTY's
   minutes from 2021 to 2026 the previous day's high, low and close held 88.6%

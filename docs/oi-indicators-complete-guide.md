@@ -685,7 +685,8 @@ None of the three votes restates the price.
      so the vote measures positioning changing, not the price moving.
    - PCR up ≥ 0.05 votes +1; down ≥ 0.05 votes −1.
 3. **Walls moved:**
-   - A support or resistance strike moving up votes +1; moving down votes −1.
+   - The put wall or the call wall moving up votes +1; moving down votes −1.
+     The table's row reads `Walls (rec.)`: the put wall, then the call wall.
    - A wall counts as moved only if OI moved it: the new strike holds more OI
      than the old one now, and did not at the open. The price crossing a wall
      does not count.
@@ -728,7 +729,7 @@ points:
 |---|---|---|---|---|
 | 1. Writers' lean | | strength **+0.033** | needs ±0.15 | **0** (sideways) |
 | 2. PCR change | 0.275 | 0.973 | +0.698, more than +0.05 | **+1** |
-| 3. Walls moved | support 25,000, resistance 26,000 | support 25,800, resistance 26,000 | support moved up by OI | **+1** |
+| 3. Walls moved | put wall 25,000, call wall 26,000 | put wall 25,800, call wall 26,000 | put wall moved up by OI | **+1** |
 
 **Score = 0 + 1 + 1 = +2, so the verdict is UP.** NIFTY was +0.81% since the
 open, so the price and the positioning agree.
@@ -740,7 +741,7 @@ minutes leaned **+0.298**, which is not "turning", because turning needs a
 lean against an established direction and the day had none.
 
 **How to read it:** two of three votes, both independent of the price, back
-the rise. Put writers kept adding (PCR from 0.28 to 0.97) and the support wall
+the rise. Put writers kept adding (PCR from 0.28 to 0.97) and the put wall
 climbed 800 points by OI. The writers' own lean was mixed, so this was a
 steady grind up, not a one-sided squeeze.
 
@@ -751,8 +752,12 @@ steady grind up, not a one-sided squeeze.
 ### What it is
 A few clean lines on the chart:
 
-- **Green** for support, where put writers hold.
-- **Red** for resistance, where call writers hold.
+- **Green** for a put wall, where put writers hold the most open interest.
+- **Red** for a call wall, where call writers hold the most.
+
+The hover names each line as a put wall or a call wall, not as support or
+resistance, because the record does not show price stopping at them (see the
+limitation under How to read it).
 - **A faint dashed line** at the gamma flip.
 
 Option Levels is not the "Meridian – Options Levels" indicator in the picker.
@@ -801,8 +806,11 @@ The Writer Flow record, through `/writerflow/api/levels`, updated every minute.
 - **A thick line turning dashed** is a heavy level coming apart. Watch for a
   breakout through it.
 - **Gamma flip:** price tends to stick and chop near it. It is not a wall.
-- **Honest limitation:** when this was measured, the biggest-OI strike was
-  rarely reached and did not reliably hold when it was. Use the levels for the
+- **Honest limitation:** over 36 recorded sessions to 9-Dec-2026 the walls
+  at the open sat about 2% from the open price. NIFTY went past one on 3 days
+  and BANKNIFTY on 12, mostly because they are far away. When price did reach
+  one it held there no more often than at any other price: BANKNIFTY 13 of 28
+  touches against 49% for any level, NIFTY only 3 touches. Use the levels for the
   structure of the day, not as buy or sell signals. They are strongest when
   they line up with a price level from another study (see Confluence).
 

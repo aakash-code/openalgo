@@ -1367,7 +1367,7 @@ function strikeText(k) {
  *
  * The table gives the day's verdict from three readings that do not restate
  * the price: writers' lean, the put-call ratio near the money since the open,
- * and whether the support and resistance walls moved. Two of three agreeing
+ * and whether the put and call walls moved. Two of three agreeing
  * calls a direction; the price move is shown beside it to compare.
  */
 function trendIndicator(underlyingInput, stepInput, readInput, historyInput, sessionsInput) {
@@ -1510,11 +1510,11 @@ function trendIndicator(underlyingInput, stepInput, readInput, historyInput, ses
           },
         ],
         [
-          { text: 'S / R (rec.)', textColor: voteColour(v('tWallVote')) },
+          { text: 'Walls (rec.)', textColor: voteColour(v('tWallVote')) },
           {
             text: `${wall(v('tSupOpen'), v('tSupNow'))} / ${wall(v('tResOpen'), v('tResNow'))}`,
             textColor: voteColour(v('tWallVote')),
-            tooltip: 'Support: the strike at or below the price holding the most put open interest. Resistance: the strike at or above it holding the most call open interest. "from" is where each stood at the open. Read over the strikes Writer Flow records (OI_FLOW_STRIKES_AROUND_ATM either side), so the OI Profile, which reads a wider window, can name a farther wall.',
+            tooltip: 'Put wall: the strike at or below the price holding the most put open interest. Call wall: the strike at or above it holding the most call open interest. "from" is where each stood at the open. Read over the strikes Writer Flow records (OI_FLOW_STRIKES_AROUND_ATM either side), so the OI Profile, which reads a wider window, can name a farther wall.',
           },
         ],
       ]
@@ -1625,7 +1625,9 @@ function formatSize(value, unit) {
  * /writerflow/api/levels, drawn as clean lines rather than a wall of colour:
  *
  * - A thin line at each heavy wall: green where put writers hold the open
- *   interest (support), red where call writers hold it (resistance). Only the
+ *   interest (the put wall), red where call writers hold it (the call wall),
+ *   named for what they are: measured, price held at them no more often than
+ *   at any other price. Only the
  *   strongest on each side and any other holding a real share of it are drawn,
  *   so a trader sees the level that matters, not every strike.
  * - Thicker and brighter the more it has held over the recorded month (recent
@@ -1844,11 +1846,17 @@ function levelsIndicator(underlyingInput, nulls) {
             ? `${cell.role === 'support' ? 'Puts' : 'Calls'} leaving here (${formatOi(cell.change, unit)} in 10 min)`
             : 'Holding, little change in 10 min'
         return [
-          `${formatStrike(cell.strike)}  ${cell.role === 'support' ? 'support' : 'resistance'}`,
+          `${formatStrike(cell.strike)}  ${cell.role === 'support' ? 'put wall' : 'call wall'}`,
           `${strong} ${formatSize(cell.oi, unit)} hold this strike`,
           `Puts ${formatSize(cell.put, unit)}, calls ${formatSize(cell.call, unit)}`,
           moving,
-          'Green support, red resistance. Thickness is a month of positioning; dashed means writers leaving now. Not a forecast.',
+          'Green: put writers hold it. Red: call writers hold it.',
+          'Thickness is a month of positioning; dashed means writers leaving now.',
+          // Measured over 36 sessions to 9-Dec-2026: the walls at the open sat
+          // about 2% away and were rarely reached; when reached, price held at
+          // them no more often than at any other price (BANKNIFTY 13 of 28
+          // touches against 49% for any level).
+          'Price held at these walls no more often than at other prices. Not a forecast.',
         ]
       }
 

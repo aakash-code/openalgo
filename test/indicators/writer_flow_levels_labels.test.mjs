@@ -16,7 +16,7 @@ const wf = await import(new URL('../../strategies/indicators/writer_flow_live.js
 const PLOT = 800
 const HEIGHT = 400
 const CHAR = 6 // the stub measures every character 6 px wide
-// The support at 23000 sits at the bottom of the pane, the resistance at 23100 mid-pane.
+// The put wall at 23000 sits at the bottom of the pane, the call wall at 23100 mid-pane.
 const priceToY = (p) => 390 - (p - 23000) * 2
 const levels = {
   status: 'success',
@@ -29,7 +29,7 @@ const levels = {
     { strike: 23000, put: 9_000_000, call: 1_000_000, put_change: 500_000, call_change: 0 },
     { strike: 23100, put: 1_000_000, call: 8_000_000, put_change: 0, call_change: 400_000 },
   ],
-  // At the resistance tag's height.
+  // At the call wall tag's height.
   gamma: { flip: 23095, flips: [], epochs: [] },
 }
 
@@ -78,7 +78,7 @@ async function drawn() {
   while (Date.now() < until) {
     const f = frame()
     for (const p of primitives) p.draw(f.c, rc())
-    if (f.texts.some((t) => t.s.startsWith('Option levels NIFTY'))) return { f, stop }
+    if (f.texts.some((t) => t.s.startsWith('Option levels NIFTY'))) return { f, stop, primitives }
     await new Promise((r) => setTimeout(r, 20))
   }
   stop()
@@ -135,4 +135,50 @@ test('the levels status line says when the series shown has expired', async () =
   } finally {
     delete levels.expiry_close
   }
+})
+
+// Measured over 36 sessions to 9-Dec-2026, price held at the biggest put and
+// call strikes no more often than at any other price, so the hover names them
+// for what they are and says so, rather than calling them support and resistance.
+test('a level is named as a put wall or a call wall, not support or resistance', async () => {
+  const { stop, primitives } = await drawn()
+  try {
+    const front = primitives.find((p) => p.hitTest)
+    const words = (strike) => {
+      const hit = front.hitTest(PLOT - 20, priceToY(strike), rc())
+      assert.ok(hit, `hovering ${strike} found no level`)
+      const f = frame()
+      front.draw(f.c, { ...rc(), hoverId: hit.externalId })
+      return f.texts.map((t) => t.s)
+    }
+    const put = words(23000)
+    const call = words(23100)
+    assert.ok(put.includes('23,000  put wall'), put.join(' | '))
+    assert.ok(call.includes('23,100  call wall'), call.join(' | '))
+    for (const line of [...put, ...call]) {
+      assert.doesNotMatch(line, /support|resistance/i, `"${line}" still names a support or resistance`)
+    }
+    assert.ok(put.some((l) => l.includes('no more often than at other prices')), 'the hover does not say how the walls measured')
+  } finally {
+    stop()
+  }
+})
+
+test('the Writer Trend table names the walls, not support and resistance', () => {
+  const descriptors = []
+  wf.default({ registerIndicator: (d) => descriptors.push(d), nulls: (a) => a })
+  const trend = descriptors.find((d) => d.id === 'writer-flow-trend')
+  const one = (v) => [v]
+  const values = {
+    lean: one(0.1), tOverall: one(1), tScore: one(2), tWriters: one(1), tPcrVote: one(1), tWallVote: one(0),
+    tStrength: one(0.1), tRecent: one(0.05), tTurning: one(0), tSince: one(null), tPcrOpen: one(0.9), tPcrNow: one(1.1),
+    tSupOpen: one(23000), tSupNow: one(23000), tResOpen: one(23100), tResNow: one(23100), tPrice: one(0.2),
+    tNet: one(1), tEarly: one(0), tMinutes: one(120),
+  }
+  const table = trend.table({ values, settings: {} })
+  const cells = (table.cells || table.rows || table).flat()
+  const text = cells.map((c) => `${c.text} ${c.tooltip || ''}`).join(' | ')
+  assert.match(text, /Walls \(rec\.\)/)
+  assert.match(text, /Put wall: the strike at or below the price/)
+  assert.doesNotMatch(text, /S \/ R|Support:|Resistance:/)
 })
