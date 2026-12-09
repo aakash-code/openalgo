@@ -564,6 +564,28 @@ def last_readings_before(underlying: str, trade_date: date) -> dict[str, tuple]:
     return {sym: (oi, ltp, volume, highest) for sym, oi, ltp, volume, highest in rows}
 
 
+def readings_before(
+    underlying: str, expiry: str, trade_date: date, before: datetime
+) -> dict[str, tuple[datetime, int, float, int]]:
+    """{symbol: (sample_time, oi, ltp, volume)}, each contract's last stored reading before `before` that day.
+
+    A minute filled from history starts from this reading and adds only what
+    traded since (history_samples): history's own running total and open
+    interest can disagree with the live record around it.
+    """
+    if not isinstance(before, datetime):
+        raise ValueError(f"Not a time: {before!r}")
+    where = _day_filter(underlying, expiry, trade_date)
+    with get_connection() as conn:
+        rows = conn.execute(
+            "SELECT symbol, max(sample_time), arg_max(oi, sample_time), arg_max(ltp, sample_time), "
+            f"arg_max(volume, sample_time) FROM oi_flow_samples WHERE {where} "
+            f"AND sample_time < TIMESTAMP '{before.replace(tzinfo=None).isoformat(sep=' ')}' "
+            "GROUP BY symbol"
+        ).fetchall()
+    return {sym: (t, oi, ltp, volume) for sym, t, oi, ltp, volume in rows}
+
+
 def underlying_minutes(underlying: str, trade_date: date) -> list[tuple]:
     """(sample_time, spot) of an underlying's recorded price on a day, oldest first."""
     if not isinstance(trade_date, date) or not UNDERLYING_RE.match(underlying or ""):

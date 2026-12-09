@@ -88,7 +88,12 @@ fix, live in [docs/releases](releases/).
 - **Minutes filled from history hold the day's volume, as live minutes do.**
   A filled minute stored its own candle's volume while every reader takes the
   day's running total, so Smart OI and the market read counted the whole
-  filled stretch as traded in the next live minute (BHEL on 9 Dec).
+  filled stretch as traded in the next live minute (BHEL on 9 Dec). A filled
+  minute now also follows the live record around it: it starts from the
+  contract's last stored reading before the gap and adds what history says
+  traded since, because history's running total and open interest can
+  disagree with the live ones (NATURALGAS 23DEC26 370PE on 9 Dec read 349 and
+  13 live, 351 and 11 from history, with no trade between).
 - **OI Profile drops a pinned expiry once it stops trading.** A chart saved
   with Expiry Used set to a series kept asking for it after expiry (08DEC26
   on 9 Dec, on NIFTY and on BHEL, which never had it): a broker call every

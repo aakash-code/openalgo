@@ -186,13 +186,15 @@ def test_backfill_fills_gaps_from_history_without_overwriting_live_minutes(fake_
     ]
     assert [(r["oi"], r["source"]) for r in at_0916] == [(777, "live")]
     # A candle is the state at the end of its minute, which the live beat reads
-    # a minute later: the 09:16 candle is stored at 09:17.
+    # a minute later: the 09:16 candle is stored at 09:17. The filled minute
+    # follows the live 09:16 reading (777) by history's change since (the 09:16
+    # candle's 501,000 against the 09:15 candle's 500,000), at the 09:16 close.
     at_0917 = [
         r
         for r in rows
         if r["sample_time"] == datetime(2026, 10, 16, 9, 17) and r["symbol"].endswith("23100CE")
     ]
-    assert [(r["oi"], r["ltp"], r["source"]) for r in at_0917] == [(501_000, 91.0, "backfill")]
+    assert [(r["oi"], r["ltp"], r["source"]) for r in at_0917] == [(1_777, 91.0, "backfill")]
     # Nothing in history is the state at 09:15 (its candle ends at 09:16).
     assert not any(r["sample_time"] == datetime(2026, 10, 16, 9, 15) for r in rows)
     # Every history call goes through the shared, paced background gate.

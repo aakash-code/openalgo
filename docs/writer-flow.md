@@ -95,7 +95,13 @@ asked for twice at most, so a holiday or a broker outage does not cost calls
 all day. With nothing missing it makes no broker call at all. A minute the
 live recorder already holds is never overwritten by history, and a candle with
 no open interest reading is skipped rather than stored as zero. A filled minute
-holds the day's volume through its candle, as a live minute does.
+holds the day's volume, as a live minute does. It follows the contract's last
+stored reading before the gap: history's own running total and open interest
+can disagree with the live record, so a filled minute takes that reading's
+volume plus what history says traded since, its open interest plus history's
+change since, and the price of the last trade. With nothing traded since, it
+repeats the stored reading. A gap with no stored reading before it (the
+morning, or a whole past day) is filled from history alone.
 
 A minute goes missing when OpenAlgo is starved of CPU or restarted. On
 16-Oct-2026 a machine at a load average of 103 held the beat back from 12:32

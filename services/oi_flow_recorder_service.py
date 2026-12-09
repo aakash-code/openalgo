@@ -31,6 +31,7 @@ option-chain call a minute as a listed one.
 
 from __future__ import annotations
 
+import bisect
 import math
 import os
 import threading
@@ -807,26 +808,38 @@ def history_samples(
     spot_by_minute: dict[datetime, float],
     wanted: set[datetime] | None = None,
     session: tuple[dtime, dtime] | None = None,
+    anchors: list[tuple] | None = None,
 ) -> list[dict]:
     """Backfill rows from one contract's one-minute history, for `wanted` minutes only if given.
 
     `records` is the whole day's history, oldest first or not: each row's
     volume is the day's total through its candle, as the live recorder stores
     it and every reader differences it.
+
+    `anchors` are the contract's stored readings, (sample_time, oi, ltp,
+    volume), that the filled minutes follow (fill: the last one before each
+    gap). A minute after one starts from it and adds only what history says
+    traded since: history's own running total and open interest disagree
+    with the live record. On 9-Dec-2026 NATURALGAS 23DEC26 370PE read
+    (349, 43.55, 13) live from 12:40 to 13:00 with no trade, and the filled
+    12:52 minute read (351, 43.55, 11) from history: an open interest change
+    and a volume fall that never happened. With nothing traded since its
+    anchor a minute repeats it; otherwise it takes the price and open
+    interest of the last candle that traded.
     """
-    rows = []
     # A candle's volume is its own minute's. Stored as it was, the filled
     # minutes of BHEL 29DEC26 520CE on 9-Dec-2026 read 2625, 0, 0, 5250 and the
     # next live minute 7875, the morning's day total: Smart OI and the market
     # read took the whole morning's trading as traded in that one minute.
+    candles: list[tuple[datetime, int, int, float | None, float | None]] = []
     day_volume = 0
     for r in sorted(records, key=lambda x: _finite(x.get("timestamp")) or 0):
         ts = r.get("timestamp")
         if ts is None:
             continue
         traded = _finite(r.get("volume"))
-        if traded is not None and traded > 0:
-            day_volume += int(traded)
+        traded_lots = int(traded) if traded is not None and traded > 0 else 0
+        day_volume += traded_lots
         # A candle holds the state at the END of its minute, which is what
         # the live recorder reads a minute later: measured on 16-Oct-2026,
         # NIFTY 23100 CE, live OI at t equalled the candle labelled t-1 in 25
@@ -835,30 +848,84 @@ def history_samples(
         t = datetime.fromtimestamp(int(ts), IST).replace(
             tzinfo=None, second=0, microsecond=0
         ) + timedelta(minutes=1)
+        candles.append((t, traded_lots, day_volume, _finite(r.get("oi")), _finite(r.get("close"))))
+    since = _SinceAnchor(candles, anchors)
+    rows = []
+    for i, (t, _traded, total, oi, close) in enumerate(candles):
         if session is not None and not (session[0] <= t.time() <= session[1]):
             continue
         if wanted is not None and t not in wanted:
             continue
         # A candle with no OI reading is not a reading of zero: stored as 0 it
         # read as every writer leaving the strike in one minute.
-        oi = _finite(r.get("oi"))
-        close = _finite(r.get("close"))
         if oi is None or close is None:
             continue
+        reading = since.reading(i) or (int(oi), close, total)
         rows.append(
             {
                 **leg,
                 "trade_date": t.date(),
                 "sample_time": t,
-                "oi": int(oi),
-                "ltp": close,
-                "volume": day_volume,
+                "oi": reading[0],
+                "ltp": reading[1],
+                "volume": reading[2],
                 # The underlying's own candle for the same minute, shifted alike.
                 "spot": spot_by_minute.get(t),
                 "source": "backfill",
             }
         )
     return rows
+
+
+class _SinceAnchor:
+    """history_samples' readings for minutes that follow a stored reading."""
+
+    def __init__(
+        self,
+        candles: list[tuple[datetime, int, int, float | None, float | None]],
+        anchors: list[tuple] | None,
+    ) -> None:
+        self.candles = candles
+        self.times = [c[0] for c in candles]
+        self.anchors = sorted(a for a in anchors or [] if a[1] is not None and a[3] is not None)
+        self.anchor_times = [a[0] for a in self.anchors]
+        # Per candle: the last one at or before it that traded, and the last
+        # one with an open interest reading; -1 for none.
+        self.last_traded: list[int] = []
+        self.last_oi: list[int] = []
+        traded, with_oi = -1, -1
+        for i, c in enumerate(candles):
+            traded = i if c[1] > 0 else traded
+            with_oi = i if c[3] is not None else with_oi
+            self.last_traded.append(traded)
+            self.last_oi.append(with_oi)
+
+    def reading(self, i: int) -> tuple[int, float, int] | None:
+        """(oi, ltp, volume) at candle `i` from the last anchor before it; None without one.
+
+        The volume is the anchor's plus what traded since; the open interest
+        the anchor's plus history's change since; the price the last trade's.
+        """
+        t = self.times[i]
+        k = bisect.bisect_left(self.anchor_times, t) - 1
+        if k < 0:
+            return None
+        at, oi, ltp, volume = self.anchors[k][:4]
+        before = bisect.bisect_right(self.times, at) - 1
+        traded = self.candles[i][2] - (self.candles[before][2] if before >= 0 else 0)
+        last = self.last_traded[i]
+        close = self.candles[i][4]
+        if traded <= 0 or last < 0 or self.times[last] <= at:
+            return int(oi), ltp if ltp is not None else close, int(volume)
+        then = self.last_oi[before] if before >= 0 else -1
+        now_oi = self.candles[i][3]
+        moved = now_oi - self.candles[then][3] if then >= 0 and now_oi is not None else 0
+        last_close = self.candles[last][4]
+        return (
+            max(0, int(oi + moved)),
+            last_close if last_close is not None else close,
+            int(volume) + traded,
+        )
 
 
 def missing_minutes(
@@ -886,6 +953,31 @@ def missing_minutes(
         if t not in held:
             out.append(t)
         t += timedelta(minutes=1)
+    return out
+
+
+def gap_starts(missing: list[datetime]) -> list[datetime]:
+    """The first minute of each run of consecutive missing minutes."""
+    ordered = sorted(missing)
+    return [
+        m for i, m in enumerate(ordered) if i == 0 or m - ordered[i - 1] != timedelta(minutes=1)
+    ]
+
+
+def fill_anchors(
+    underlying: str, expiry: str, day: date, missing: list[datetime]
+) -> dict[str, list[tuple]]:
+    """{symbol: [(sample_time, oi, ltp, volume), ...]}, the stored reading before each gap.
+
+    One read per gap, not per minute: every minute of a gap follows the same
+    reading, and the history between them supplies the rest.
+    """
+    from database.oi_flow_db import readings_before
+
+    out: dict[str, list[tuple]] = {}
+    for start in gap_starts(missing):
+        for symbol, reading in readings_before(underlying, expiry, day, start).items():
+            out.setdefault(symbol, []).append(reading)
     return out
 
 
@@ -1023,6 +1115,7 @@ def _fill_underlying(
         spot_by_minute[t] = close
 
     wanted = set(missing)
+    anchors = fill_anchors(underlying, expiry, today, missing)
     written = 0
     for leg in legs:
         # Hundreds of legs, each waiting its turn for history: a fill that
@@ -1041,7 +1134,14 @@ def _fill_underlying(
         ok, body, _ = history(leg["symbol"], leg["exchange"])
         if ok:
             written += insert_samples(
-                history_samples(body.get("data") or [], base, spot_by_minute, wanted, session)
+                history_samples(
+                    body.get("data") or [],
+                    base,
+                    spot_by_minute,
+                    wanted,
+                    session,
+                    anchors.get(leg["symbol"]),
+                )
             )
         if body.get("source") != "store":
             time.sleep(FILL_REST_SECONDS)  # the rest is for the broker, not for a local read
