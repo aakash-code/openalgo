@@ -15,9 +15,15 @@ From Jan-2025 the data carries open interest every third minute only; it is carr
 | Long vs short net gamma, next-hour range | 0.98 / 0.86 / 1.12 | 0.96 / 1.04 / 0.85 | 0.82 / 1.06 / 0.92 | No consistent effect |
 | Writers' lean top/bottom 10%, next 30 min | 50.8% / 46.0% | 51.8% / 49.0% | 57.0% / 48.8% | Coin |
 | All three Writer Trend votes agree, next 30 min | up 58.0%, down 54.0% | up 53.3%, down 51.5% | up 57.6% (n 59) | Fails (needed 55% with interval above 50%) |
-| OI added near the money since the open, vs the next hour's range beyond the straddle | +0.21 / +0.18 / +0.12, all p<0.01 | +0.05 / +0.10 / +0.01 | +0.20 / +0.19 / +0.15 | Fails as pre-registered; holds on every year with per-minute OI. To check on the live record |
-| Days to expiry, vs range beyond the straddle's day move | -0.10 / -0.17 / -0.21 | -0.05 / -0.17 / -0.24 | -0.12 / -0.20 / -0.28 | Passes: the shown day move is mis-scaled |
+| OI added near the money since the open, vs the next hour's range beyond the straddle | +0.21 / +0.18 / +0.12, all p<0.01 | +0.05 / +0.10 / +0.01 | +0.20 / +0.19 / +0.15 | Fails as pre-registered. By year: 2021 none, 2022-24 yes, 2025 weaker, 2026 none |
+| Distance to the nearer wall, vs the same leftover range | +0.07 / +0.17 / +0.19 | +0.10 / +0.14 / +0.06 (14:00 p 0.16) | +0.04 / +0.12 / +0.07 | Fails (needed p<0.01 at 12:00 and 14:00) |
+| Days to expiry, vs range beyond the straddle's day move | -0.10 / -0.17 / -0.21 | -0.05 / -0.17 / -0.24 | -0.12 / -0.20 / -0.28 | Passes, and on 12:00 and 14:00 in every year: the shown day move is mis-scaled by days to expiry |
 | Expected move: close beyond the 09:20 one-day move (should be 32%) | expiry day 52.6% | expiry day 50.0% | 44.2% | Passes: too small on expiry day |
+
+Figures in the range rows are Spearman at 10:00 / 12:00 / 14:00 of the next hour's range left over after
+the straddle's move, against the reading. Writing intensity cannot be told apart from a change in
+the market (larger lots and one weekly expiry from Nov-2024) or from the every-third-minute OI of
+2025-26, so it is not a reading to put on screen.
 
 Expected-move calibration (all years, close at 15:29 against the 09:20 move):
 
@@ -32,7 +38,7 @@ Expected-move calibration (all years, close at 15:29 against the 09:20 move):
 Cause on expiry day: `STRADDLE_SIGMA = 0.8` treats 0.8 of the straddle as one standard deviation.
 An at-the-money straddle is about 0.8 of one (E|X| = 0.798 sigma), so one is about 1.25 straddles:
 the shown move is about 36% too small, and on expiry day, where no scaling between days applies,
-the data asks for 1.51 against 1.56 by the formula. On the other days the calendar-time scaling
+the data asks for 1.51 against 1.57 by the formula (1.253 / 0.8). On the other days the calendar-time scaling
 and the overnight gap (part of the straddle pays for it, the 09:20-to-close move does not) move
 the factor below or above 1.
 
