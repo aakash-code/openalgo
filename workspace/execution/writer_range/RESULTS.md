@@ -42,5 +42,36 @@ the data asks for 1.51 against 1.57 by the formula (1.253 / 0.8). On the other d
 and the overnight gap (part of the straddle pays for it, the 09:20-to-close move does not) move
 the factor below or above 1.
 
+## A corrected expected move (expected_move.py, expected_move_live.py)
+
+One standard deviation taken as 1.253 straddles, spread over the trading sessions left to expiry
+(the market calendar, not calendar days): today's remaining minutes against each later session
+with the night before it, the night weighing 1.15 sessions (chosen on 2021-23 so non-expiry 09:20
+closes land on 32%). It is a move from now to today's close.
+
+Close beyond the move, % of days, NIFTY 2024-26 (target 32):
+
+| Sessions to expiry | Now 09:20 / 10:00 / 12:00 / 14:00 | Corrected | Days |
+|---|---|---|---|
+| 0 (expiry) | 50 / 48 / 43 / 42 | 27 / 26 / 27 / 21 | 124 |
+| 1 | 20 / 19 / 16 / 6 | 23 / 23 / 33 / 27 | 124 |
+| 2 | 32 / 23 / 16 / 3 | 31 / 30 / 25 / 25 | 124 |
+| 3-4 | 36 / 31 / 14 / 3 | 38 / 33 / 20 / 23 | 206 |
+
+Live record, 16-Oct to 9-Dec-2026, 34-37 days each (about +-8 points per figure):
+
+| Underlying | Now | Corrected |
+|---|---|---|
+| NIFTY (weekly) | 25-38% | 31-38% |
+| SENSEX (weekly) | 11-38% | 28-35% |
+| BANKNIFTY (monthly) | 14-41% | 36-42% |
+| CRUDEOIL (MCX, 09:20 / 12:00 / 17:00 / 21:00) | 50 / 44 / 24 / 8 | 47 / 44 / 43 / 43 |
+| NATURALGAS (MCX) | 26 / 25 / 19 / 3 | 24 / 19 / 46 / 42 |
+
+The correction holds for the NSE and BSE indices. On MCX it removes the evening collapse but
+weighs every minute alike, while the evening (US hours) moves more than its share: MCX would need
+its own intraday weighting, measured from its record, before its figure is trusted.
+
 Run: `study.py <years>` (writes rows_<year>.csv to market-data/writer_range), then
-`analyse.py train`, `analyse.py test`, `analyse.py test2024`.
+`analyse.py train`, `analyse.py test`, `analyse.py test2024`, `expected_move.py`;
+`expected_move_live.py` on the server.
