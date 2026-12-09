@@ -77,7 +77,8 @@ the underlying's price. Volume is the day's running total. A contract that has
 not traded yet today is stored with no volume and NSE's settled open interest:
 until its first trade the option chain still reports the session before (its
 last price and whole volume). The recorder knows such a contract by its own
-last reading of that session or, on a series' first day, when it recorded
+last reading of that session (the closing minute's, which it reads live just
+after the close) or, on a series' first day, when it recorded
 another expiry the day before, by the exchange's file of that session. The
 exchange's file is loaded when OpenAlgo starts; a minute recorded before it is
 ready fetches it once, so the first minute after a restart is corrected too.

@@ -428,6 +428,30 @@ def test_a_closed_day_records_nothing_and_a_special_session_records(monkeypatch,
     assert rec.within_session(datetime(2026, 10, 16, 17, 30, tzinfo=IST), "MCX") is True
 
 
+def test_the_closing_minute_is_recorded_live(monkeypatch, fake_broker):
+    # The beat runs five seconds into its minute: 23:55:05 is past MCX's close
+    # but is the close's own minute, whose reading the next session's open is
+    # checked against. 23:56 is not.
+    monkeypatch.setattr(rec, "_calendar_window", lambda day, exch: (time(9, 0), time(23, 55)))
+    monkeypatch.setenv("OI_FLOW_UNDERLYINGS", "CRUDEOIL:MCX")
+    asked = []
+    import services.option_chain_service as ocs
+
+    def chain_for(underlying, exchange, expiry, strike_count, api_key, **_):
+        asked.append(underlying)
+        return True, chain(), 200
+
+    monkeypatch.setattr(ocs, "get_option_chain", chain_for)
+    monkeypatch.setattr(rec, "nearest_expiry", lambda *a: "19OCT26")
+    rec.record_once(datetime(2026, 10, 16, 23, 55, 5, tzinfo=IST))
+    assert asked == ["CRUDEOIL"]
+    stored = {r["sample_time"] for r in db.load_day("CRUDEOIL", "19OCT26", date(2026, 10, 16))}
+    assert stored == {datetime(2026, 10, 16, 23, 55)}
+    rec.record_once(datetime(2026, 10, 16, 23, 56, 5, tzinfo=IST))
+    rec.record_once(datetime(2026, 10, 16, 8, 59, 5, tzinfo=IST))
+    assert asked == ["CRUDEOIL"]
+
+
 def test_two_threads_asking_for_the_hours_read_the_calendar_once(monkeypatch):
     # The live beat and the gap filler can ask at the same moment (real
     # threads under gthread); the calendar is read once, not once each.

@@ -84,7 +84,11 @@ fix, live in [docs/releases](releases/).
   corrected too: it used to be stored before the exchange's file was read
   (9 Dec 12:54, 20 NIFTY contracts), and now waits for that file, once a
   session. The file is downloaded once when several parts of OpenAlgo ask for
-  it together.
+  it together. The session's closing minute (15:45 on F&O, 23:55 on MCX) is
+  now recorded live, since it is the reading the next open is compared with:
+  it was left to a history fill, so on 9 Dec 44 MCX contracts kept 8 Dec's
+  whole volume at 09:00 (CRUDEOIL 16DEC26 8350CE 3295 at 31.5, the record's
+  last 3290 at 30.5 from 23:54), four of them into the afternoon.
 - **Minutes filled from history hold the day's volume, as live minutes do.**
   A filled minute stored its own candle's volume while every reader takes the
   day's running total, so Smart OI and the market read counted the whole

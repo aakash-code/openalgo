@@ -579,12 +579,19 @@ def record_once(now_ist: datetime | None = None, only: str | None = None) -> int
     """One sample of every recorded underlying, or of `only`. Never raises: a
     scheduler job that raised would stop the minute beat for the rest of the day."""
     now_ist = now_ist or datetime.now(IST)
-    # Each underlying records while its own market is open: NIFTY options to
-    # 15:40, CRUDEOIL options to 23:55.
+    # Each underlying records while its own market is open, and the minute
+    # decides, not the seconds the beat runs at: the closing minute (F&O's
+    # 15:45, MCX's 23:55) is read at 15:45:05, after its own close. Testing
+    # that moment against the close left every session's final reading to a
+    # history fill, so the next session's open, which still shows that final
+    # state until a contract trades, matched no stored reading: on 9-Dec-2026
+    # 44 MCX contracts kept 8-Dec's whole volume at 09:00 (CRUDEOIL 16DEC26
+    # 8350CE 3295 at 31.5, the record's last 3290 at 30.5 from 23:54).
+    minute = now_ist.replace(second=0, microsecond=0)
     active = [
         (u, q)
         for u, q in recorded_underlyings()
-        if (only is None or u == only) and within_session(now_ist, q)
+        if (only is None or u == only) and within_session(minute, q)
     ]
     if not active:
         return 0
