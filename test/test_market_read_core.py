@@ -265,3 +265,69 @@ def test_a_new_low_must_beat_the_old_one_by_a_real_margin():
     read = build_read(ReadInputs(underlying="NIFTY", samples=rows))
     lows = [e["time"].strftime("%H:%M") for e in read["events"] if e["kind"] == "day_low"]
     assert lows == ["10:40"]
+
+
+def _put_book(minutes):
+    """A minute book of put open interest: one (spot, {strike: lakh}) per minute
+    from 09:15. A call strike far above keeps the resistance side quiet."""
+    times = [
+        _t(f"09:{15 + i:02d}") if 15 + i < 60 else _t(f"10:{i - 45:02d}")
+        for i in range(len(minutes))
+    ]
+    legs, spot = {}, {}
+    for t, (s, puts) in zip(times, minutes, strict=True):
+        legs[t] = {("PE", float(k)): (oi * core.LAKH, 10.0, 0.0) for k, oi in puts.items()}
+        legs[t][("CE", 26500.0)] = (90 * core.LAKH, 10.0, 0.0)
+        spot[t] = s
+    return core._Book(times=times, legs=legs, spot=spot, step=100.0)
+
+
+def _bases(book):
+    events, _ = core._level_events(book)
+    return [(_at(e), e["title"]) for e in events if e["kind"] == "support_at"]
+
+
+PUTS = {26000: 80, 25800: 60, 25500: 50}
+
+
+def test_a_put_base_the_price_moves_across_is_not_news():
+    """9-Dec-2026: NIFTY swung around 26,000, so the 26,000 put went in and out
+    of the strikes at or below the price, and the read said the biggest put base
+    moved nine times in 90 minutes. The open interest had not moved."""
+    swing = [(25940, PUTS)] * 5 + [(26020, PUTS)] * 5 + [(25940, PUTS)] * 5 + [(26020, PUTS)] * 5
+    book = _put_book(swing)
+    assert _bases(book) == [("09:17", "Support at 25,800")]
+    _, state = core._level_events(book)
+    assert state["support"] == 26000  # the reading itself still follows the price
+
+
+def test_a_put_base_the_price_fell_through_is_not_replaced_by_news():
+    """Once the price is below 26,000 its put writers cover; the strike below
+    now leads it clearly, but the price put it there, and the crossing is
+    the news (support turning to resistance), not a new base."""
+    covered = {26000: 55, 25800: 60, 25500: 50}
+    minutes = [(26020, PUTS)] * 4 + [(25940, PUTS)] * 3 + [(25940, covered)] * 6
+    assert _bases(_put_book(minutes)) == [("09:17", "Support at 26,000")]
+
+
+def test_writers_moving_the_put_base_is_news_once_the_lead_is_clear():
+    """The 25,900 put overtakes 26,000 by 2.5% at 09:20 and holds; it is said
+    only at 09:26, when it leads by 5% or more, and only once."""
+    oi = [50, 60, 70, 75, 78, 82, 82, 82, 82, 82, 82, 90, 95, 95, 95]
+    book = _put_book([(26020, {26000: 80, 25900: x, 25500: 50}) for x in oi])
+    assert _bases(book) == [
+        ("09:17", "Support at 26,000"),
+        ("09:26", "Biggest put base moved to 25,900"),
+    ]
+
+
+def test_strikes_trading_places_by_a_whisker_are_not_news():
+    """9-Dec-2026 10:24 to 10:58: the 25,500, 25,800 and 25,900 puts sat within
+    1 to 3% of each other and took the lead in turn. Nor is the old base
+    taking the lead back news: it was the last one said."""
+    tie = [{26000: 80, 25800: 81, 25500: 50}, {26000: 80, 25800: 79.5, 25500: 50}]
+    minutes = [(26020, PUTS)] * 4 + [(26020, tie[(i // 4) % 2]) for i in range(16)]
+    minutes += [(26020, {26000: 80, 25800: 81, 25500: 50})] * 4 + [
+        (26020, {26000: 80, 25800: 70, 25500: 50})
+    ] * 4
+    assert _bases(_put_book(minutes)) == [("09:17", "Support at 26,000")]

@@ -25,6 +25,13 @@ its strike for 3 minutes, its put open interest is at least 5% below its peak,
 and call open interest there is rising. The same rule, the other way round,
 turns resistance into support.
 
+The timeline names the first support and resistance of the day, then a new
+biggest strike only when the writers put it there: it must lead the strike it
+overtook by 5%, and the strike must not simply have come into reach because
+the price moved past one (that crossing has its own event above). Strikes
+trading places by a whisker, or the price swinging around a big strike, change
+the level shown in the panel without a line in the timeline.
+
 ## Alerts
 
 Only turns alert: the lead changing hands, a level turning, writers leaving

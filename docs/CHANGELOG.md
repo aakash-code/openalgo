@@ -46,6 +46,13 @@ fix, live in [docs/releases](releases/).
   it. Writer Flow read the index as frozen from 15:15, as it was from 3 Aug,
   and so read the move from the options' forward for fifteen minutes while
   the index still traded. It now does so from 15:30 for days from 7 Dec.
+- **Market Read stops announcing a new biggest put or call strike on every
+  wobble.** On 9 Dec it said "Biggest put base moved" fifteen times by 11:00,
+  as NIFTY swung around 26,000 and the 25,500, 25,800 and 25,900 puts sat
+  within 3% of each other; none of those was writers moving. A new biggest
+  strike is now said once, when it leads the strike it overtook by 5% and the
+  price did not simply bring it into reach. The support and resistance shown
+  in the panel still follow every minute.
 - **A contract not traded yet today no longer carries yesterday's volume.**
   Until a contract trades, the broker's option chain reports the session
   before: its whole volume, and an open interest that can differ from NSE's

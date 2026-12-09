@@ -44,6 +44,10 @@ BALANCED_MINUTES = 10  # no side above the threshold this long reads as balanced
 BAND_STEPS = 6  # strikes either side of spot counted as near the money
 LEVEL_STEPS = 10  # strikes either side of spot searched for support and resistance
 SIGNIFICANT_SHARE = 0.5  # a level counts at half the biggest open interest on its side
+# A new biggest strike is news only once it leads the one it overtook by this
+# much: NIFTY's 25,500, 25,800 and 25,900 puts sat within 1 to 3% of each other
+# for half an hour on 9-Dec-2026 and took the lead in turn.
+MOVE_MARGIN = 0.05
 WEAKEN_SHARE = 0.10  # a level weakens once its open interest is this far below its peak
 WEAKEN_RESET_SHARE = 0.02  # and may weaken again once it is back within this of its peak
 FUT_PRICE_SHARE = 0.0003  # a futures move smaller than this is no move (about 7 NIFTY points)
@@ -420,12 +424,43 @@ def _flow_events(underlying, regimes, flow, index_of) -> list[dict]:
     return out
 
 
+def _base_news(
+    role: str,
+    side: str,
+    strike: float,
+    announced: float | None,
+    moved_by_price: bool,
+    ois: dict[float, float],
+    beaten: float | None,
+) -> str | None:
+    """The title to announce for the strike now held as the biggest, or None.
+
+    The first level of the day is always said. After it, a new biggest strike
+    is said once, when the writers put it there (not the price crossing a
+    strike) and it leads the strike it overtook by MOVE_MARGIN: the lead can
+    become clear minutes after the strike took the top.
+    """
+    if announced is None:
+        return f"{role.capitalize()} at {_strike(strike)}"
+    if strike == announced or moved_by_price:
+        return None
+    if beaten is not None and beaten in ois and ois[strike] < (1 + MOVE_MARGIN) * ois[beaten]:
+        return None
+    word = "put" if side == "PE" else "call"
+    return f"Biggest {word} base moved to {_strike(strike)}"
+
+
 def _level_events(book: _Book, expiry_day: bool = False) -> tuple[list[dict], dict]:
     """Support and resistance from where open interest sits, and their changes."""
     events: list[dict] = []
     peak: dict[tuple[str, float], float] = {}
     weakened: set[tuple[str, float]] = set()
-    held = {"PE": (None, None, 0), "CE": (None, None, 0)}  # strike, since, minutes
+    # strike, since, minutes, and whether the change to it was the price's
+    # doing rather than the writers' (see below)
+    held = {"PE": (None, None, 0, False), "CE": (None, None, 0, False)}
+    overtook: dict[str, float | None] = {"PE": None, "CE": None}  # the strike the held one replaced
+    announced: dict[str, float | None] = {"PE": None, "CE": None}  # the last one said
+    candidates: dict[str, set[float]] = {"PE": set(), "CE": set()}  # the minute before's
     bases = {"PE": {}, "CE": {}}  # strike -> first minute it held as the level
     crossed: dict[tuple[str, float], tuple[datetime, float, int]] = {}
     flipped: set[tuple[str, float]] = set()
@@ -450,31 +485,44 @@ def _level_events(book: _Book, expiry_day: bool = False) -> tuple[list[dict], di
             if not own:
                 continue
             top = max(own, key=own.get)
-            strike, since, minutes = held[side]
+            strike, since, minutes, moved_by_price = held[side]
             if top == strike:
                 minutes += 1
             else:
-                strike, since, minutes = top, t, 1
-            held[side] = (strike, since, minutes)
-            if minutes == HOLD_MINUTES:
-                first = not bases[side]
-                bases[side].setdefault(strike, since)
-                word = "put" if side == "PE" else "call"
-                if first:
-                    title = f"{role.capitalize()} at {_strike(strike)}"
-                else:
-                    title = f"Biggest {word} base moved to {_strike(strike)}"
-                events.append(
-                    _event(
-                        f"{role}_at",
-                        t,
-                        INFO,
-                        title,
-                        f"{_strike(strike)} holds the most {word} open interest near the "
-                        f"money: {_lakh(ois[strike])}.",
-                        key=_strike(strike),
-                    )
+                # The writers moved only if both strikes were in the reckoning
+                # before and after: a top that changed because the price
+                # crossed a strike, or a strike entered or left the window,
+                # is the price's doing, and the crossing is its own event.
+                # Announced as a move, NIFTY's put base "moved" nine times
+                # between 26,000, 25,800 and 25,500 in 90 minutes on
+                # 9-Dec-2026 while the price swung around 26,000.
+                moved_by_price = top not in candidates[side] or (
+                    strike is not None and strike not in own
                 )
+                overtook[side] = strike
+                strike, since, minutes = top, t, 1
+            held[side] = (strike, since, minutes, moved_by_price)
+            candidates[side] = set(own)
+            if minutes == HOLD_MINUTES:
+                bases[side].setdefault(strike, since)
+            if minutes >= HOLD_MINUTES:
+                title = _base_news(
+                    role, side, strike, announced[side], moved_by_price, ois, overtook[side]
+                )
+                if title:
+                    announced[side] = strike
+                    word = "put" if side == "PE" else "call"
+                    events.append(
+                        _event(
+                            f"{role}_at",
+                            t,
+                            INFO,
+                            title,
+                            f"{_strike(strike)} holds the most {word} open interest near the "
+                            f"money: {_lakh(ois[strike])}.",
+                            key=_strike(strike),
+                        )
+                    )
             if minutes >= HOLD_MINUTES:
                 state[role] = strike
 
