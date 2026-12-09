@@ -10,6 +10,15 @@ fix, live in [docs/releases](releases/).
 
 ### Writer tools on the chart: readings that were wrong
 
+- **Confluence Levels shows each zone's hold count beside how often any level
+  held.** The hold test passes most prices whatever they are: on NIFTY's
+  minutes from 2021 to 2026 the previous day's high, low and close held 88.6%
+  of their touches and levels drawn at random near the open 89.4%. A label
+  reading "held 13/16" looked like a strong level; on 30 Nov any level near the
+  price held 78% on the same bars. The label now reads
+  `held 13/16 (any level 78%)`, and the hover says the same in words. The rate
+  is worked out from the bars before the day, around the day's open, so it uses
+  nothing the day itself shows.
 - **OI Profile before the open shows the last session's build, named by its
   date.** From midnight to 09:15 the profile measured the last session's close
   against itself: on 9 Dec at 03:56 NIFTY 15DEC26 read calls +1.40 lakh, puts

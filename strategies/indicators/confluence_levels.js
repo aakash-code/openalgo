@@ -15,7 +15,9 @@
  *
  * Sources within a small band of each other merge into one zone; a zone's
  * score is the sum of their weights. Each zone carries how often price held it
- * over the bars on the chart, measured, not assumed. It describes where
+ * over the bars on the chart, measured, not assumed, beside how often any
+ * level near the price held on the same bars: by this test most levels hold,
+ * so a zone's own count means something only against that. It describes where
  * positioning and trading sit; it does not forecast.
  */
 
@@ -281,6 +283,45 @@ export function holdRate(bars, price, role, band) {
 }
 
 /** The zones worth drawing: the best `count` on each side of the price, scored at least `min`. */
+/**
+ * How often any level held on the same bars, by the same test: a ladder of
+ * `count` prices spread evenly over `center` plus or minus `span`, each a
+ * support below the centre and a resistance above it. Most levels pass the
+ * hold test: on NIFTY's minutes from 2021 to 2026 the previous day's high,
+ * low and close held 88.6% of their touches, and levels drawn at random near
+ * the open 89.4%. Without this a zone reading "held 9/10" looked like a strong
+ * level when any price would have read the same.
+ */
+export function anyLevelRate(bars, center, band, count = 16, span = 0.02) {
+  let n = 0
+  let held = 0
+  for (let k = 0; k < count; k++) {
+    const price = center * (1 - span + (2 * span * (k + 0.5)) / count)
+    const r = holdRate(bars, price, price < center ? 'support' : 'resistance', band)
+    n += r.n
+    held += r.held
+  }
+  return { n, held }
+}
+
+// The ladder is the same all day (the bars before the day, its open), while
+// calc runs on every update: worked out once per day and kept.
+const ladderCache = new Map()
+function anyLevelOn(before, center, band) {
+  if (!before.length) return { n: 0, held: 0 }
+  const key = `${before.length}:${before[before.length - 1].time}:${center}:${band}`
+  let hit = ladderCache.get(key)
+  if (!hit) {
+    if (ladderCache.size > 64) ladderCache.clear()
+    hit = anyLevelRate(before, center, band)
+    ladderCache.set(key, hit)
+  }
+  return hit
+}
+
+/** "89%" from a hold count, or '' when nothing was touched. */
+export const rateText = (r) => (r && r.n ? `${Math.round((100 * r.held) / r.n)}%` : '')
+
 export function strongest(zones, count, min) {
   const pick = (role) =>
     zones
@@ -405,7 +446,11 @@ export function dayZones(bars, settings, live, records = {}) {
       }
       if (!today) z.outcome = dayOutcome(day.bars, z, band)
     }
-    out.push({ day: day.day, start, end: today ? null : ss[i + 1].bars[0].time, today, zones, options: Boolean(body) })
+    // Centred on the day's open, known before any of its bars: the ladder
+    // reads only the bars before the day, as the zones' own counts do.
+    const open = day.bars[0].open
+    const anyLevel = zones.length ? anyLevelOn(before, open, (open * (Number(settings.band) || 0.12)) / 100) : null
+    out.push({ day: day.day, start, end: today ? null : ss[i + 1].bars[0].time, today, zones, anyLevel, options: Boolean(body) })
   }
   return { days: out, wanted }
 }
@@ -687,11 +732,12 @@ export default function ({ registerIndicator, nulls }) {
               c.moveTo(x0 * dpr, y * dpr)
               c.lineTo(x1 * dpr, y * dpr)
               c.stroke()
-              targets.push({ kind: 'line', x0, x1, y, zone: z, today: d.today })
+              targets.push({ kind: 'line', x0, x1, y, zone: z, today: d.today, anyLevel: d.anyLevel })
               const codes = settings.codes === false ? '' : `  ${z.codes.join('+')}`
               if (d.today) {
-                const held = z.hold && z.hold.n ? `  held ${z.hold.held}/${z.hold.n}` : ''
-                labels.push({ y, color, zone: z, text: `${fmt(z.price)}  [${z.score}]${codes}${held}` })
+                const any = rateText(d.anyLevel)
+                const held = z.hold && z.hold.n ? `  held ${z.hold.held}/${z.hold.n}${any ? ` (any level ${any})` : ''}` : ''
+                labels.push({ y, color, zone: z, anyLevel: d.anyLevel, text: `${fmt(z.price)}  [${z.score}]${codes}${held}` })
               } else if (x1 - x0 > 70 && taken.every((t) => Math.abs(t - y) >= 11)) {
                 taken.push(y)
                 // A past day: its price and what it did that day, at the day's start.
@@ -725,7 +771,7 @@ export default function ({ registerIndicator, nulls }) {
             const w = c.measureText(l.text).width / dpr + 10
             // Right edge, by the price axis: the top left holds the legend.
             const x = right - 6 - w
-            targets.push({ kind: 'label', x0: x, x1: x + w, y, zone: l.zone, today: true })
+            targets.push({ kind: 'label', x0: x, x1: x + w, y, zone: l.zone, today: true, anyLevel: l.anyLevel })
             c.globalAlpha = 0.9
             c.fillStyle = rc.theme?.background || '#131722'
             c.beginPath()
@@ -763,6 +809,8 @@ export default function ({ registerIndicator, nulls }) {
               }),
             ]
             if (z.hold && z.hold.n) lines.push({ text: `Held ${z.hold.held} of ${z.hold.n} touches in the days shown` })
+            const any = rateText(hit.anyLevel)
+            if (any) lines.push({ text: `Any level near the price held ${any} of its ${hit.anyLevel.n} touches on the same bars` })
             if (!hit.today && z.outcome) lines.push({ text: `That day: ${z.outcome}` })
             lines.push({ text: 'Where several kinds of level meet. Not a forecast.' })
             drawTip(c, rc, point.x, point.y, lines)

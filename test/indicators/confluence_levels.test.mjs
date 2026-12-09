@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
+  anyLevelRate,
   buildZones,
   dayOf,
   holdRate,
   profile,
   sessions,
   sourceLevels,
+  rateText,
   statusNote,
   strongest,
   vwapBands,
@@ -102,6 +104,43 @@ test('a level price bounced from counts as held, one closed through as broken', 
   const r = holdRate(bars, 100, 'support', 0.3)
   assert.equal(r.n, 3)
   assert.equal(r.held, 2)
+})
+
+test('any level held is the hold test summed over an even ladder around the centre', () => {
+  // Two rungs: a support at 99 and a resistance at 101. The support is touched
+  // once and held; the resistance is touched twice, held once and broken once.
+  const closes = [100.5, 99.8, 99.05, 99.6, 100.2, 100.95, 100.4, 100.3, 100.2, 100.5, 101.3, 101.5, 101.6]
+  const bars = closes.map((c, i) => bar(i, c, c + 0.05, c - 0.05, c))
+  assert.deepEqual(anyLevelRate(bars, 100, 0.1, 2), { n: 3, held: 2 })
+  assert.equal(rateText({ n: 3, held: 2 }), '67%')
+  assert.equal(rateText({ n: 0, held: 0 }), '')
+  assert.equal(rateText(null), '')
+})
+
+test("a day's any-level rate reads only the bars before it, centred on its open", () => {
+  // Two sessions; the second's zones come from the first (previous day high
+  // and low). Whatever the second day does after its open, the rate is the same.
+  const day1 = []
+  for (let i = 0; i < 120; i++) {
+    const c = 100 + Math.sin(i / 6) * 1.2
+    day1.push(bar(MON + i * 60, c, c + 0.1, c - 0.1, c))
+  }
+  const day2 = (drift) => {
+    const out = []
+    for (let i = 0; i < 60; i++) {
+      const c = 100 + (i === 0 ? 0 : drift * i)
+      out.push(bar(MON + 86400 + i * 60, c, c + 0.1, c - 0.1, c))
+    }
+    return out
+  }
+  const settings = { days: 2, perSide: 3, minScore: 1, band: 0.12, options: false, volume: false, reference: true }
+  const a = dayZones([...day1, ...day2(0.02)], settings, null).days
+  const b = dayZones([...day1, ...day2(-0.03)], settings, null).days
+  const todayA = a[a.length - 1]
+  assert.ok(todayA.zones.length > 0)
+  assert.ok(todayA.anyLevel && todayA.anyLevel.n > 0)
+  assert.deepEqual(b[b.length - 1].anyLevel, todayA.anyLevel)
+  assert.deepEqual(todayA.anyLevel, anyLevelRate(day1, 100, 0.12))
 })
 
 test('neighbours do not chain into one wide zone, and a zone at the price takes no side', () => {

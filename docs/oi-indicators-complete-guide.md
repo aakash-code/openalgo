@@ -888,13 +888,22 @@ with labels naming their sources.
   - A move 0.15% away counts as **held**; a close 0.10% through counts as
     **broken**.
   - A day's zone counts as broken once price stays through it for 15 minutes.
+- **Any level:** the same test run on 16 prices spread evenly within 2% of
+  the day's open, on the same bars before the day. The label reads
+  `held 13/16 (any level 78%)`.
+  - Most levels pass this test, whatever they are. On NIFTY's minutes from
+    2021 to 2026 the previous day's high, low and close held 88.6% of their
+    touches, and levels drawn at random near the open held 89.4%.
 
 ### How to read it
 - **High score:** many unrelated methods point at the same price. For example,
-  a put wall plus PDL plus VAL is a strong support.
+  a put wall plus PDL plus VAL. A score counts agreement; it does not measure
+  strength.
 - **The label codes** name the sources, so you can see why a zone exists.
-- **The hold rate** shows how this zone has actually behaved on this chart. It
-  is a measurement, not a promise.
+- **The hold rate** shows how this zone has behaved on this chart. Read it
+  against the any-level rate beside it: a zone holding 13 of 16 where any level
+  held 78% has done no better than any other price. It is a measurement, not a
+  promise.
 
 ### Worked example: NIFTY, 30-Nov-2026 at 15:14
 
@@ -1227,7 +1236,7 @@ so its numbers on this day would differ a little. The formula is the same.
 | Totals | Put OI +971 lakh, call OI −126 lakh since the open |
 | Writer Trend | Score +2: UP (PCR +1, walls +1, writers 0) |
 | Option Levels | Support 25,800 to 25,900 and resistance 26,000, both weakening; price above the gamma flip (25,937) |
-| Confluence | Score 7 zone at the price (about 25,992); best-measured support 25,801.5 (13 of 16 held) |
+| Confluence | Score 7 zone at the price (about 25,992); best-measured support 25,801.5 (13 of 16 held, where any level near the price held 79 of 101, 78%) |
 | Vega Analysis | Call vega +4.57, put vega −32.95: the call side kept its volatility support |
 | CE/PE Vega | Balanced, inside the chop band: no signal from the single strike |
 
