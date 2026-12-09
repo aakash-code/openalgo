@@ -1,0 +1,37 @@
+== test: 2024, 2025, 2026, 590 days, 7080 rows ==
+1. Walls: price stays between the put and call wall until the close
+   at     n   walls            mirrored band    walls - mirrored
+   10:00   521   46.1% [ 41.8,  50.5]   45.9% [ 41.7,  50.1]    0.2% [ -4.8,   5.0]
+   12:00   540   55.4% [ 51.1,  59.6]   56.1% [ 51.9,  60.2]   -0.7% [ -5.9,   4.3]
+   14:00   527   66.4% [ 62.4,  70.4]   67.9% [ 63.9,  72.1]   -1.5% [ -5.5,   2.8]
+
+2. Expiry pin: the close within 0.3% of the strike, from 13:00 (124 expiry days)
+   strike         pinned           mirrored strike  pinned - mirrored
+   max_oi_strike   61.3% [ 53.2,  69.4]   62.1% [ 54.0,  70.2]   -0.8% [-10.5,   8.9]
+   max_pain        59.7% [ 50.8,  68.5]   69.4% [ 61.3,  77.4]   -9.7% [-18.5,  -1.6]
+
+3. Range: what each reading adds to the straddle's expected move (Spearman of the
+   leftover with the reading; negative = a higher reading, a smaller range than priced)
+   at     n    straddle         writing     pcr_balance      long_gamma        flip_gap        wall_gap  days_to_expiry
+   10:00   590  +0.440       +0.052 p0.20    -0.059 p0.16    -0.045 p0.27    +0.020 p0.62    +0.099 p0.02    -0.052 p0.21
+   12:00   590  +0.423       +0.103 p0.01    -0.030 p0.46    +0.052 p0.21    +0.004 p0.91    +0.143 p0.00    -0.170 p0.00
+   14:00   590  +0.289       +0.005 p0.91    -0.015 p0.71    -0.046 p0.26    -0.077 p0.06    +0.058 p0.16    -0.241 p0.00
+
+4. Gamma: next-60-minute range over the straddle's, long against short net gamma
+   at     long n  median   short n  median   long/short
+   10:00      501    1.57       89    1.63     0.96  (Mann-Whitney p 0.262)
+   12:00      478    1.29      112    1.24     1.04  (Mann-Whitney p 0.748)
+   14:00      464    1.52      126    1.80     0.85  (Mann-Whitney p 0.007)
+
+5. Expected move: the close beyond the 09:20 one-day move (should be about 32%)
+   all days   590   34.6% [ 30.8,  38.6]
+   expiry day   124   50.0% [ 41.1,  58.9]
+   other days   466   30.5% [ 26.2,  34.5]
+   factor that would make it 32%: 1.06 x the shown move
+
+6. Direction, extremes only: next 30 minutes the way the reading leans (lean cut -0.25 / +0.27)
+   reading                 n   right
+   lean top 10%            521   51.8% [ 47.3,  56.3]
+   lean bottom 10%         671   49.0% [ 44.6,  53.1]
+   all three votes up      184   53.3% [ 45.4,  60.2]
+   all three votes down    169   51.5% [ 44.4,  58.1]

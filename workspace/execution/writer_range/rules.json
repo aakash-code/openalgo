@@ -1,0 +1,30 @@
+{
+ "range": {
+  "10:00": [
+   0.607137213057927,
+   -2.6340467870354813
+  ],
+  "12:00": [
+   0.5442965489940329,
+   -3.0459789431435036
+  ],
+  "14:00": [
+   0.3462606827528251,
+   -3.838565495995312
+  ]
+ },
+ "lean": [
+  -0.2511999999999999,
+  0.267
+ ],
+ "criteria": {
+  "written_at": "2026-12-09T22:54",
+  "written_before": "any 2024-26 statistic was computed",
+  "walls_pin_gamma_lean_extremes": "failed on 2021-23; not judged again",
+  "writing_range": "passes if Spearman with the leftover range is positive with p < 0.01 at 10:00, 12:00 and 14:00 in 2024-26",
+  "wall_gap_and_days_to_expiry": "pass if the sign matches 2021-23 (wall_gap +, days_to_expiry -) with p < 0.01 at 12:00 and 14:00",
+  "expected_move_expiry_day": "passes if the close is beyond the shown move on more than 40% of 2024-26 expiry days (interval above 32%); the factor is then fixed from 2021-23 data plus 2024-26",
+  "three_votes": "passes if 'all three votes up' (or down) is right on >= 55% with the 95% interval above 50% in 2024-26",
+  "sparse_oi": "2025-26 OI is filled forward from every third minute; results reported for 2024 alone too"
+ }
+}
