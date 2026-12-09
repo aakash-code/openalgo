@@ -11,6 +11,8 @@ No network - the fixture builds a file in memory.
 
 import csv
 import io
+import threading
+import time
 import zipfile
 from datetime import date
 
@@ -258,3 +260,54 @@ def test_a_file_with_no_options_is_not_a_session(monkeypatch):
     monkeypatch.setattr(bhav, "_download", lambda day, *_: files.get(day))
     book = bhav._newest_before(date(2026, 11, 25), "BFO")
     assert book.trade_date == date(2026, 11, 23)
+
+
+def _waiters(key):
+    entry = bhav._loading._entries.get(key)
+    return entry.refs if entry is not None else 0
+
+
+def test_a_caller_arriving_during_a_download_waits_for_it(monkeypatch):
+    # 9-Dec-2026 13:23, after a restart: two downloads of one file finished 8 s apart.
+    book = bhav.Bhavcopy(
+        trade_date=date(2026, 12, 8), oi={"X": 1.0}, underlyings=frozenset({"NIFTY"})
+    )
+    started, release = threading.Event(), threading.Event()
+    downloads = []
+
+    def slow(day, exchange="NFO"):
+        downloads.append(day)
+        started.set()
+        assert release.wait(10)
+        return book
+
+    monkeypatch.setattr(bhav, "_newest_before", slow)
+    monkeypatch.setattr(bhav, "_session_before", lambda day, *_: date(2026, 12, 8))
+    got = []
+
+    def ask():
+        got.append(bhav.previous_session_oi("NFO", session=date(2026, 12, 9)))
+
+    first = threading.Thread(target=ask)
+    first.start()
+    assert started.wait(10)
+    second = threading.Thread(target=ask)
+    second.start()
+    deadline = time.monotonic() + 10
+    while _waiters(("NFO", date(2026, 12, 9))) < 2:
+        assert time.monotonic() < deadline, "the second caller never queued behind the download"
+        time.sleep(0.005)
+    release.set()
+    first.join(10)
+    second.join(10)
+    assert downloads == [date(2026, 12, 9)]
+    assert got == [book, book]
+
+
+def test_a_caller_that_waited_on_a_failed_download_does_not_repeat_it(monkeypatch):
+    downloads = []
+    monkeypatch.setattr(bhav, "_newest_before", lambda day, exchange="NFO": downloads.append(day))
+    monkeypatch.setattr(bhav, "_session_before", lambda day, *_: date(2026, 12, 8))
+    assert bhav.previous_session_oi("NFO", session=date(2026, 12, 9)) is None
+    assert bhav.previous_session_oi("NFO", session=date(2026, 12, 9)) is None
+    assert downloads == [date(2026, 12, 9)]

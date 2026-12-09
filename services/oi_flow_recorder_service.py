@@ -38,6 +38,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta
 from datetime import time as dtime
+from typing import TYPE_CHECKING
 from zoneinfo import ZoneInfo
 
 from apscheduler.schedulers.background import BackgroundScheduler
@@ -56,6 +57,9 @@ from database.oi_flow_db import (
 from utils import broker_call_stats, stream_registry
 from utils.logging import get_logger
 from utils.thread_safe_cache import LockedTTLCache
+
+if TYPE_CHECKING:
+    from services.nse_oi_bhavcopy import Bhavcopy
 
 logger = get_logger(__name__)
 
@@ -513,6 +517,37 @@ def untraded_today(
     return corrected
 
 
+# (exchange, session) whose file the recorder has asked for itself.
+_file_asked: set[tuple[str, date]] = set()
+_file_lock = threading.Lock()
+
+
+def _exchange_file(exchange: str, trade_date: date) -> Bhavcopy | None:
+    """The exchange's file of the session before `trade_date`, for the correction.
+
+    Startup loads it and the charts keep it, so it is normally in hand. A
+    minute recorded while startup was still reading it was stored as the
+    broker sent it: on 9-Dec-2026 the first minute after a restart (12:54)
+    kept the broker's open interest on 20 NIFTY contracts not traded that day
+    (15DEC26 23950CE 325, NSE's close 455), as the file logged at 12:53:59 was
+    still being parsed. So the recorder asks for it itself, joining a download
+    already running, but once per exchange and session: while NSE is down, a
+    minute must not wait on it again.
+    """
+    from services.nse_oi_bhavcopy import cached_previous_session_oi, previous_session_oi
+
+    book = cached_previous_session_oi(exchange, trade_date)
+    if book is not None:
+        return book
+    with _file_lock:
+        if (exchange, trade_date) in _file_asked:
+            return None
+        for old in [k for k in _file_asked if k[1] != trade_date]:
+            _file_asked.discard(old)
+        _file_asked.add((exchange, trade_date))
+    return previous_session_oi(exchange, record_failure=False, session=trade_date)
+
+
 def _correct_untraded(rows: list[dict], underlying: str, quote_exchange: str) -> None:
     """untraded_today with the record's previous session and the exchange's file. Never raises."""
     if not rows:
@@ -528,9 +563,7 @@ def _correct_untraded(rows: list[dict], underlying: str, quote_exchange: str) ->
             for old in [k for k in _previous_last if k[1] != trade_date]:
                 del _previous_last[old]
             _previous_last[key] = previous
-        from services.nse_oi_bhavcopy import cached_previous_session_oi
-
-        book = cached_previous_session_oi(options_exchange(quote_exchange), trade_date)
+        book = _exchange_file(options_exchange(quote_exchange), trade_date)
         usable = book is not None and book.trade_date < trade_date
         official = book.oi if usable else None
         last = book.last if usable else None

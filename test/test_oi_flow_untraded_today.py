@@ -220,3 +220,68 @@ def test_the_highest_volume_does_not_admit_a_new_trade(record):
     rows = [_row(oi=573, ltp=49.1, volume=980)]
     assert rec.untraded_today(rows, previous, None) == 0
     assert rows[0]["volume"] == 980
+
+
+@pytest.fixture
+def no_file_in_hand(monkeypatch):
+    import services.nse_oi_bhavcopy as nse
+
+    def clear():
+        nse._book_cache.clear()
+        nse._failed_at.clear()
+        rec._file_asked.clear()
+        rec._previous_last.clear()
+
+    clear()
+    for day in (date(2026, 12, 9), date(2026, 12, 10)):
+        rec._previous_last[("NIFTY", day)] = {}
+    monkeypatch.setattr(nse, "_session_before", lambda day, *_: day.replace(day=day.day - 1))
+    yield nse
+    clear()
+
+
+def _first_day_file(day=date(2026, 12, 8)):
+    import services.nse_oi_bhavcopy as nse
+
+    return nse.Bhavcopy(trade_date=day, oi={SYM: 520.0}, underlyings=frozenset({"NIFTY"}), last=FILED)
+
+
+def _minute(day=date(2026, 12, 9)):
+    rows = [{**_row(), "trade_date": day}]
+    rec._correct_untraded(rows, "NIFTY", "NSE_INDEX")
+    return rows[0]
+
+
+def test_a_minute_recorded_before_the_file_is_in_hand_fetches_it(no_file_in_hand, monkeypatch):
+    # 9-Dec-2026 12:54, the first minute after a restart: the file logged at
+    # 12:53:59 was still being parsed, and 20 NIFTY contracts kept the broker's
+    # open interest.
+    downloads = []
+
+    def newest(day, exchange="NFO"):
+        downloads.append((exchange, day))
+        return _first_day_file()
+
+    monkeypatch.setattr(no_file_in_hand, "_newest_before", newest)
+    row = _minute()
+    assert (row["oi"], row["volume"]) == (520, 0)
+    row = _minute()
+    assert (row["oi"], row["volume"]) == (520, 0)
+    assert downloads == [("NFO", date(2026, 12, 9))]
+
+
+def test_the_recorder_asks_for_a_missing_file_once_a_session(no_file_in_hand, monkeypatch):
+    downloads = []
+    monkeypatch.setattr(
+        no_file_in_hand, "_newest_before", lambda day, exchange="NFO": downloads.append(day)
+    )
+    for _ in range(3):
+        row = _minute()
+        assert (row["oi"], row["volume"]) == (455, 1_235)
+    assert downloads == [date(2026, 12, 9)]
+    # Its failed try holds off nobody: a chart's own request still tries the file.
+    assert no_file_in_hand._failed_at == {}
+    _minute(date(2026, 12, 10))
+    assert downloads == [date(2026, 12, 9), date(2026, 12, 10)]
+    # The worker runs for weeks: only the current session is remembered.
+    assert rec._file_asked == {("NFO", date(2026, 12, 10))}

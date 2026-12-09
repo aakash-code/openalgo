@@ -80,7 +80,11 @@ fix, live in [docs/releases](releases/).
   of that session, since a minute filled from history could end the day
   holding 0) or, on a series' first day (every Wednesday for NIFTY), by the
   last price and volume in the exchange's file of that session. Mostly far strikes on NIFTY and BANKNIFTY; near-money strikes on
-  FINNIFTY, MIDCPNIFTY and stocks.
+  FINNIFTY, MIDCPNIFTY and stocks. The first minute after a restart is
+  corrected too: it used to be stored before the exchange's file was read
+  (9 Dec 12:54, 20 NIFTY contracts), and now waits for that file, once a
+  session. The file is downloaded once when several parts of OpenAlgo ask for
+  it together.
 - **Minutes filled from history hold the day's volume, as live minutes do.**
   A filled minute stored its own candle's volume while every reader takes the
   day's running total, so Smart OI and the market read counted the whole

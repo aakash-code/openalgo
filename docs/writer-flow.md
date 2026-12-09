@@ -79,7 +79,9 @@ until its first trade the option chain still reports the session before (its
 last price and whole volume). The recorder knows such a contract by its own
 last reading of that session or, on a series' first day, when it recorded
 another expiry the day before, by the exchange's file of that session. The
-cost is one broker call per underlying per minute,
+exchange's file is loaded when OpenAlgo starts; a minute recorded before it is
+ready fetches it once, so the first minute after a restart is corrected too.
+The cost is one broker call per underlying per minute,
 about 4% of Upstox's half-hour request allowance for three underlyings.
 
 Minutes it did not catch are filled from one-minute history (one call per

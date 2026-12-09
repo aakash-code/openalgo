@@ -38,6 +38,7 @@ from cachetools import TTLCache
 
 from database.market_calendar_db import is_market_holiday
 from utils.httpx_client import get_httpx_client
+from utils.keyed_locks import KeyedLocks
 from utils.logging import get_logger
 
 logger = get_logger(__name__)
@@ -80,6 +81,12 @@ _lock = threading.Lock()
 # or an NSE hiccup at 09:15 would cost the whole session.
 _RETRY_AFTER_SECONDS = 600
 _failed_at: dict[tuple[str, date], float] = {}
+
+# One download per session at a time. After a restart the warm-up, the anchor
+# worker and the Writer Flow recorder ask within seconds of each other; on
+# 9-Dec-2026 at 13:23 two downloads of one file finished 8 s apart, and a
+# caller arriving during the first gained nothing from it.
+_loading = KeyedLocks(name="nse_bhavcopy")
 
 _IST = pytz.timezone("Asia/Kolkata")
 
@@ -378,6 +385,21 @@ def previous_session_oi(
     displayed = session or displayed_session(exchange)
     # Keyed by the session, not the date: the file read before the open
     # anchors the last session, and must not answer for today's.
+    key = (exchange, displayed)
+    with _lock:
+        cached = _book_cache.get(key)
+    if cached is not None:
+        return cached
+    with _loading.hold(key):
+        return _load(exchange, displayed, record_failure)
+
+
+def _load(exchange: str, displayed: date, record_failure: bool) -> Bhavcopy | None:
+    """previous_session_oi's download, run by one caller per session at a time.
+
+    A caller that waited for another's download finds its file here, or the
+    failure it recorded.
+    """
     key = (exchange, displayed)
     with _lock:
         cached = _book_cache.get(key)
