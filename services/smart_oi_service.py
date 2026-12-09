@@ -11,8 +11,8 @@ against its own answer on 1-Dec-2026 (NIFTY 01DEC26):
 - Change = open interest now less the previous session's official close,
   summed over the window. Smart OI's 20.06 Cr of calls at 10:55 is
   373,246,250 less 172,692,910. The official close is NSE's bhavcopy, the
-  file the OI Profile anchors on: the record's last live reading (15:40) is
-  not final, because NSE settles open interest after it. Over the 31 strikes
+  file the OI Profile anchors on: the record's last live reading (15:40 that
+  day) is not final, because NSE settles open interest after it. Over the 31 strikes
   of the check the bhavcopy gave 111,267,325 calls and 137,995,845 puts,
   Smart OI's figures exactly; the 15:40 readings gave 3.5% more.
 - The window is fixed for the whole day: the strike nearest the latest price
@@ -301,7 +301,7 @@ def _official_close(day: date, samples: list[dict]):
     """(close per contract, its date) from NSE's file for the session before `day`, or None.
 
     The record's last live reading of a session is not final: NSE settles
-    open interest after 15:40. Never downloads in a request: a file not in
+    open interest after the session's last trade. Never downloads in a request: a file not in
     hand is fetched in the background and used from the next refresh.
     """
     from services.nse_oi_bhavcopy import cached_previous_session_oi, underlying_of

@@ -60,6 +60,8 @@ REST_SHARE_S = 1.0
 # quiet. Judged per contract instead, every quiet strike fell back to REST,
 # and Smart OI's two-second live bar asked the broker every two seconds.
 FEED_ALIVE_S = 5.0
+# Weight of each tick in the running delivery lag: about the last hundred ticks.
+LAG_WEIGHT = 0.01
 MULTIQUOTE_BATCH = 500
 
 
@@ -94,7 +96,7 @@ def _number(value) -> float | None:
     return f if math.isfinite(f) else None
 
 
-def _epoch_ms(value) -> int | None:
+def _epoch_ms(value: object) -> int | None:
     """A feed time as epoch milliseconds; a feed that sends seconds is scaled up."""
     t = _number(value)
     if t is None or t <= 0:
@@ -205,6 +207,11 @@ class LiveOptionBook:
         self._ticks_seen = 0
         # When the feed last delivered anything (wall seconds).
         self._last_feed_at = 0.0
+        # Seconds from the feed sending a tick to the book holding it: running
+        # and worst since the last log. Plain floats, assigned whole, so the
+        # health reader on another thread needs no lock.
+        self._lag_s: float | None = None
+        self._lag_worst_s = 0.0
         self._rest_share = LockedTTLCache(maxsize=4096, ttl=REST_SHARE_S)
         self._rest_locks = KeyedLocks(name="live_option_book")
         # (underlying, expiry) -> {symbol: (strike, side, lotsize)} from the symbol master
@@ -321,6 +328,27 @@ class LiveOptionBook:
         row["at"] = at if at is not None else time.time()
         self._ticks[key] = row
         self._ticks_seen += 1
+        if fed:
+            self._note_delivery(row["at"], data.get("timestamp"))
+
+    def _note_delivery(self, arrived: float, sent: object) -> None:
+        """Track how long the feed's ticks take to reach the book.
+
+        The minute copy matched the tick record's state of about ten seconds
+        earlier on 7 and 8-Dec-2026, more often than the state at the
+        boundary itself; this measures the delay instead of inferring it.
+        """
+        sent_ms = _epoch_ms(sent)
+        if sent_ms is None:
+            return
+        lag = arrived - sent_ms / 1000.0
+        # Below zero or past ten minutes is a clock or unit mismatch, not a delay.
+        if not -2.0 <= lag <= 600.0:
+            return
+        held = self._lag_s
+        self._lag_s = lag if held is None else held + LAG_WEIGHT * (lag - held)
+        if lag > self._lag_worst_s:
+            self._lag_worst_s = lag
 
     def _on_auth(self, data: dict) -> None:
         if isinstance(data, dict) and data.get("status") == "success":
@@ -759,6 +787,8 @@ class LiveOptionBook:
             "ticks_seen": self._ticks_seen,
             "median_age_s": round(sorted(ages)[len(ages) // 2], 2) if ages else None,
             "feed_lag_s": self.feed_lag(now),
+            "delivery_lag_s": None if self._lag_s is None else round(self._lag_s, 2),
+            "delivery_lag_worst_s": round(self._lag_worst_s, 2),
             "budget": max_symbols(),
             "calls": broker_call_stats.snapshot(),
         }
@@ -769,6 +799,13 @@ class LiveOptionBook:
             f"Broker calls by our option tools in the last {snap['seconds']}s: "
             f"{snap['requests']} ({snap['by_caller']})"
         )
+        lag, worst = self._lag_s, self._lag_worst_s
+        self._lag_worst_s = 0.0
+        if lag is not None:
+            logger.info(
+                f"Live option book: feed ticks arrived {lag:.2f}s after they were sent "
+                f"(running), worst {worst:.2f}s since the last report"
+            )
 
 
 _book: LiveOptionBook | None = None

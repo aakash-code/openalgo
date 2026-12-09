@@ -7,6 +7,7 @@ import {
   profile,
   sessions,
   sourceLevels,
+  statusNote,
   strongest,
   vwapBands,
   weekOf,
@@ -323,4 +324,30 @@ test('a server that could not read the record is asked again, and its words are 
   ctx.layer.draw(c, { dpr: 1, plotWidth: 800, plotHeight: 400, priceScale: { priceToY: () => null }, timeScale: { indexToX: () => 0 }, dataLayer: { timeToIndexFloat: () => 0 } })
   assert.ok(said.some((x) => x.includes('Try again in a moment')))
   stop()
+})
+
+// NIFTY 08DEC26 stopped at 15:30 IST on 8-Dec-2026 (epoch 1796724000).
+const EXPIRING = { underlying: 'NIFTY', expiry: '08DEC26', minute: '15:44', date: '2026-12-08', expiry_close: 1796724000 }
+
+test('a series past its close is named expired on the status line, before the next open too', () => {
+  const nextMorning = Date.UTC(2026, 11, 9, 3, 30) // 09:00 IST on 9-Dec
+  assert.equal(statusNote({ levels: EXPIRING }, nextMorning), 'Confluence levels NIFTY 08DEC26 (expired), options at 15:44')
+})
+
+test('a series still trading is not named expired', () => {
+  const beforeClose = (EXPIRING.expiry_close - 60) * 1000
+  assert.equal(statusNote({ levels: EXPIRING }, beforeClose), 'Confluence levels NIFTY 08DEC26, options at 15:44')
+  assert.equal(statusNote({ levels: { ...EXPIRING, expiry_close: null } }), 'Confluence levels NIFTY 08DEC26, options at 15:44')
+})
+
+test('a problem or a record from another day is said instead', () => {
+  assert.equal(
+    statusNote({ problem: 'option record unreachable, chart sources only', levels: EXPIRING }),
+    'Confluence levels: option record unreachable, chart sources only',
+  )
+  assert.equal(
+    statusNote({ levels: EXPIRING, stale: true }),
+    "Confluence levels: option record is from 2026-12-08, not the chart's day, so not used",
+  )
+  assert.equal(statusNote({ levels: null }), '')
 })

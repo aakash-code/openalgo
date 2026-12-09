@@ -47,8 +47,9 @@ fix, live in [docs/releases](releases/).
   and so read the move from the options' forward for fifteen minutes while
   the index still traded. It now does so from 15:30 for days from 7 Dec.
 - **An expired series is named.** From an expiry's close to the next open,
-  Writer Flow and Option Levels show the last session, which is the expired
-  series'. Their status lines now say so ("NIFTY 08DEC26 (expired)").
+  Writer Flow, Option Levels and Confluence Levels show the last session,
+  which is the expired series'. Their status lines now say so ("NIFTY
+  08DEC26 (expired)").
 
 - **Fewer missing minutes, filled from the live feed.** The recorder fetches
   each underlying's chain in turn, and a chain that failed or came back after

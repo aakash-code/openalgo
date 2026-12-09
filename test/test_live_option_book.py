@@ -212,6 +212,61 @@ def test_the_last_trade_time_is_read_in_the_units_a_feed_sends(book, ltt, kept):
     assert ("NIFTY08DEC2625700PE" in state) is kept
 
 
+# 9-Dec-2026 09:00 IST, as the feed's clocks read it.
+ARRIVED = 1_796_786_400.0
+SENT_MS = 1_796_786_400_000
+
+
+def test_the_feed_delivery_lag_is_the_arrival_less_the_send_time(book):
+    key = "NFO:NIFTY01DEC2625900CE"
+    book.apply(
+        key, {"ltp": 200.0, "oi": 9_000_000, "timestamp": SENT_MS - 2500}, at=ARRIVED, fed=True
+    )
+    assert book.health()["delivery_lag_s"] == 2.5
+    book.apply(
+        key, {"ltp": 201.0, "oi": 9_000_000, "timestamp": SENT_MS + 500}, at=ARRIVED + 1, fed=True
+    )
+    health = book.health()
+    assert health["delivery_lag_s"] == 2.48  # 2.5 moved a hundredth of the way to 0.5
+    assert health["delivery_lag_worst_s"] == 2.5
+
+
+@pytest.mark.parametrize(
+    "sent, counted",
+    [
+        (SENT_MS + 3_600_000, False),  # an hour ahead of arrival: clocks disagree
+        (SENT_MS - 600_001, False),  # past ten minutes behind: not a delivery delay
+        (SENT_MS // 1000 - 1, True),  # a feed that sends seconds
+        (None, False),
+    ],
+)
+def test_only_a_plausible_delay_is_counted(book, sent, counted):
+    book.apply(
+        "NFO:NIFTY01DEC2625900CE", {"ltp": 200.0, "oi": 1, "timestamp": sent}, at=ARRIVED, fed=True
+    )
+    assert (book.health()["delivery_lag_s"] is not None) is counted
+
+
+def test_a_rest_quote_is_not_a_feed_delay(book):
+    book.apply(
+        "NFO:NIFTY01DEC2625900CE", {"ltp": 200.0, "oi": 1, "timestamp": SENT_MS - 3000}, at=ARRIVED
+    )
+    assert book.health()["delivery_lag_s"] is None
+
+
+def test_the_report_logs_the_delay_and_starts_the_worst_again(book, caplog):
+    book.apply(
+        "NFO:NIFTY01DEC2625900CE",
+        {"ltp": 200.0, "oi": 1, "timestamp": SENT_MS - 4000},
+        at=ARRIVED,
+        fed=True,
+    )
+    with caplog.at_level("INFO", logger="services.live_option_book"):
+        book._log_calls()
+    assert "arrived 4.00s after they were sent (running), worst 4.00s" in caplog.text
+    assert book.health()["delivery_lag_worst_s"] == 0.0
+
+
 def test_the_quote_exchange_follows_the_option_chain_services_rule():
     assert lob.quote_exchange_of("NIFTY", "NFO") == "NSE_INDEX"
     assert lob.quote_exchange_of("BHEL", "NFO") == "NSE"

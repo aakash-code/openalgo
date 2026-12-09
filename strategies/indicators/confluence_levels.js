@@ -309,6 +309,21 @@ export function stackLabels(ys, gap, top, bottom) {
 /** The ISO date (YYYY-MM-DD) of a session day number. */
 export const isoOf = (day) => new Date(day * DAY * 1000).toISOString().slice(0, 10)
 
+/**
+ * The status line at the bottom right. A series past its expiry_close (the
+ * answer gives it; NSE index series stop at 15:30 on expiry day from
+ * 7-Dec-2026) is named "(expired)": before the next open the record is still
+ * that series, and its walls are not the new series' walls.
+ */
+export function statusNote({ problem, levels, stale }, now = Date.now()) {
+  if (problem) return `Confluence levels: ${problem}`
+  if (!levels) return ''
+  if (stale) return `Confluence levels: option record is from ${levels.date}, not the chart's day, so not used`
+  const close = Number(levels.expiry_close)
+  const expired = Number.isFinite(close) && close > 0 && now / 1000 >= close ? ' (expired)' : ''
+  return `Confluence levels ${levels.underlying} ${levels.expiry}${expired}, options at ${levels.minute}`
+}
+
 const OPTION_CODES = ['PW', 'CW', 'PW2', 'CW2', 'GW', 'FLIP', 'EMH', 'EML']
 const VOLUME_CODES = ['POC', 'VAH', 'VAL', 'VWAP', 'V+1', 'V-1', 'V+2', 'V-2']
 
@@ -723,14 +738,7 @@ export default function ({ registerIndicator, nulls }) {
             c.fillStyle = l.color
             c.fillText(l.text, (x + 5) * dpr, y * dpr)
           }
-          const lv = ctx.store.levels
-          const note = state.problem
-            ? `Confluence levels: ${state.problem}`
-            : lv && ctx.store.stale
-              ? `Confluence levels: option record is from ${lv.date}, not the chart's day, so not used`
-              : lv
-                ? `Confluence levels ${lv.underlying} ${lv.expiry}, options at ${lv.minute}`
-                : ''
+          const note = statusNote({ problem: state.problem, levels: ctx.store.levels, stale: ctx.store.stale })
           if (note) {
             // Bottom right, where the option levels note sits: the top left
             // is the symbol's legend.
