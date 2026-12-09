@@ -70,3 +70,27 @@ def test_coverage_shortfalls_and_feed_gaps_are_named_with_their_time():
     )
     assert any("95.0% of the session's minutes" in line for line in lines)
     assert any("124 seconds from 09:22:34" in line for line in lines)
+
+
+def test_the_session_counts_to_the_calendar_close_on_an_ordinary_day():
+    """From 7-Dec-2026 F&O trades to 15:45; a fixed 15:40 left the last five
+    minutes uncounted."""
+    from datetime import date, time
+
+    from services.eod_data_check import _session_minutes, options_close
+
+    close = options_close(date(2026, 12, 9), ["15DEC26"], "NIFTY", time(15, 45))
+    assert close == time(15, 45)
+    assert _session_minutes(close) == 390
+
+
+def test_an_expiring_index_series_is_counted_only_to_its_own_close():
+    """8-Dec-2026: NIFTY 08DEC26 stopped at 15:30, so its record could never
+    hold 15:31 to 15:40, and the day read as short of minutes."""
+    from datetime import date, time
+
+    from services.eod_data_check import options_close
+
+    assert options_close(date(2026, 12, 8), ["08DEC26"], "NIFTY", time(15, 45)) == time(15, 30)
+    # A stock's series runs to the session's end on its expiry day.
+    assert options_close(date(2026, 12, 29), ["29DEC26"], "BHEL", time(15, 45)) == time(15, 45)

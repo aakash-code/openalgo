@@ -13,15 +13,16 @@ What can be exact, and what cannot (measured on NIFTY, 18-20 Nov 2026):
   and the tick store (each option's last tick) both carry the broker's feed.
   Any difference between them is a fault of ours.
 - **The live feed never equals the official close exactly.** Equity
-  derivatives trade to 15:40 (SEBI's Closing Auction Session, from
-  3-Aug-2026, moved only the cash close; database/market_calendar_db), the
+  derivatives traded to 15:40 from 3-Aug-2026 and to 15:45 from 7-Dec-2026
+  (SEBI's Closing Auction Session; database/market_calendar_db), the
   broker's last OI update arrives about 15:39, and the official figure is
   settled after that. On those three days the last live OI sat a typical few
   percent from the close, up to 14% on one strike, and the next morning's
   first tick already carried the first update of the day (8-14 of 78 strikes
   exact). So the distance is measured and reported, and only a contract far
   off (WILD_SHARE) or unknown to the exchange (a mapping fault) is a problem.
-- **Coverage**: the share of session minutes the OI Flow record holds, the
+- **Coverage**: the share of session minutes the OI Flow record holds (to
+  the market calendar's close, or an expiring series' own close), the
   minutes in which the index sent no tick, and the longest stretch with no
   tick at all across the underlying's contracts. The 20-Nov run found a
   124 s gap: a deploy's container swap.
@@ -45,8 +46,10 @@ logger = get_logger(__name__)
 
 IST = pytz.timezone("Asia/Kolkata")
 OPEN = time(9, 15)
-# Options trade to 15:40; the index's own ticks stop at the 15:30 cash close.
-OPTIONS_CLOSE = time(15, 40)
+# The index's own ticks stop at the 15:30 cash close. The options' close comes
+# from the market calendar and the series' own expiry (options_close): a fixed
+# 15:40 missed the minutes to 15:45 from 7-Dec-2026, and on an index expiry
+# day asked for ten minutes after the series stopped at 15:30.
 INDEX_CLOSE = time(15, 30)
 # Only contracts still being read near the close are compared. Strikes enter
 # and leave the watched window as the price moves; one that left at 11:00
@@ -68,6 +71,36 @@ WORST_SHOWN = 5
 
 def _session_minutes(close: time) -> int:
     return (close.hour * 60 + close.minute) - (OPEN.hour * 60 + OPEN.minute)
+
+
+def options_close(day: date, expiries: list[str], underlying: str, session_end: time) -> time:
+    """When the recorded options stopped trading on `day`: the calendar's
+    session end, or earlier when a recorded series expired that day."""
+    from services.oi_flow_analysis import expiry_close
+
+    close = session_end
+    for expiry in expiries:
+        ends = expiry_close(expiry, "NFO", underlying)
+        if ends is not None and ends.date() == day:
+            close = min(close, ends.time())
+    return close
+
+
+def day_close(underlying: str, day: date) -> time | None:
+    """options_close for an NSE index from the market calendar; None when the
+    calendar has the options market shut that day."""
+    from database.oi_flow_db import available_sessions
+    from services.oi_flow_recorder_service import session_for
+
+    session = session_for("NSE_INDEX", day)
+    if session is None:
+        return None
+    expiries = [
+        s["expiry"]
+        for s in available_sessions(limit_days=60)
+        if s["underlying"] == underlying and s["trade_date"] == day
+    ]
+    return options_close(day, expiries, underlying, session[1])
 
 
 @dataclass
@@ -139,8 +172,11 @@ def _is_option(symbol: str) -> bool:
     return symbol.endswith(("CE", "PE"))
 
 
-def recorder_close(underlying: str, day: date) -> tuple[dict[str, int], float | None]:
-    """The OI Flow record's last OI per option seen near the close, and its minute coverage."""
+def recorder_close(
+    underlying: str, day: date, close: time | None
+) -> tuple[dict[str, int], float | None]:
+    """The OI Flow record's last OI per option seen near the close, and its
+    minute coverage up to `close` (None: not measured)."""
     from database.oi_flow_db import available_sessions, load_day
 
     sessions = [
@@ -156,9 +192,9 @@ def recorder_close(underlying: str, day: date) -> tuple[dict[str, int], float | 
             t = row["sample_time"]
             if oi is not None and oi > 0:
                 last[row["symbol"]] = (int(oi), t)
-            if OPEN < t.time() <= OPTIONS_CLOSE:
+            if close is not None and OPEN < t.time() <= close:
                 minutes.add(t.replace(second=0, microsecond=0))
-    coverage = len(minutes) / _session_minutes(OPTIONS_CLOSE) if sessions else None
+    coverage = len(minutes) / _session_minutes(close) if sessions and close is not None else None
     close = {k: v for k, (v, t) in last.items() if _is_option(k) and t.time() >= LAST_SEEN_FROM}
     return close, coverage
 
@@ -167,8 +203,9 @@ def _day_ms(day: date, at: time) -> int:
     return int(IST.localize(datetime.combine(day, at)).timestamp() * 1000)
 
 
-def ticks_close(underlying: str, day: date) -> tuple[dict[str, int], dict]:
-    """The tick store's last OI per option seen near the close, and the day's feed gaps."""
+def ticks_close(underlying: str, day: date, close: time | None) -> tuple[dict[str, int], dict]:
+    """The tick store's last OI per option seen near the close, and the day's
+    feed gaps up to `close` (the index's close when None)."""
     from database.ticks_store import _duck, _ql, data_dir
 
     path = os.path.join(
@@ -177,7 +214,7 @@ def ticks_close(underlying: str, day: date) -> tuple[dict[str, int], dict]:
     if not glob.glob(path):
         return {}, {}
     open_ms = _day_ms(day, OPEN)
-    opt_close_ms = _day_ms(day, OPTIONS_CLOSE)
+    opt_close_ms = _day_ms(day, close or INDEX_CLOSE)
     idx_close_ms = _day_ms(day, INDEX_CLOSE)
     src = f"read_parquet({_ql(path)}, union_by_name=true)"
     with _duck() as conn:
@@ -222,8 +259,9 @@ def exchange_close(day: date) -> dict[str, float] | None:
 
 def check(underlying: str, day: date, exchange: dict[str, float]) -> dict:
     """Every comparison and coverage figure for one underlying and day."""
-    rec, rec_cov = recorder_close(underlying, day)
-    tic, feed = ticks_close(underlying, day)
+    close = day_close(underlying, day)
+    rec, rec_cov = recorder_close(underlying, day, close)
+    tic, feed = ticks_close(underlying, day, close)
     return {
         "day": day.isoformat(),
         "underlying": underlying,

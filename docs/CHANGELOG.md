@@ -46,6 +46,11 @@ fix, live in [docs/releases](releases/).
   it. Writer Flow read the index as frozen from 15:15, as it was from 3 Aug,
   and so read the move from the options' forward for fifteen minutes while
   the index still traded. It now does so from 15:30 for days from 7 Dec.
+- **The end-of-day data check counts the session to the right close.** It
+  counted recorded minutes to a fixed 15:40: since 7 Dec that misses 15:41 to
+  15:45, and on an index expiry day it expected minutes after the expiring
+  series stopped at 15:30, so every expiry day read as short. It now takes the
+  close from the market calendar, and an expiring series' own close.
 - **Market Read stops announcing a new biggest put or call strike on every
   wobble.** On 9 Dec it said "Biggest put base moved" fifteen times by 11:00,
   as NIFTY swung around 26,000 and the 25,500, 25,800 and 25,900 puts sat
