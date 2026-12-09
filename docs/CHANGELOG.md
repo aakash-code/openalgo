@@ -10,6 +10,17 @@ fix, live in [docs/releases](releases/).
 
 ### Writer tools on the chart: readings that were wrong
 
+- **The live feed is no longer rebuilt every three minutes after the NSE
+  close.** The feed watchdog rebuilds the broker connection when most of the
+  subscribed instruments stop ticking. After 15:30 the NSE and BSE contracts
+  stop because their market is closed, and on 9 Dec they were 72% of the
+  subscriptions, so from the close through the MCX evening the connection was
+  torn down and rebuilt about every three minutes (25 times by 17:10), each
+  time dropping live MCX ticks and asking the broker for a new feed address.
+  The watchdog now judges only instruments whose exchange is in session by the
+  market calendar. A feed that goes quiet while its market is open is still
+  rebuilt as before. The minute record was not affected: it reads quotes, not
+  the feed.
 - **Option Levels and Writer Trend call the walls put walls and call walls.**
   The hover said "support" and "resistance", and Writer Trend's row read
   `S / R`. Over 36 recorded sessions to 9 Dec the walls at the open sat about

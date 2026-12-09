@@ -32,6 +32,7 @@ from .mode_utils import (
     normalize_mode_or_none,
 )
 from .port_check import find_available_port, is_port_in_use
+from .session_gate import SessionGate
 
 # Initialize logger
 logger = get_logger("websocket_proxy")
@@ -151,6 +152,9 @@ class WebSocketProxy:
         # Reuses _stale_recover_seconds as the sustain window before acting, so
         # a brief blip doesn't trigger a rebuild.
         self._majority_stale_since: dict[str, float] = {}
+        # Only instruments whose exchange is in session are judged: after the
+        # NSE close the NSE contracts are silent by design.
+        self._session_gate = SessionGate()
 
         # Grace window before a disconnected client's subscriptions and broker
         # adapter are torn down, so a page reload does not cost a full
@@ -814,8 +818,14 @@ class WebSocketProxy:
         Returns None (skip judging) when there are too few subscribed symbols
         for a fraction to be meaningful — avoids false triggers right after a
         user subscribes to just one or two symbols that haven't ticked yet.
+
+        Only symbols whose exchange is in session count, so the NSE contracts
+        left subscribed after 15:30 do not make the MCX evening look dead.
         """
         subs = self._get_user_subscription_keys(user_id)
+        if len(subs) < self._symbol_stale_min_symbols:
+            return None
+        subs = [key for key in subs if self._session_gate.in_session(key[1])]
         if len(subs) < self._symbol_stale_min_symbols:
             return None
         stale_window = self._symbol_stale_seconds

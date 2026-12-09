@@ -15,6 +15,7 @@ from unittest.mock import patch
 import pytest
 
 from websocket_proxy.server import WebSocketProxy
+from websocket_proxy.session_gate import SessionGate
 
 
 class FakeAdapter:
@@ -61,6 +62,8 @@ def proxy():
     p._symbol_stale_fraction = 0.5
     p._symbol_stale_min_symbols = 10
     p._majority_stale_since = {}
+    p._session_gate = SessionGate(is_open=lambda exchange: True)
+    p.last_message_time = {}
     p.broker_adapters = {}
     p.user_broker_mapping = {}
     p.user_mapping = {}
@@ -262,3 +265,69 @@ def test_an_unchanged_login_does_not_retry_early(proxy):
     with patch.object(WebSocketProxy, "_stored_login_fingerprint", staticmethod(lambda uid: "login-A")):
         run_stale_check(proxy)
     assert "admin" not in proxy.broker_adapters, "no rebuild while the same failing login is stored"
+
+
+def wire_mixed(proxy, nse=12, mcx=4, user_id="admin", broker="upstox"):
+    """NSE contracts silent for 10 minutes, MCX contracts ticking now."""
+    adapter = FakeAdapter()
+    proxy.broker_adapters[user_id] = adapter
+    proxy.user_broker_mapping[user_id] = broker
+    client_id = 222
+    proxy.user_mapping[client_id] = user_id
+    now = time.time()
+    subs = set()
+    for name, exchange, count, last in (("NIFTY", "NFO", nse, now - 600), ("CRUDE", "MCX", mcx, now)):
+        for i in range(count):
+            symbol = f"{name}{i}"
+            subs.add(json.dumps({"symbol": symbol, "exchange": exchange, "mode": 2, "depth_level": 5, "broker": broker}))
+            proxy.subscription_index[(symbol, exchange, 2)] = {client_id}
+            proxy.last_message_time[(symbol, exchange, 2)] = last
+    proxy.subscriptions[client_id] = subs
+    proxy.last_tick_time[user_id] = now  # the MCX contracts keep the feed's clock fresh
+    proxy._majority_stale_since[user_id] = now - 400  # past the sustain window
+    return adapter
+
+
+def test_contracts_of_a_closed_exchange_do_not_make_the_feed_look_dead(proxy):
+    # 9-Dec-2026 17:00: NSE closed, MCX trading, 72% of subscriptions NSE.
+    proxy._session_gate = SessionGate(is_open=lambda exchange: exchange == "MCX")
+    adapter = wire_mixed(proxy)
+
+    run_stale_check(proxy)
+
+    assert proxy.broker_adapters["admin"] is adapter, "the feed was rebuilt though every open market ticked"
+    assert not adapter.disconnected
+    assert "admin" not in proxy._recover_state
+
+
+def test_silent_contracts_of_an_open_exchange_still_rebuild_the_feed(proxy):
+    proxy._session_gate = SessionGate(is_open=lambda exchange: exchange in ("NFO", "MCX"))
+    adapter = wire_mixed(proxy)
+
+    fresh, _ = run_stale_check(proxy)
+
+    assert adapter.disconnected, "most open-market contracts were silent, so the feed must be rebuilt"
+    assert proxy.broker_adapters["admin"] is fresh
+
+
+def test_the_gate_reads_each_exchange_once_a_minute_and_maps_indices():
+    asked = []
+    now = [600.0]
+
+    def is_open(exchange):
+        asked.append(exchange)
+        return exchange == "NSE"
+
+    gate = SessionGate(is_open=is_open, clock=lambda: now[0])
+    assert gate.in_session("NSE_INDEX") is True
+    assert gate.in_session("nse") is True
+    assert gate.in_session("MCX") is False
+    assert asked == ["NSE", "MCX"], "each exchange is read once within a minute"
+    now[0] = 659.0
+    gate.in_session("NSE")
+    assert asked == ["NSE", "MCX"]
+    now[0] = 660.0
+    gate.in_session("NSE")
+    assert asked == ["NSE", "MCX", "NSE"], "a new minute reads the calendar again"
+    assert gate.in_session("BSE_INDEX") is False
+    assert asked[-1] == "BSE"
