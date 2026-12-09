@@ -20,7 +20,8 @@ let lastBody = null
 globalThis.fetch = async (url, opts) => {
   if (opts?.body) lastBody = JSON.parse(opts.body)
   if (String(url).includes('/search/api/expiries'))
-    return { ok: true, json: async () => ({ expiries: ['22-SEP-26'] }) }
+    // Every series the test picks is listed: a pick that is not is dropped.
+    return { ok: true, json: async () => ({ expiries: ['22-SEP-26', '29-SEP-26', '06-OCT-26'] }) }
   if (String(url).includes('csrf')) return { ok: true, json: async () => ({ csrf_token: 't' }) }
   return { ok: true, status: 200, json: async () => ({ status: 'success', market_open: true, oi_chain: CHAIN }) }
 }

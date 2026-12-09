@@ -261,7 +261,7 @@ the chart. Each strike has a call bar and a put bar, with:
 | Setting | Meaning |
 |---|---|
 | Underlying / Exchange | Blank follows the chart |
-| Expiries To Combine / Expiry Used | Sum 1–6 expiries, or pin specific ones |
+| Expiries To Combine / Expiry Used | Sum 1–6 expiries, or pin specific ones. A pinned series that has stopped trading is skipped and the status line names it |
 | Mode | Open Interest, Change in OI (Daily), or both side by side |
 | Strikes Around ATM | 5 / 10 / 25 / 50. Fewer strikes means a faster load |
 | Previous Session Outline | Yesterday's OI drawn as an outline over today's bar |

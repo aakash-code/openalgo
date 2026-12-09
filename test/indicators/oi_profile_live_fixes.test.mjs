@@ -266,7 +266,8 @@ test('a profile that cannot load says why instead of staying blank', async () =>
 // ---------------------------------------------------------------------------
 
 const routine = (body) => async (url) => {
-  if (String(url).includes('/search/api/expiries')) return ok({ expiries: ['22-SEP-26'] })
+  // Both series the tests pick are listed: a pick that is not is dropped.
+  if (String(url).includes('/search/api/expiries')) return ok({ expiries: ['22-SEP-26', '29-SEP-26'] })
   if (String(url).includes('csrf')) return ok({ csrf_token: 't' })
   return ok(typeof body === 'function' ? body() : body)
 }

@@ -46,6 +46,14 @@ fix, live in [docs/releases](releases/).
   it. Writer Flow read the index as frozen from 15:15, as it was from 3 Aug,
   and so read the move from the options' forward for fifteen minutes while
   the index still traded. It now does so from 15:30 for days from 7 Dec.
+- **OI Profile drops a pinned expiry once it stops trading.** A chart saved
+  with Expiry Used set to a series kept asking for it after expiry (08DEC26
+  on 9 Dec, on NIFTY and on BHEL, which never had it): a broker call every
+  refresh and a profile of nothing. A pinned series that is no longer listed
+  is now skipped, the nearest one stands in, and the status line says so
+  ("Expiry Used 08DEC26 no longer trades; showing 15DEC26"). A chart of an
+  expression, such as a straddle of two legs, now profiles its legs'
+  underlying instead of asking for one that does not exist.
 - **An expired series is named.** From an expiry's close to the next open,
   Writer Flow, Option Levels and Confluence Levels show the last session,
   which is the expired series'. Their status lines now say so ("NIFTY

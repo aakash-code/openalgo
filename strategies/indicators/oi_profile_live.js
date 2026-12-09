@@ -315,11 +315,10 @@ function viewKey(settings) {
 }
 
 /** The chart's own symbol is a good default: NIFTY30OCT25FUT -> NIFTY. */
-function resolveUnderlying(settings, symbol) {
+export function resolveUnderlying(settings, symbol) {
   const typed = String(settings.underlying ?? '').trim().toUpperCase()
   if (typed) return typed
-  return String(symbol ?? '')
-    .toUpperCase()
+  return firstLeg(String(symbol ?? '').toUpperCase())
     // A future or an option charted on its own is still a view of its
     // underlying, so strip the contract off and profile what it is written on.
     // Without the option case, charting TMPV29SEP26320CE asked the backend for
@@ -331,6 +330,38 @@ function resolveUnderlying(settings, symbol) {
     // them asked for "MM" and "BAJAJAUTO", which have no expiries, and the
     // profile stayed blank on those charts.
     .replace(/[^A-Z0-9&-]/g, '')
+}
+
+/**
+ * The first instrument of an expression chart, without its exchange: a
+ * straddle charted as NFO:NIFTY15DEC2625950CE+NFO:NIFTY15DEC2625950PE is a view
+ * of NIFTY. Read whole, it asked the server for "NFONIFTY15DEC2625950" and an
+ * option chain that cannot exist, a broker call every refresh (9-Dec-2026).
+ * A plain symbol comes back as it is; '-' and '&' stay, as BAJAJ-AUTO and M&M
+ * carry them, and a '-' starts a new leg only before an exchange prefix.
+ */
+export function firstLeg(symbol) {
+  if (!/[:+*/()\s]/.test(symbol)) return symbol
+  const legs = symbol
+    .split(/[+*/()\s]+|-(?=[A-Z_]+:)/)
+    .map((leg) => leg.replace(/^[A-Z_]+:/, ''))
+    .filter((leg) => /[A-Z]/.test(leg))
+  return legs[0] ?? ''
+}
+
+/**
+ * The expiries a hand-picked list (Expiry Used) still names. A picked series
+ * that no longer trades is dropped and named in `dropped`: 08DEC26, saved in a
+ * layout, was still asked for on 9-Dec-2026 for NIFTY and for BHEL, which never
+ * had it, each answer a wasted broker call and a profile of nothing. With none
+ * left the nearest `count` listed ones stand in. `listed` is null when the
+ * lookup failed, and then the pick is used as it is.
+ */
+export function pickedExpiries(picked, listed, count) {
+  if (!Array.isArray(listed) || listed.length === 0) return { expiries: picked, dropped: [] }
+  const keep = picked.filter((e) => listed.includes(e))
+  const dropped = picked.filter((e) => !listed.includes(e))
+  return { expiries: keep.length > 0 ? keep : listed.slice(0, Math.max(1, count)), dropped }
 }
 
 /** Whether the Exchange setting is left on Auto (or was never set). */
@@ -422,19 +453,22 @@ export function liveExpiries(list, exchange, now = Date.now(), underlying = '') 
   return open.length > 0 ? open : list
 }
 
-/** Nearest `count` option expiries for an underlying that still trade, as DDMMMYY. */
-async function fetchNearestExpiries(exchange, underlying, count) {
+/** Every option expiry for an underlying that still trades, as DDMMMYY; null when the lookup failed. */
+async function fetchListedExpiries(exchange, underlying) {
   const url =
     `/search/api/expiries?exchange=${encodeURIComponent(exchange)}` +
     `&underlying=${encodeURIComponent(underlying)}&instrumenttype=options`
   const res = await fetch(url, { credentials: 'same-origin' })
-  if (!res.ok) return []
+  if (!res.ok) return null
   const body = await res.json()
   const list = Array.isArray(body?.expiries) ? body.expiries : []
   // The search API answers 26-NOV-25; the profile endpoint wants 26NOV25.
-  return liveExpiries(list, exchange, Date.now(), underlying)
-    .slice(0, count)
-    .map((e) => String(e).replace(/-/g, '').toUpperCase())
+  return liveExpiries(list, exchange, Date.now(), underlying).map((e) => String(e).replace(/-/g, '').toUpperCase())
+}
+
+/** Nearest `count` option expiries for an underlying that still trade, as DDMMMYY. */
+async function fetchNearestExpiries(exchange, underlying, count) {
+  return ((await fetchListedExpiries(exchange, underlying)) ?? []).slice(0, count)
 }
 
 /**
@@ -661,6 +695,7 @@ export default function ({ registerIndicator, nulls, subscribeQuotes }) {
       // screen actually are. They differ for the second or two between the
       // fast open-interest answer and the slower change answer.
       const state = {
+        droppedPicks: null,
         chain: null,
         mode: 'oi',
         valueMode: 'oi',
@@ -808,6 +843,9 @@ export default function ({ registerIndicator, nulls, subscribeQuotes }) {
         }
         if (!hasChain) return state.loadingFor ? `OI Profile: loading ${state.loadingFor}` : ''
         let text = `OI Profile: ${updated}`
+        // A saved Expiry Used that has stopped trading: say what stands in.
+        const swap = state.droppedPicks
+        if (swap) text += ` | Expiry Used ${swap.dropped.join(', ')} no longer trades; showing ${swap.shown}`
         // Change mode with no change columns yet shows totals for now; say so
         // rather than let them pass for the change.
         if (state.mode !== 'oi' && (state.changePending || !state.hasChange)) {
@@ -1289,6 +1327,8 @@ export default function ({ registerIndicator, nulls, subscribeQuotes }) {
       let expiryCacheKey = null
       let expiryCache = { exchange: '', expiries: [] }
       let expiryCachedAt = 0
+      // The listed expiries a hand-picked Expiry Used is checked against.
+      const listedCache = new Map()
       // The exchange Auto found an underlying's options on, so a hand-picked
       // expiry list for CRUDEOIL is asked of MCX rather than of NFO.
       const foundOn = new Map()
@@ -1305,12 +1345,26 @@ export default function ({ registerIndicator, nulls, subscribeQuotes }) {
           .split(',')
           .map((e) => e.replace(/[^A-Z0-9]/g, ''))
           .filter(Boolean)
+        const count = Math.min(6, Math.max(1, Math.floor(Number(settings.expiries) || 1)))
         if (picked.length) {
           const exchange = auto ? (foundOn.get(underlying) ?? preferred) : preferred
-          return { exchange, expiries: picked }
+          const listKey = `${exchange}|${underlying}`
+          let held = listedCache.get(listKey)
+          if (!held || Date.now() - held.at >= EXPIRY_CACHE_MS) {
+            let listed = null
+            try {
+              listed = await fetchListedExpiries(exchange, underlying)
+            } catch {
+              listed = null // unreachable: use the pick as it is, ask again next beat
+            }
+            if (listed !== null) {
+              held = { at: Date.now(), listed }
+              listedCache.set(listKey, held)
+            }
+          }
+          return { exchange, ...pickedExpiries(picked, held ? held.listed : null, count) }
         }
 
-        const count = Math.min(6, Math.max(1, Math.floor(Number(settings.expiries) || 1)))
         const key = `${auto ? 'AUTO' : preferred}|${underlying}|${count}`
         const fresh = Date.now() - expiryCachedAt < EXPIRY_CACHE_MS
         if (key !== expiryCacheKey || expiryCache.expiries.length === 0 || !fresh) {
@@ -1554,8 +1608,9 @@ export default function ({ registerIndicator, nulls, subscribeQuotes }) {
         if (!state.chain) ctx.requestRecompute()
 
         try {
-          const { exchange, expiries } = await resolveExpiries(settings, underlying)
+          const { exchange, expiries, dropped = [] } = await resolveExpiries(settings, underlying)
           if (stale()) return
+          state.droppedPicks = dropped.length > 0 ? { dropped, shown: expiries[0] } : null
           // Nothing to ask for. Leave the screen as it is: a changed
           // instrument was already cleared by the settings watcher, and an
           // unchanged one keeps its last good chain through a failed lookup.
