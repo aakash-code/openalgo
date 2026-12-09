@@ -13,6 +13,10 @@ Exit codes, for the scheduler that runs it after the close:
 Usage:
     uv run python scripts/eod_data_check.py
     uv run python scripts/eod_data_check.py --day 2026-11-20 --underlying NIFTY BANKNIFTY
+
+While OpenAlgo runs it keeps the record open, and no other process can open
+it: copy db/oi_flow.duckdb (with its .wal) and point OI_FLOW_DATABASE_PATH at
+the copy.
 """
 
 from __future__ import annotations

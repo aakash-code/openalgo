@@ -27,6 +27,11 @@ uv run python scripts/eod_data_check.py                      # today, NIFTY and 
 uv run python scripts/eod_data_check.py --day 2026-11-20 --underlying NIFTY
 ```
 
+While OpenAlgo runs it keeps the record open, and no other process can open
+it, so run the check on a copy: copy `db/oi_flow.duckdb` (and
+`db/oi_flow.duckdb.wal` if present) elsewhere and set `OI_FLOW_DATABASE_PATH`
+to the copy for the run.
+
 It appends a row per underlying to `log/eod_data_check.csv` and exits 0 (all
 well), 1 (something fell short) or 3 (the exchange has not published the day's
 file yet). On a server, run it after the file appears (NSE publishes in the

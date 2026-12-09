@@ -19,6 +19,10 @@ any single day. Each run appends its rows to log/writer_flow_reading_check.csv.
 Usage:
     uv run python scripts/writer_flow_trade_check.py --underlying NIFTY
     uv run python scripts/writer_flow_trade_check.py --underlying NIFTY --day 2026-11-20
+
+While OpenAlgo runs it keeps the record open, and no other process can open
+it: copy db/oi_flow.duckdb (with its .wal) and point OI_FLOW_DATABASE_PATH at
+the copy.
 """
 
 from __future__ import annotations

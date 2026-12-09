@@ -8,7 +8,9 @@ say where writers have been adding, covering or holding and for how long.
 
 Fully isolated: its own file (db/oi_flow.duckdb), its own schema, nothing
 shared with openalgo.db, historify.duckdb or the OI Profile. A connection is
-opened per operation and always closed (see the FD rules in CLAUDE.md).
+opened per operation and always closed (see the FD rules in CLAUDE.md); the
+recording process also holds one for its life (_hold_open), so those opens
+join the open database.
 """
 
 from __future__ import annotations
@@ -57,6 +59,14 @@ def _bump_generations(underlyings: set[str]) -> None:
 # The one process allowed to write the record, held for that process's life.
 _writer_handle = None
 
+# The writer also keeps one connection open for its life, so every
+# get_connection joins the open database instead of opening the file again.
+# Measured on the 640 MB record (9-Dec-2026): a connect and close took 35 ms
+# against 1.8 ms, and closing the last connection checkpointed the file, about
+# 240 ms on every write. Only the writer holds one: while it is open no other
+# process can open the file, so tools outside OpenAlgo read a copy of it.
+_held: tuple[str, object] | None = None
+
 
 def claim_writer() -> bool:
     """Become the only process that writes the record; False if another holds it.
@@ -67,7 +77,8 @@ def claim_writer() -> bool:
     filling gaps with the code it had started with, and its rows landed in the
     record of the process that replaced it. A lock on a file beside the record,
     held until the process exits (the OS releases it even on a kill), leaves one
-    writer.
+    writer. The writer then keeps a connection open (_hold_open), which also
+    keeps every other process out of the file for as long as it runs.
     """
     global _writer_handle
     if _writer_handle is not None:
@@ -88,12 +99,36 @@ def claim_writer() -> bool:
         handle.close()
         return False
     _writer_handle = handle
+    _hold_open()
     return True
+
+
+def _hold_open() -> None:
+    global _held
+    path = get_db_path()
+    if _held is not None and _held[0] == path:
+        return
+    _release_held()
+    try:
+        import duckdb
+
+        _held = (path, duckdb.connect(path))
+    except Exception:
+        # Without it every operation still opens the file itself, only slower.
+        logger.exception("Could not keep the OI Flow database open; each read will open it")
+
+
+def _release_held() -> None:
+    global _held
+    if _held is not None:
+        held, _held = _held, None
+        held[1].close()
 
 
 def release_writer() -> None:
     """Give up the writer claim (shutdown)."""
     global _writer_handle
+    _release_held()
     if _writer_handle is not None:
         _writer_handle.close()
         _writer_handle = None
@@ -240,6 +275,9 @@ SAMPLE_COLUMNS = (
 )
 
 
+INSERT_CHUNK_ROWS = 500  # rows per INSERT statement
+
+
 def insert_samples(rows: list[dict]) -> int:
     """Store samples; a (symbol, minute) already held is left as it was.
 
@@ -250,17 +288,24 @@ def insert_samples(rows: list[dict]) -> int:
     if not rows:
         return 0
     values = [tuple(r.get(c) for c in SAMPLE_COLUMNS) for r in rows]
-    placeholders = ", ".join("?" for _ in SAMPLE_COLUMNS)
+    one_row = "(" + ", ".join("?" for _ in SAMPLE_COLUMNS) + ")"
     with get_connection() as conn:
         # One transaction, so a reader never sees half a minute. Committed row
         # by row, the Writer Flow chart asking mid-write read most strikes as
         # out of the window and the last step's totals as a fraction of the move.
         conn.begin()
         try:
-            conn.executemany(
-                f"INSERT OR IGNORE INTO oi_flow_samples ({', '.join(SAMPLE_COLUMNS)}) VALUES ({placeholders})",
-                values,
-            )
+            # Many rows per statement: executemany runs the statement once per
+            # row, 1.1 to 1.5 s (6.8 s at worst) for one minute of NIFTY's 234
+            # contracts on the 9-Dec-2026 record, against 54 ms this way. A key
+            # given twice keeps its first row, as executemany did.
+            for start in range(0, len(values), INSERT_CHUNK_ROWS):
+                chunk = values[start : start + INSERT_CHUNK_ROWS]
+                conn.execute(
+                    f"INSERT OR IGNORE INTO oi_flow_samples ({', '.join(SAMPLE_COLUMNS)}) "
+                    f"VALUES {', '.join([one_row] * len(chunk))}",
+                    [v for row in chunk for v in row],
+                )
             conn.commit()
         except Exception:
             conn.rollback()

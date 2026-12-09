@@ -46,6 +46,16 @@ fix, live in [docs/releases](releases/).
   it. Writer Flow read the index as frozen from 15:15, as it was from 3 Aug,
   and so read the move from the options' forward for fifteen minutes while
   the index still traded. It now does so from 15:30 for days from 7 Dec.
+- **The OI Flow recorder writes each minute in one statement and keeps its
+  record open.** Each minute's contracts went in row by row: 1.1 to 1.5 s (up
+  to 6.8 s) per underlying on the 640 MB record, seven underlyings a minute,
+  about a quarter of OpenAlgo's busy time on 9 Dec. One statement takes about
+  50 ms. The recording process also keeps one connection open, so a read no
+  longer reopens the file (35 ms down to 2 ms) or checkpoints it on every
+  close. **What changes for you**: while OpenAlgo runs, no other program can
+  open `db/oi_flow.duckdb`, even for a moment between OpenAlgo's own reads. A
+  script that reads it from outside (the end-of-day check, the Writer Flow
+  score script, your own) reads a copy; see the end-of-day check's guide.
 - **The end-of-day data check counts the session to the right close.** It
   counted recorded minutes to a fixed 15:40: since 7 Dec that misses 15:41 to
   15:45, and on an index expiry day it expected minutes after the expiring
