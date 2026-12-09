@@ -115,3 +115,84 @@ def test_only_the_previous_session_s_nse_file_sets_the_open_interest(monkeypatch
     rec._correct_untraded(rows, "NIFTY", "NSE_INDEX")
     rec._previous_last.clear()
     assert (rows[0]["oi"], rows[0]["volume"]) == (expected_oi, 0)
+
+
+# A series' first day: the record followed 08DEC26 on 8 Dec, so it holds no
+# 15DEC26 reading, and NSE's 8-Dec file is the only reference.
+FILED = {SYM: (3050.0, 1_235.0)}
+
+
+def test_on_a_series_first_day_the_exchange_file_identifies_it():
+    rows = [_row(oi=455), _row(oi=455, volume=0)]
+    assert rec.untraded_today(rows, {}, OFFICIAL, FILED) == 2
+    assert [(r["oi"], r["volume"]) for r in rows] == [(520, 0), (520, 0)]
+
+
+@pytest.mark.parametrize(
+    "row",
+    [
+        _row(volume=65),  # traded today at yesterday's last price
+        _row(ltp=3051.0),  # a new price is a trade
+        _row(ltp=None),  # no price read, nothing to compare
+        _row(source="feed"),
+    ],
+)
+def test_on_a_series_first_day_a_traded_contract_is_left_as_reported(row):
+    before = dict(row)
+    assert rec.untraded_today([row], {}, OFFICIAL, FILED) == 0
+    assert row == before
+
+
+def _file(rows):
+    import csv
+    import io
+
+    head = "TckrSymb,XpryDt,StrkPric,OptnTp,LastPric,TtlTradgVol,NewBrdLotQty,OpnIntrst"
+    out = io.StringIO()
+    out.write(head + "\n")
+    csv.writer(out).writerows(rows)
+    return out.getvalue().encode()
+
+
+def test_nse_counts_volume_in_contracts_and_bse_in_units():
+    import services.nse_oi_bhavcopy as nse
+
+    nfo = _file(
+        [
+            ["NIFTY", "2026-12-15", "22900.00", "CE", "3137.90", "3", "65", "520"],
+            ["NIFTY", "2026-12-15", "23000.00", "CE", "0", "0", "65", "0"],  # no last price
+            ["NIFTY", "2026-12-15", "23100.00", "CE", "12.5", "4", "", "0"],  # no lot size
+            ["NIFTY", "2026-12-15", "", "XX", "1", "1", "65", "0"],  # not an option
+        ]
+    )
+    assert nse.last_trades(nfo, "NFO") == {"NIFTY15DEC2622900CE": (3137.9, 195.0)}
+    bfo = _file([["SENSEX", "2026-12-10", "70800.00", "PE", "1.80", "1080", "20", "4000"]])
+    assert nse.last_trades(bfo, "BFO") == {"SENSEX10DEC2670800PE": (1.8, 1080.0)}
+
+
+def test_the_live_correction_reads_the_file_s_last_trades(monkeypatch):
+    import services.nse_oi_bhavcopy as nse
+
+    book = nse.Bhavcopy(
+        trade_date=date(2026, 12, 8),
+        oi={SYM: 520.0},
+        underlyings=frozenset({"NIFTY"}),
+        last=FILED,
+    )
+    monkeypatch.setattr(nse, "cached_previous_session_oi", lambda exchange, session=None: book)
+    rec._previous_last.clear()
+    rec._previous_last[("NIFTY", date(2026, 12, 9))] = {}
+    rows = [{**_row(), "trade_date": date(2026, 12, 9)}]
+    rec._correct_untraded(rows, "NIFTY", "NSE_INDEX")
+    rec._previous_last.clear()
+    assert (rows[0]["oi"], rows[0]["volume"]) == (520, 0)
+
+
+def test_a_downloaded_file_carries_its_last_trades(monkeypatch):
+    import services.nse_oi_bhavcopy as nse
+
+    raw = _file([["NIFTY", "2026-12-15", "22900.00", "CE", "3137.90", "3", "65", "520"]])
+    monkeypatch.setattr(nse, "_download", lambda day, *_: raw if day == date(2026, 12, 8) else None)
+    book = nse._newest_before(date(2026, 12, 9), "BFO")
+    assert book.trade_date == date(2026, 12, 8)
+    assert book.last == {"NIFTY15DEC2622900CE": (3137.9, 3.0)}

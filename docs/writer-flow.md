@@ -75,7 +75,10 @@ one option-chain answer per underlying and stores, for every contract within
 the strike window around ATM, the open interest, premium, volume, lot size and
 the underlying's price. Volume is the day's running total. A contract that has
 not traded yet today is stored with no volume and NSE's settled open interest:
-until its first trade the option chain still reports the session before. The
+until its first trade the option chain still reports the session before (its
+last price and whole volume). The recorder knows such a contract by its own
+last reading of that session or, on a series' first day, when it recorded
+another expiry the day before, by the exchange's file of that session. The
 cost is one broker call per underlying per minute,
 about 4% of Upstox's half-hour request allowance for three underlyings.
 

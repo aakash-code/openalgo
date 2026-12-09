@@ -71,12 +71,15 @@ fix, live in [docs/releases](releases/).
 - **A contract not traded yet today no longer carries yesterday's volume.**
   Until a contract trades, the broker's option chain reports the session
   before: its whole volume, and an open interest that can differ from NSE's
-  settled figure (9 Dec 09:15: 79 of 234 NIFTY contracts; NIFTY 15DEC26
+  settled figure (9 Dec 09:15: 78 of 234 NIFTY contracts; NIFTY 15DEC26
   22900CE read 455 against NSE's 520). Smart OI counted that volume as traded
   at the open and then undercounted, and the first trade drew a jump in open
   interest that never happened. The record now stores such a contract with no
-  volume and NSE's open interest. Mostly far strikes on NIFTY and BANKNIFTY;
-  near-money strikes on FINNIFTY, MIDCPNIFTY and stocks.
+  volume and NSE's open interest. It knows one by the record's own last
+  reading of the session before or, on a series' first day (every Wednesday
+  for NIFTY), by the last price and volume in the exchange's file of that
+  session. Mostly far strikes on NIFTY and BANKNIFTY; near-money strikes on
+  FINNIFTY, MIDCPNIFTY and stocks.
 - **Minutes filled from history hold the day's volume, as live minutes do.**
   A filled minute stored its own candle's volume while every reader takes the
   day's running total, so Smart OI and the market read counted the whole

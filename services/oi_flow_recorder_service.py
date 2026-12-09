@@ -455,33 +455,53 @@ def chain_samples(
 _previous_last: dict[tuple[str, date], dict[str, tuple]] = {}
 
 
+# Two prices closer than this are the same trade's (the smallest tick is 0.05).
+SAME_PRICE = 0.001
+
+
+def _not_traded_yet(r: dict, was: tuple | None, filed: tuple[float, float] | None) -> bool:
+    if was is not None:
+        oi, ltp, volume = was
+        if r["oi"] == oi and r["ltp"] == ltp and r["volume"] in (0, volume):
+            return True
+    if filed is None or r["ltp"] is None:
+        return False
+    price, volume = filed
+    return abs(r["ltp"] - price) < SAME_PRICE and r["volume"] in (0, volume)
+
+
 def untraded_today(
-    rows: list[dict], previous: dict[str, tuple], official: dict[str, float] | None
+    rows: list[dict],
+    previous: dict[str, tuple],
+    official: dict[str, float] | None,
+    last: dict[str, tuple[float, float]] | None = None,
 ) -> int:
     """Correct, in place, the chain rows of contracts not traded yet today.
 
     Until a contract trades, the option chain reports its state from the
     session before: that day's whole volume, and the feed's last open interest,
-    which can differ from NSE's settled figure. On 9-Dec-2026 at 09:15, 79 of
-    234 NIFTY contracts carried 8-Dec's volume and NIFTY 15DEC26 22900CE read
-    455 against NSE's 520. Smart OI counted that volume as traded at the open,
-    and the first trade drew a jump in open interest that never happened.
+    which can differ from NSE's settled figure. On 9-Dec-2026 at 09:15, 78 of
+    234 NIFTY contracts showed 8-Dec's last price and whole volume, and NIFTY
+    15DEC26 22900CE read 455 against NSE's 520. Smart OI counted that volume as
+    traded at the open, and the first trade drew a jump in open interest that
+    never happened.
 
-    A row whose open interest and price are the previous session's last and
-    whose volume is that session's total, or zero once the broker resets it,
-    has not traded today: its volume is 0, and its open interest NSE's close
-    where `official` holds it. Returns how many rows were corrected.
+    A row has not traded today when its volume is the previous session's
+    total, or zero once the broker resets it, and either its open interest and
+    price are the record's last reading of that session (`previous`), or its
+    price is the session's last trade in the exchange's file (`last`). The
+    file is what covers a series' first day: the record follows the nearest
+    expiry, so on 9-Dec it held no 15DEC26 reading from 8-Dec at all. Such a
+    row's volume becomes 0, and its open interest the exchange's close where
+    `official` holds it. Returns how many rows were corrected.
     """
     corrected = 0
     for r in rows:
         # A row the live feed supplied traded today: the book keeps no other.
         if r.get("source") != "live":
             continue
-        was = previous.get(r["symbol"])
-        if was is None:
-            continue
-        oi, ltp, volume = was
-        if r["oi"] != oi or r["ltp"] != ltp or r["volume"] not in (0, volume):
+        filed = last.get(r["symbol"]) if last else None
+        if not _not_traded_yet(r, previous.get(r["symbol"]), filed):
             continue
         r["volume"] = 0
         settled = official.get(r["symbol"]) if official else None
@@ -492,7 +512,7 @@ def untraded_today(
 
 
 def _correct_untraded(rows: list[dict], underlying: str, quote_exchange: str) -> None:
-    """untraded_today with the record's previous session and NSE's file. Never raises."""
+    """untraded_today with the record's previous session and the exchange's file. Never raises."""
     if not rows:
         return
     trade_date = rows[0]["trade_date"]
@@ -509,8 +529,10 @@ def _correct_untraded(rows: list[dict], underlying: str, quote_exchange: str) ->
         from services.nse_oi_bhavcopy import cached_previous_session_oi
 
         book = cached_previous_session_oi(options_exchange(quote_exchange), trade_date)
-        official = book.oi if book is not None and book.trade_date < trade_date else None
-        untraded_today(rows, previous, official)
+        usable = book is not None and book.trade_date < trade_date
+        official = book.oi if usable else None
+        last = book.last if usable else None
+        untraded_today(rows, previous, official, last)
     except Exception:
         # Stored as the chain reported it, as before: a correction is never
         # worth a lost minute.

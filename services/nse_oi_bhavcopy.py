@@ -106,6 +106,9 @@ class Bhavcopy(NamedTuple):
     # Each option's closing price, for the strikes a live window does not
     # fetch: the levels' gamma solves their volatility from it.
     close: dict[str, float] = {}
+    # Each option's last traded price and the session's volume in units (not
+    # lots): what the option chain still shows for a contract until it trades.
+    last: dict[str, tuple[float, float]] = {}
 
 
 def _option_symbol(ticker: str, expiry: str, strike: str, option_type: str) -> str | None:
@@ -155,6 +158,40 @@ def closing_prices(raw: bytes) -> dict[str, float]:
             continue
         if symbol and price > 0:
             out[symbol] = price
+    return out
+
+
+def last_trades(raw: bytes, exchange: str = "NFO") -> dict[str, tuple[float, float]]:
+    """{symbol: (last traded price, volume in units)} for every option with a last price.
+
+    The two exchanges count volume differently, seen in the 8-Dec-2026 files:
+    NSE in contracts (NIFTY 15DEC26 22900CE: 3, which the option chain showed
+    as 195 at 65 a lot), BSE in units (SENSEX 10DEC26 70800PE: 1080, as the
+    chain showed it).
+    """
+    out: dict[str, tuple[float, float]] = {}
+    for row in _rows(raw):
+        option_type = (row.get("OptnTp") or "").strip()
+        if option_type not in ("CE", "PE"):
+            continue
+        symbol = _option_symbol(
+            (row.get("TckrSymb") or "").strip(),
+            (row.get("XpryDt") or "").strip(),
+            row.get("StrkPric"),
+            option_type,
+        )
+        try:
+            price = float(row.get("LastPric") or 0)
+            volume = float(row.get("TtlTradgVol") or 0)
+            lot = float(row.get("NewBrdLotQty") or 0)
+        except (TypeError, ValueError):
+            continue
+        if exchange == "NFO":
+            if lot <= 0:
+                continue
+            volume *= lot
+        if symbol and price > 0:
+            out[symbol] = (price, volume)
     return out
 
 
@@ -237,7 +274,12 @@ def _newest_before(cutoff: date, exchange: str = "NFO") -> Bhavcopy | None:
         except Exception:
             logger.exception(f"Could not read the closing prices in the {day} file")
             close = {}
-        return Bhavcopy(day, oi, underlyings, close)
+        try:
+            last = last_trades(raw, exchange)
+        except Exception:
+            logger.exception(f"Could not read the last trades in the {day} file")
+            last = {}
+        return Bhavcopy(day, oi, underlyings, close, last)
     return None
 
 
