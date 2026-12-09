@@ -497,6 +497,23 @@ def contracts_minutes(symbols: list[str], trade_date: date) -> dict[str, list[tu
     return out
 
 
+def last_readings_before(underlying: str, trade_date: date) -> dict[str, tuple]:
+    """{symbol: (oi, ltp, volume)} as last recorded on the session before `trade_date`."""
+    if not isinstance(trade_date, date) or not UNDERLYING_RE.match(underlying or ""):
+        return {}
+    day = trade_date.isoformat()
+    with get_connection() as conn:
+        rows = conn.execute(
+            "SELECT symbol, arg_max(oi, sample_time), arg_max(ltp, sample_time), "
+            "arg_max(volume, sample_time) FROM oi_flow_samples "
+            f"WHERE underlying = '{underlying}' AND trade_date = ("
+            "SELECT max(trade_date) FROM oi_flow_samples "
+            f"WHERE underlying = '{underlying}' AND trade_date < DATE '{day}') "
+            "GROUP BY symbol"
+        ).fetchall()
+    return {sym: (oi, ltp, volume) for sym, oi, ltp, volume in rows}
+
+
 def underlying_minutes(underlying: str, trade_date: date) -> list[tuple]:
     """(sample_time, spot) of an underlying's recorded price on a day, oldest first."""
     if not isinstance(trade_date, date) or not UNDERLYING_RE.match(underlying or ""):

@@ -46,6 +46,19 @@ fix, live in [docs/releases](releases/).
   it. Writer Flow read the index as frozen from 15:15, as it was from 3 Aug,
   and so read the move from the options' forward for fifteen minutes while
   the index still traded. It now does so from 15:30 for days from 7 Dec.
+- **A contract not traded yet today no longer carries yesterday's volume.**
+  Until a contract trades, the broker's option chain reports the session
+  before: its whole volume, and an open interest that can differ from NSE's
+  settled figure (9 Dec 09:15: 79 of 234 NIFTY contracts; NIFTY 15DEC26
+  22900CE read 455 against NSE's 520). Smart OI counted that volume as traded
+  at the open and then undercounted, and the first trade drew a jump in open
+  interest that never happened. The record now stores such a contract with no
+  volume and NSE's open interest. Mostly far strikes on NIFTY and BANKNIFTY;
+  near-money strikes on FINNIFTY, MIDCPNIFTY and stocks.
+- **Minutes filled from history hold the day's volume, as live minutes do.**
+  A filled minute stored its own candle's volume while every reader takes the
+  day's running total, so Smart OI and the market read counted the whole
+  filled stretch as traded in the next live minute (BHEL on 9 Dec).
 - **OI Profile drops a pinned expiry once it stops trading.** A chart saved
   with Expiry Used set to a series kept asking for it after expiry (08DEC26
   on 9 Dec, on NIFTY and on BHEL, which never had it): a broker call every

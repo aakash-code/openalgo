@@ -450,6 +450,73 @@ def chain_samples(
     return rows
 
 
+# Each contract's last reading on the session before, per (underlying, day):
+# what a contract not traded yet today still reports (see untraded_today).
+_previous_last: dict[tuple[str, date], dict[str, tuple]] = {}
+
+
+def untraded_today(
+    rows: list[dict], previous: dict[str, tuple], official: dict[str, float] | None
+) -> int:
+    """Correct, in place, the chain rows of contracts not traded yet today.
+
+    Until a contract trades, the option chain reports its state from the
+    session before: that day's whole volume, and the feed's last open interest,
+    which can differ from NSE's settled figure. On 9-Dec-2026 at 09:15, 79 of
+    234 NIFTY contracts carried 8-Dec's volume and NIFTY 15DEC26 22900CE read
+    455 against NSE's 520. Smart OI counted that volume as traded at the open,
+    and the first trade drew a jump in open interest that never happened.
+
+    A row whose open interest and price are the previous session's last and
+    whose volume is that session's total, or zero once the broker resets it,
+    has not traded today: its volume is 0, and its open interest NSE's close
+    where `official` holds it. Returns how many rows were corrected.
+    """
+    corrected = 0
+    for r in rows:
+        # A row the live feed supplied traded today: the book keeps no other.
+        if r.get("source") != "live":
+            continue
+        was = previous.get(r["symbol"])
+        if was is None:
+            continue
+        oi, ltp, volume = was
+        if r["oi"] != oi or r["ltp"] != ltp or r["volume"] not in (0, volume):
+            continue
+        r["volume"] = 0
+        settled = official.get(r["symbol"]) if official else None
+        if settled is not None and settled > 0:
+            r["oi"] = int(settled)
+        corrected += 1
+    return corrected
+
+
+def _correct_untraded(rows: list[dict], underlying: str, quote_exchange: str) -> None:
+    """untraded_today with the record's previous session and NSE's file. Never raises."""
+    if not rows:
+        return
+    trade_date = rows[0]["trade_date"]
+    key = (underlying, trade_date)
+    try:
+        previous = _previous_last.get(key)
+        if previous is None:
+            from database.oi_flow_db import last_readings_before
+
+            previous = last_readings_before(underlying, trade_date)
+            for old in [k for k in _previous_last if k[1] != trade_date]:
+                del _previous_last[old]
+            _previous_last[key] = previous
+        from services.nse_oi_bhavcopy import cached_previous_session_oi
+
+        book = cached_previous_session_oi(options_exchange(quote_exchange), trade_date)
+        official = book.oi if book is not None and book.trade_date < trade_date else None
+        untraded_today(rows, previous, official)
+    except Exception:
+        # Stored as the chain reported it, as before: a correction is never
+        # worth a lost minute.
+        logger.exception(f"oi_flow: could not check {underlying}'s untraded contracts")
+
+
 def record_once(now_ist: datetime | None = None, only: str | None = None) -> int:
     """One sample of every recorded underlying, or of `only`. Never raises: a
     scheduler job that raised would stop the minute beat for the rest of the day."""
@@ -497,9 +564,9 @@ def record_once(now_ist: datetime | None = None, only: str | None = None) -> int
             late = ok and now_ist.second + (time.monotonic() - started) >= 60
             if ok and not late:
                 _overlay_feed(chain, underlying, sample_time, fed[underlying])
-                written += insert_samples(
-                    chain_samples(chain, underlying, quote_exchange, expiry, sample_time, "live")
-                )
+                rows = chain_samples(chain, underlying, quote_exchange, expiry, sample_time, "live")
+                _correct_untraded(rows, underlying, quote_exchange)
+                written += insert_samples(rows)
             else:
                 written += _record_from_feed(
                     underlying, quote_exchange, expiry, sample_time, fed[underlying], late
@@ -684,12 +751,25 @@ def history_samples(
     wanted: set[datetime] | None = None,
     session: tuple[dtime, dtime] | None = None,
 ) -> list[dict]:
-    """Backfill rows from one contract's one-minute history, for `wanted` minutes only if given."""
+    """Backfill rows from one contract's one-minute history, for `wanted` minutes only if given.
+
+    `records` is the whole day's history, oldest first or not: each row's
+    volume is the day's total through its candle, as the live recorder stores
+    it and every reader differences it.
+    """
     rows = []
-    for r in records:
+    # A candle's volume is its own minute's. Stored as it was, the filled
+    # minutes of BHEL 29DEC26 520CE on 9-Dec-2026 read 2625, 0, 0, 5250 and the
+    # next live minute 7875, the morning's day total: Smart OI and the market
+    # read took the whole morning's trading as traded in that one minute.
+    day_volume = 0
+    for r in sorted(records, key=lambda x: _finite(x.get("timestamp")) or 0):
         ts = r.get("timestamp")
         if ts is None:
             continue
+        traded = _finite(r.get("volume"))
+        if traded is not None and traded > 0:
+            day_volume += int(traded)
         # A candle holds the state at the END of its minute, which is what
         # the live recorder reads a minute later: measured on 16-Oct-2026,
         # NIFTY 23100 CE, live OI at t equalled the candle labelled t-1 in 25
@@ -715,7 +795,7 @@ def history_samples(
                 "sample_time": t,
                 "oi": int(oi),
                 "ltp": close,
-                "volume": int(_finite(r.get("volume")) or 0),
+                "volume": day_volume,
                 # The underlying's own candle for the same minute, shifted alike.
                 "spot": spot_by_minute.get(t),
                 "source": "backfill",

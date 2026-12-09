@@ -44,6 +44,7 @@ def isolated(tmp_path, monkeypatch):
     rec._expiry_cache.clear()
     rec._gap_tries.clear()
     rec._sessions.clear()
+    rec._previous_last.clear()
     monkeypatch.setattr(rec, "_calendar_window", _default_calendar)
     monkeypatch.setattr(rec, "_gap_day", None)
     monkeypatch.setattr(rec, "FILL_REST_SECONDS", 0)
@@ -797,3 +798,28 @@ def test_a_minute_holding_the_window_counts_as_held_on_a_whole_chain_day():
     held = db.recorded_minutes("NIFTY", "19OCT26", date(2026, 10, 16))
     assert _minute(9, 21) in held
     assert _minute(9, 22) not in held
+
+
+def test_a_contract_not_traded_yet_today_is_stored_with_no_volume(fake_broker):
+    # 15-Oct's last readings: 23050 CE did not trade before 10:31 on 16-Oct,
+    # so the chain still reports 15-Oct's state for it (see untraded_today).
+    rec._previous_last.clear()
+    db.insert_samples(
+        [
+            {
+                **row,
+                "trade_date": date(2026, 10, 15),
+                "sample_time": datetime(2026, 10, 15, 15, 29),
+                "volume": 10 if row["symbol"] == "NIFTY19OCT2623050CE" else 7,
+            }
+            for row in rec.chain_samples(
+                chain(), "NIFTY", "NSE_INDEX", "19OCT26", datetime(2026, 10, 15, 15, 29), "live"
+            )
+        ]
+    )
+    rec.record_once(FRIDAY_1031)
+    rows = {r["symbol"]: r for r in db.load_day("NIFTY", "19OCT26", date(2026, 10, 16))}
+    assert rows["NIFTY19OCT2623050CE"]["volume"] == 0
+    # The others' volume (10) is not 15-Oct's total (7): traded today, kept.
+    assert rows["NIFTY19OCT2623100CE"]["volume"] == 10
+    rec._previous_last.clear()

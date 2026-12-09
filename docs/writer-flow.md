@@ -73,7 +73,10 @@ under Admin, Market Timings), MCX to 23:55, holidays and special
 sessions included) it takes
 one option-chain answer per underlying and stores, for every contract within
 the strike window around ATM, the open interest, premium, volume, lot size and
-the underlying's price. The cost is one broker call per underlying per minute,
+the underlying's price. Volume is the day's running total. A contract that has
+not traded yet today is stored with no volume and NSE's settled open interest:
+until its first trade the option chain still reports the session before. The
+cost is one broker call per underlying per minute,
 about 4% of Upstox's half-hour request allowance for three underlyings.
 
 Minutes it did not catch are filled from one-minute history (one call per
@@ -86,7 +89,8 @@ is filled for the strikes that were near the money then, not now. A minute is
 asked for twice at most, so a holiday or a broker outage does not cost calls
 all day. With nothing missing it makes no broker call at all. A minute the
 live recorder already holds is never overwritten by history, and a candle with
-no open interest reading is skipped rather than stored as zero.
+no open interest reading is skipped rather than stored as zero. A filled minute
+holds the day's volume through its candle, as a live minute does.
 
 A minute goes missing when OpenAlgo is starved of CPU or restarted. On
 16-Oct-2026 a machine at a load average of 103 held the beat back from 12:32
