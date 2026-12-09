@@ -76,9 +76,10 @@ fix, live in [docs/releases](releases/).
   at the open and then undercounted, and the first trade drew a jump in open
   interest that never happened. The record now stores such a contract with no
   volume and NSE's open interest. It knows one by the record's own last
-  reading of the session before or, on a series' first day (every Wednesday
-  for NIFTY), by the last price and volume in the exchange's file of that
-  session. Mostly far strikes on NIFTY and BANKNIFTY; near-money strikes on
+  reading of the session before (its volume taken as the last or the highest
+  of that session, since a minute filled from history could end the day
+  holding 0) or, on a series' first day (every Wednesday for NIFTY), by the
+  last price and volume in the exchange's file of that session. Mostly far strikes on NIFTY and BANKNIFTY; near-money strikes on
   FINNIFTY, MIDCPNIFTY and stocks.
 - **Minutes filled from history hold the day's volume, as live minutes do.**
   A filled minute stored its own candle's volume while every reader takes the

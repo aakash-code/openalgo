@@ -461,8 +461,8 @@ SAME_PRICE = 0.001
 
 def _not_traded_yet(r: dict, was: tuple | None, filed: tuple[float, float] | None) -> bool:
     if was is not None:
-        oi, ltp, volume = was
-        if r["oi"] == oi and r["ltp"] == ltp and r["volume"] in (0, volume):
+        oi, ltp, volume, highest = was
+        if r["oi"] == oi and r["ltp"] == ltp and r["volume"] in (0, volume, highest):
             return True
     if filed is None or r["ltp"] is None:
         return False
@@ -488,7 +488,9 @@ def untraded_today(
 
     A row has not traded today when its volume is the previous session's
     total, or zero once the broker resets it, and either its open interest and
-    price are the record's last reading of that session (`previous`), or its
+    price are the record's last reading of that session (`previous`, whose
+    total is its last volume or its highest: NATURALGAS 23DEC26 380PE ended
+    8-Dec on a filled minute holding 0, and opened 9-Dec at 975), or its
     price is the session's last trade in the exchange's file (`last`). The
     file is what covers a series' first day: the record follows the nearest
     expiry, so on 9-Dec it held no 15DEC26 reading from 8-Dec at all. Such a

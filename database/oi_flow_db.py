@@ -543,20 +543,25 @@ def contracts_minutes(symbols: list[str], trade_date: date) -> dict[str, list[tu
 
 
 def last_readings_before(underlying: str, trade_date: date) -> dict[str, tuple]:
-    """{symbol: (oi, ltp, volume)} as last recorded on the session before `trade_date`."""
+    """{symbol: (oi, ltp, volume, highest volume)} as last recorded on the session before `trade_date`.
+
+    Volume is a running total, so the session's highest reading is its total
+    even when the last row is not: a minute filled from history before
+    10-Dec-2026 stored its own candle's volume, 0 for a minute with no trade.
+    """
     if not isinstance(trade_date, date) or not UNDERLYING_RE.match(underlying or ""):
         return {}
     day = trade_date.isoformat()
     with get_connection() as conn:
         rows = conn.execute(
             "SELECT symbol, arg_max(oi, sample_time), arg_max(ltp, sample_time), "
-            "arg_max(volume, sample_time) FROM oi_flow_samples "
+            "arg_max(volume, sample_time), max(volume) FROM oi_flow_samples "
             f"WHERE underlying = '{underlying}' AND trade_date = ("
             "SELECT max(trade_date) FROM oi_flow_samples "
             f"WHERE underlying = '{underlying}' AND trade_date < DATE '{day}') "
             "GROUP BY symbol"
         ).fetchall()
-    return {sym: (oi, ltp, volume) for sym, oi, ltp, volume in rows}
+    return {sym: (oi, ltp, volume, highest) for sym, oi, ltp, volume, highest in rows}
 
 
 def underlying_minutes(underlying: str, trade_date: date) -> list[tuple]:

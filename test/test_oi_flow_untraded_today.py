@@ -14,8 +14,8 @@ import database.oi_flow_db as db
 import services.oi_flow_recorder_service as rec
 
 SYM = "NIFTY15DEC2622900CE"
-# 8-Dec's last recorded reading: (oi, ltp, volume).
-PREVIOUS = {SYM: (455, 3050.0, 1_235)}
+# 8-Dec's last recorded reading: (oi, ltp, volume, highest volume).
+PREVIOUS = {SYM: (455, 3050.0, 1_235, 1_235)}
 OFFICIAL = {SYM: 520.0}
 
 
@@ -98,8 +98,8 @@ def test_the_previous_session_is_the_last_one_recorded_before_the_day(record):
             _stored(date(2026, 12, 9), 9, 15, 455, 3050.0, 1_235),
         ]
     )
-    assert db.last_readings_before("NIFTY", date(2026, 12, 9)) == {SYM: (455, 3050.0, 1_235)}
-    assert db.last_readings_before("NIFTY", date(2026, 12, 8)) == {SYM: (400, 2900.0, 900)}
+    assert db.last_readings_before("NIFTY", date(2026, 12, 9)) == {SYM: (455, 3050.0, 1_235, 1_235)}
+    assert db.last_readings_before("NIFTY", date(2026, 12, 8)) == {SYM: (400, 2900.0, 900, 900)}
     assert db.last_readings_before("NIFTY", date(2026, 12, 5)) == {}
 
 
@@ -196,3 +196,27 @@ def test_a_downloaded_file_carries_its_last_trades(monkeypatch):
     book = nse._newest_before(date(2026, 12, 9), "BFO")
     assert book.trade_date == date(2026, 12, 8)
     assert book.last == {"NIFTY15DEC2622900CE": (3137.9, 3.0)}
+
+
+def test_a_session_ending_on_a_filled_minute_still_gives_its_total(record):
+    # NATURALGAS 23DEC26 380PE, 8-Dec: the 23:55 minute was filled from history
+    # and held that candle's volume, 0. The day's total was 975, and 9-Dec
+    # opened showing 975 at an unchanged price.
+    db.insert_samples(
+        [
+            _stored(date(2026, 12, 8), 23, 54, 573, 49.1, 975),
+            {**_stored(date(2026, 12, 8), 23, 55, 573, 49.1, 0), "source": "backfill"},
+        ]
+    )
+    previous = db.last_readings_before("NIFTY", date(2026, 12, 9))
+    assert previous == {SYM: (573, 49.1, 0, 975)}
+    rows = [_row(oi=573, ltp=49.1, volume=975)]
+    assert rec.untraded_today(rows, previous, None) == 1
+    assert rows[0]["volume"] == 0
+
+
+def test_the_highest_volume_does_not_admit_a_new_trade(record):
+    previous = {SYM: (573, 49.1, 0, 975)}
+    rows = [_row(oi=573, ltp=49.1, volume=980)]
+    assert rec.untraded_today(rows, previous, None) == 0
+    assert rows[0]["volume"] == 980
