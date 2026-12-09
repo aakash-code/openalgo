@@ -150,7 +150,7 @@ whether it came from the feed or REST.
 
 | Tool | Before | Now |
 |---|---|---|
-| OI Flow recorder | Chain call each minute, read a few seconds late | Same one call for the far strikes; legs the feed updated that minute are stored as they stood at the minute boundary (`source = feed`), index price from the same instant |
+| OI Flow recorder | Chain call each minute, read a few seconds late | Same one call for the far strikes; legs the feed updated that minute are stored as they stood at the minute boundary (`source = feed`), index price from the same instant; a leg whose last trade was on an earlier day (the state Upstox re-sends when a subscription starts) keeps the chain's value |
 | OI Profile | Multiquote of every leg per refresh | From the book; REST only for legs outside it |
 | Vega Analysis | Multiquote of every leg per refresh, plus 1-minute history per leg | Live quotes from the book; today's minutes from the record only where every minute of a leg came from the feed |
 | Smart OI | Recorded minutes only | Plus the live minute in progress every 2 s (`/writerflow/api/smartoi/live`), shown only when all 62 contracts have a live tick |

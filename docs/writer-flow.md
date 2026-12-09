@@ -96,7 +96,11 @@ for NIFTY, BANKNIFTY and SENSEX within four minutes.
 A minute whose option chain fails, or comes back after its minute has ended,
 is stored from the live option book instead (`OI_BOOK_ENABLED`): the
 contracts the feed updated during the minute, as they stood at its boundary,
-with the underlying's price from the same instant (`source = feed`). The book
+with the underlying's price from the same instant (`source = feed`). A
+contract whose last trade was on an earlier day is not taken: Upstox re-sends
+each contract's last state when a subscription starts, and that open interest
+need not be NSE's (7-Dec-2026 09:15, NIFTY08DEC2625600PE: 8,067,735 against
+NSE's 7,125,170). The book
 holds the strikes around the price, which are the ones the readers use; the
 far strikes of a whole-chain record are missing from that minute. Before
 this, such a minute was dropped and left to the gap fill. On 7-Dec-2026, with

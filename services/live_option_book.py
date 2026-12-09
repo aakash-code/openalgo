@@ -94,6 +94,29 @@ def _number(value) -> float | None:
     return f if math.isfinite(f) else None
 
 
+def _epoch_ms(value) -> int | None:
+    """A feed time as epoch milliseconds; a feed that sends seconds is scaled up."""
+    t = _number(value)
+    if t is None or t <= 0:
+        return None
+    return int(t * 1000) if t < 1e11 else int(t)
+
+
+def _earlier_session(row: dict, day_start_ms: float) -> bool:
+    """Whether the row's last trade was on a day before the minute being copied.
+
+    When a subscription starts, Upstox sends each contract's last state again:
+    the last session's trade, its whole volume and the open interest the feed
+    last carried, which NSE's file need not agree with. On 7-Dec-2026 at 09:15
+    NIFTY08DEC2625600PE came as 8,067,735 with 4-Dec's full volume, NSE's file
+    said 7,125,170, and the next minute read as 750,000 unwound. The first
+    trade of the day brings the official figure (8-Dec, NIFTY08DEC2625900PE:
+    3,695,835, NSE's exactly), so such a row is not this session's.
+    """
+    traded = row.get("ltt")
+    return traded is not None and traded < day_start_ms
+
+
 NSE_INDICES = ("NIFTY", "BANKNIFTY", "FINNIFTY", "MIDCPNIFTY", "NIFTYNXT50", "INDIAVIX")
 BSE_INDICES = ("SENSEX", "BANKEX", "SENSEX50")
 
@@ -164,7 +187,8 @@ def trim_to_budget(plan: list[tuple[str, list[str], list[str]]], budget: int) ->
 
 class LiveOptionBook:
     def __init__(self) -> None:
-        # key -> {"ltp", "oi", "volume", "at" (wall seconds the tick arrived), "ts" (feed ms)}
+        # key -> {"ltp", "oi", "volume", "at" (wall seconds the tick arrived), "ts" (feed ms),
+        # "ltt" (last trade, epoch ms)}
         self._ticks: dict[str, dict] = {}
         # Swapped whole, so the callback's membership test needs no lock.
         self._wanted: frozenset[str] = frozenset()
@@ -291,6 +315,9 @@ class LiveOptionBook:
         ts = _number(data.get("timestamp"))
         if ts:
             row["ts"] = int(ts)
+        traded = _epoch_ms(data.get("ltt") or data.get("last_trade_time"))
+        if traded is not None:
+            row["ltt"] = traded
         row["at"] = at if at is not None else time.time()
         self._ticks[key] = row
         self._ticks_seen += 1
@@ -664,24 +691,32 @@ class LiveOptionBook:
 
             now = datetime.now(IST).replace(tzinfo=None, second=0, microsecond=0)
             cutoff = time.time() - 60
+            day_start_ms = datetime.combine(now.date(), datetime.min.time(), IST).timestamp() * 1000
             per: dict[str, list[dict]] = {}
             spots: dict[str, float] = {}
             for k, meta in list(self._info.items()):
                 if meta.get("kind") == "spot":
                     row = self._ticks.get(k)
-                    if row and row.get("at", 0) >= cutoff and row.get("ltp"):
+                    if (
+                        row
+                        and row.get("at", 0) >= cutoff
+                        and row.get("ltp")
+                        and not _earlier_session(row, day_start_ms)
+                    ):
                         spots[meta["underlying"]] = row["ltp"]
                     continue
                 if meta.get("kind") != "option":
                     continue
                 row = self._ticks.get(k)
-                # Only contracts the feed spoke for within the minute: an old
-                # value is left to the REST chain rather than stored as now.
+                # Only contracts the feed spoke for within the minute, in this
+                # session: an old value is left to the REST chain rather than
+                # stored as now.
                 if (
                     not row
                     or row.get("at", 0) < cutoff
                     or row.get("ltp") is None
                     or not row.get("oi")
+                    or _earlier_session(row, day_start_ms)
                 ):
                     continue
                 per.setdefault(meta["underlying"], []).append(

@@ -145,6 +145,73 @@ def test_the_recorder_gets_only_contracts_the_feed_spoke_for_this_minute(book):
     assert state["NIFTY01DEC2625900CE"]["oi"] == 9_000_000
 
 
+def _copied(book):
+    """What the recorder reads for the minute copy_minute just copied."""
+    from datetime import datetime
+
+    from services.oi_flow_recorder_service import IST
+
+    book.copy_minute()
+    minute = datetime.now(IST).replace(tzinfo=None, second=0, microsecond=0)
+    return book.minute_state("NIFTY", minute), book.minute_spot("NIFTY", minute)
+
+
+def _ms_days_ago(days: int, seconds: int = 0) -> int:
+    return int((time.time() - days * 86400 - seconds) * 1000)
+
+
+def test_a_contract_last_traded_in_an_earlier_session_is_left_to_the_chain(book):
+    # 7-Dec-2026 09:15: the subscription re-sent 4-Dec's state, OI 8,067,735
+    # with 4-Dec's whole volume; NSE's file said 7,125,170.
+    book._info = {
+        "NFO:NIFTY08DEC2625600PE": {"underlying": "NIFTY", "kind": "option"},
+        "NFO:NIFTY08DEC2625700PE": {"underlying": "NIFTY", "kind": "option"},
+        "NSE_INDEX:NIFTY": {"underlying": "NIFTY", "kind": "spot"},
+    }
+    book.apply(
+        "NFO:NIFTY08DEC2625600PE",
+        {"ltp": 77.65, "oi": 8_067_735, "volume": 404_760_330, "ltt": _ms_days_ago(3)},
+        fed=True,
+    )
+    book.apply(
+        "NFO:NIFTY08DEC2625700PE",
+        {"ltp": 96.8, "oi": 8_684_585, "volume": 5_219_630, "ltt": _ms_days_ago(0)},
+        fed=True,
+    )
+    book.apply("NSE_INDEX:NIFTY", {"ltp": 25_620.0, "ltt": _ms_days_ago(3)}, fed=True)
+    state, spot = _copied(book)
+    assert set(state) == {"NIFTY08DEC2625700PE"}
+    assert state["NIFTY08DEC2625700PE"]["oi"] == 8_684_585
+    assert spot is None
+
+
+def test_an_index_price_from_this_session_is_copied(book):
+    book._info = {
+        "NSE_INDEX:NIFTY": {"underlying": "NIFTY", "kind": "spot"},
+        "NFO:NIFTY08DEC2625700PE": {"underlying": "NIFTY", "kind": "option"},
+    }
+    book.apply("NSE_INDEX:NIFTY", {"ltp": 25_611.5, "ltt": _ms_days_ago(0)}, fed=True)
+    book.apply("NFO:NIFTY08DEC2625700PE", {"ltp": 96.8, "oi": 8_684_585}, fed=True)
+    _, spot = _copied(book)
+    assert spot == 25_611.5
+
+
+@pytest.mark.parametrize(
+    "ltt, kept",
+    [
+        (_ms_days_ago(1) // 1000, False),  # a feed that sends seconds
+        (str(_ms_days_ago(1)), False),  # Upstox renders int64 as a string
+        (_ms_days_ago(0) // 1000, True),
+        ("2026-12-08 15:29:59", True),  # unreadable: judged by arrival alone, as before
+    ],
+)
+def test_the_last_trade_time_is_read_in_the_units_a_feed_sends(book, ltt, kept):
+    book._info = {"NFO:NIFTY08DEC2625700PE": {"underlying": "NIFTY", "kind": "option"}}
+    book.apply("NFO:NIFTY08DEC2625700PE", {"ltp": 96.8, "oi": 8_684_585, "ltt": ltt}, fed=True)
+    state, _ = _copied(book)
+    assert ("NIFTY08DEC2625700PE" in state) is kept
+
+
 def test_the_quote_exchange_follows_the_option_chain_services_rule():
     assert lob.quote_exchange_of("NIFTY", "NFO") == "NSE_INDEX"
     assert lob.quote_exchange_of("BHEL", "NFO") == "NSE"

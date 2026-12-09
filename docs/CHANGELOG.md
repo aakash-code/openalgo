@@ -61,6 +61,16 @@ fix, live in [docs/releases](releases/).
   price (`source = feed`; needs `OI_BOOK_ENABLED`). On a whole-chain record,
   a minute filled from history or stored from the feed no longer counts as
   incomplete, so it is not asked of history a second time.
+- **The first minute of the day no longer carries the last session's open
+  interest.** When the live feed's subscription starts, Upstox sends every
+  contract's last state again, and the recorder stored it as the 09:15
+  minute: on 7 Dec 2026 NIFTY08DEC2625600PE came as 8,067,735 with 4 Dec's
+  whole volume, while NSE's file said 7,125,170, so the next minute showed
+  about 750,000 unwound that nobody unwound. 82 NIFTY contracts on 7 and
+  8 Dec were stored this way. A contract whose last trade was on an earlier
+  day now keeps the option chain's value, which matches NSE's file, and the
+  feed's first trade of the day brings the official figure. The 7 and 8 Dec
+  records keep their 09:15 readings as stored.
 
 Not changed here: OpenAlgo's own option chain, greeks and IV tools end every
 expiry at 15:30 (right again for index series from 7 Dec 2026, ten minutes
