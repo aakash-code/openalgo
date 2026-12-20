@@ -438,7 +438,13 @@ export default function ({ registerIndicator, utcSecondsToZonedParts, zonedDayIn
       const mult = int(settings.lotSize, 65, 1) * int(settings.lots, 1, 1)
       const up = '#00e676'
       const dn = '#ff5252'
-      const row = (k, v, c) => [{ text: k, textColor: '#e6e9ef' }, { text: v, textColor: c }]
+      // The text colours are chosen for a dark ground, so the table carries its own
+      // dark background: on the light chart the bare cells were unreadable.
+      const bg = 'rgba(15,17,26,0.85)'
+      const row = (k, v, c) => [
+        { text: k, textColor: '#e6e9ef', bgColor: bg },
+        { text: v, textColor: c, bgColor: bg },
+      ]
       const money = (p) => `${fmt(p)} / Rs ${Math.round(p * mult)}`
       return {
         rows: [
