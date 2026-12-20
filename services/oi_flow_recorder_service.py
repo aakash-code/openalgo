@@ -1262,7 +1262,7 @@ def init_oi_flow_recorder() -> None:
             id=BACKFILL_JOB_ID,
         )
         # Minutes the beat missed, every five minutes through every session
-        # (the run after F&O's 15:40 close checks its last minutes), and once
+        # (the run after F&O's 15:45 close checks its last minutes), and once
         # at 23:58 for MCX's 23:55 close, which the 23:55 run cannot reach
         # past its settle time. No gaps, no broker calls.
         for job_id, minute in ((GAP_JOB_ID, "*/5"), (GAP_CLOSE_JOB_ID, "58")):

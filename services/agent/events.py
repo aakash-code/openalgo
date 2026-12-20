@@ -8,8 +8,8 @@ socket connects). The connection itself is signed in
 
 The events, and what each payload holds:
 
-- ``agent_engines`` ``{}``: an engine check finished, so the engine listing
-  changed.
+- ``agent_engines`` ``{}``: an engine check finished, or an engine's safety Test
+  after an update started or ended, so the engine listing changed.
 - ``agent_conversations`` ``{"conversation_id": int, "running": bool}``: a turn
   started or ended in that conversation.
 - ``agent_sign_in`` ``{"provider": str}``: a sign-in flow moved on;
@@ -18,8 +18,19 @@ The events, and what each payload holds:
   built-in bot was renamed, by the trader or by the bot itself.
 - ``agent_check_backs`` ``{"conversation_id": int}``: a check-back in that
   conversation was set, cancelled, started or failed.
+- ``agent_watches`` ``{"conversation_id": int}``: a watch in that
+  conversation was set, cancelled, fired or ended.
 - ``agent_routines`` ``{}``: a routine was made, changed or deleted, or one of
-  its runs started, failed, was missed or was skipped.
+  its runs started, failed, was missed or was skipped, or began to wait for a
+  free background slot, moved up in that line or stopped waiting.
+- ``agent_inbox`` ``{}``: a line reached the inbox, or lines were read or
+  cleared.
+- ``agent_channels`` ``{}``: a chat app was paired or unpaired.
+- ``agent_queue`` ``{"conversation_id": int}``: a message sent while that
+  conversation answered was queued, steered, taken in, sent or removed.
+- ``agent_status`` ``{"conversation_id": int, "step": str}``: the kind of step
+  a running turn is on, one of ``frames.STATUS_STEPS``. A fixed word, never a
+  symbol, query or file, so it carries no data either.
 """
 
 from __future__ import annotations
@@ -37,6 +48,12 @@ SIGN_IN = "agent_sign_in"
 BOTS = "agent_bots"
 CHECK_BACKS = "agent_check_backs"
 ROUTINES = "agent_routines"
+WATCHES = "agent_watches"
+INBOX = "agent_inbox"
+
+CHANNELS = "agent_channels"
+QUEUE = "agent_queue"
+STATUS = "agent_status"
 
 CHATGPT = "chatgpt"
 
@@ -63,6 +80,13 @@ def turn_ended(conversation_id: int) -> None:
     publish(CONVERSATIONS, {"conversation_id": conversation_id, "running": False})
 
 
+def report_written(conversation_id: int) -> None:
+    """A routine's report was written into a chat, which a page showing it loads again."""
+    publish(
+        CONVERSATIONS, {"conversation_id": conversation_id, "running": False, "written": "report"}
+    )
+
+
 def engines_checked() -> None:
     publish(ENGINES)
 
@@ -75,9 +99,29 @@ def check_backs_changed(conversation_id: int) -> None:
     publish(CHECK_BACKS, {"conversation_id": conversation_id})
 
 
+def watches_changed(conversation_id: int) -> None:
+    publish(WATCHES, {"conversation_id": conversation_id})
+
+
+def inbox_changed() -> None:
+    publish(INBOX)
+
+
+def channels_changed() -> None:
+    publish(CHANNELS)
+
+
 def routines_changed() -> None:
     publish(ROUTINES)
 
 
 def bots_changed() -> None:
     publish(BOTS)
+
+
+def queue_changed(conversation_id: int) -> None:
+    publish(QUEUE, {"conversation_id": conversation_id})
+
+
+def status_changed(conversation_id: int, step: str) -> None:
+    publish(STATUS, {"conversation_id": conversation_id, "step": step})

@@ -145,7 +145,7 @@ def test_a_minute_records_every_contract_in_the_window(fake_broker):
     "when",
     [
         datetime(2026, 10, 16, 9, 14, 5, tzinfo=IST),
-        datetime(2026, 10, 16, 15, 41, 5, tzinfo=IST),  # F&O closes 15:40
+        datetime(2026, 10, 16, 15, 46, 5, tzinfo=IST),  # F&O closes 15:45
         datetime(2026, 10, 17, 10, 31, 5, tzinfo=IST),  # Saturday
     ],
 )
