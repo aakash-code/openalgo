@@ -102,8 +102,8 @@ const BADGE_STICKY_MS = 15 * 60_000
 
 /** The client-side detectors have no MOVEMENT_BADGE entry, so the sticky chip
  * needs a name for them. Matches what MomentumBadge renders live. */
-const CLIMB_BADGE = { text: 'CLIMB', className: 'text-emerald-500' }
-const BREAKOUT_BADGE = { text: 'BRKOUT', className: 'text-sky-400' }
+const CLIMB_BADGE = { text: 'CLIMB', className: 'text-profit' }
+const BREAKOUT_BADGE = { text: 'BRKOUT', className: 'text-buy' }
 
 const CPR_FILTERS = [
   { id: 'all', label: 'All' },
@@ -265,8 +265,8 @@ function ChgCell({ value }: { value: number }) {
     <span
       className={cn(
         'text-right tabular-nums',
-        value > 0 && 'text-emerald-600 dark:text-emerald-400',
-        value < 0 && 'text-rose-600 dark:text-rose-400'
+        value > 0 && 'text-profit',
+        value < 0 && 'text-loss'
       )}
     >
       {value > 0 ? '+' : ''}
@@ -294,12 +294,7 @@ function DirectionWord({ direction }: { direction: 'up' | 'down' | null | undefi
   if (direction !== 'up' && direction !== 'down') return null
   return (
     <span
-      className={cn(
-        'text-[9px] font-medium',
-        direction === 'up'
-          ? 'text-emerald-600 dark:text-emerald-400'
-          : 'text-rose-600 dark:text-rose-400'
-      )}
+      className={cn('text-[9px] font-medium', direction === 'up' ? 'text-profit' : 'text-loss')}
     >
       <span aria-hidden="true">{direction === 'up' ? 'up' : 'dn'}</span>
       <span className="sr-only">, moving {direction}</span>
@@ -349,7 +344,7 @@ function Sparkline({ values }: { values: number[] }) {
         points={points}
         fill="none"
         strokeWidth="1.5"
-        className={up ? 'stroke-emerald-500' : 'stroke-rose-500'}
+        className={up ? 'stroke-profit' : 'stroke-loss'}
       />
     </svg>
   )
@@ -436,13 +431,13 @@ function SectorBarRow({
         <span
           className={cn(
             'block h-full rounded-full',
-            isAll ? 'bg-amber-500' : value >= 0 ? 'bg-emerald-500' : 'bg-rose-500'
+            isAll ? 'bg-warning' : value >= 0 ? 'bg-profit' : 'bg-loss'
           )}
           style={{ width: `${pct}%` }}
         />
       </span>
       {isAll ? (
-        <span className="text-right font-semibold tabular-nums text-amber-600 dark:text-amber-400">
+        <span className="text-right font-semibold tabular-nums text-warning">
           {countLabel ?? 0}
         </span>
       ) : (
@@ -490,12 +485,12 @@ function JwtHealthBadge({ health }: { health: JwtHealthResponse | null }) {
   const color = !health
     ? 'bg-muted-foreground/40'
     : health.refreshing
-      ? 'bg-amber-500'
+      ? 'bg-warning'
       : !health.hasToken || (health.expiresInSeconds ?? 0) < 300
-        ? 'bg-rose-500'
+        ? 'bg-loss'
         : (health.expiresInSeconds ?? 0) < 1800
-          ? 'bg-amber-500'
-          : 'bg-emerald-500'
+          ? 'bg-warning'
+          : 'bg-profit'
 
   return (
     <output
@@ -520,8 +515,8 @@ function CprDot({ item }: { item: TfListItem }) {
     <span
       className={cn(
         'inline-block h-1.5 w-1.5 shrink-0 rounded-full',
-        item.cpr_bias === 'bullish' && 'bg-emerald-500',
-        item.cpr_bias === 'bearish' && 'bg-rose-500',
+        item.cpr_bias === 'bullish' && 'bg-profit',
+        item.cpr_bias === 'bearish' && 'bg-loss',
         item.cpr_bias == null && 'bg-muted-foreground/40'
       )}
       title={parts.join(' · ') || undefined}
@@ -544,7 +539,7 @@ function MomentumBadge({ kind, detail }: { kind: 'climb' | 'breakout'; detail: s
       aria-label={detail}
       className={cn(
         'inline-flex shrink-0 text-[9px] font-semibold',
-        kind === 'climb' ? 'text-orange-500' : 'text-emerald-500'
+        kind === 'climb' ? 'text-warning' : 'text-profit'
       )}
     >
       {kind === 'climb' ? 'CLIMB' : 'BREAKOUT'}
@@ -626,7 +621,7 @@ function LiquidityChip({ item }: { item: TfListItem }) {
     <span
       className={cn(
         'shrink-0 text-[9px] tabular-nums',
-        wide ? 'text-amber-500' : 'text-muted-foreground/60'
+        wide ? 'text-warning' : 'text-muted-foreground/60'
       )}
       title={`${item.fut_symbol} has been quoted ${item.fut_spread_pct}% wide over the last few minutes (latest tick ${item.fut_spread_rs} rupees)${turnover}. ${
         wide
@@ -662,7 +657,7 @@ function MomentumSetupBadge({ item }: { item: TfListItem }) {
       aria-label={`${buy ? 'Buy' : 'Sell'} setup fired${priceText}${timeText}${countText}`}
       className={cn(
         'inline-flex shrink-0 text-[9px] font-semibold',
-        buy ? 'text-emerald-500' : 'text-rose-500'
+        buy ? 'text-profit' : 'text-loss'
       )}
     >
       {buy ? 'BUY' : 'SELL'}
@@ -1933,7 +1928,7 @@ export function TradeFinderPanel({ apiKey, onPick, activeSymbol }: Props) {
       {view !== 'sectors' && (
         <div className="shrink-0 border-b px-2 py-1 text-[10px]">
           {movementError ? (
-            <span className="text-amber-500">{movementError} -- no rank badges</span>
+            <span className="text-warning">{movementError} -- no rank badges</span>
           ) : (
             <span className="text-muted-foreground">
               {movement.size === 0
@@ -2221,7 +2216,7 @@ export function TradeFinderPanel({ apiKey, onPick, activeSymbol }: Props) {
             <p
               className={cn(
                 'shrink-0 border-t px-2 py-1 text-[10px]',
-                pulseError ? 'text-amber-600 dark:text-amber-400' : 'text-muted-foreground'
+                pulseError ? 'text-warning' : 'text-muted-foreground'
               )}
             >
               {pulseError ? 'Not updating. ' : 'Updated '}
@@ -2464,7 +2459,7 @@ export function TradeFinderPanel({ apiKey, onPick, activeSymbol }: Props) {
               <p
                 className={cn(
                   'shrink-0 border-t px-2 py-1 text-[10px]',
-                  sectorError ? 'text-amber-600 dark:text-amber-400' : 'text-muted-foreground'
+                  sectorError ? 'text-warning' : 'text-muted-foreground'
                 )}
               >
                 {sectorError ? 'Not updating. ' : 'Updated '}
