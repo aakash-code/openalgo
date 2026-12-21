@@ -156,3 +156,58 @@ def test_the_live_minute_needs_every_contract_and_uses_the_same_base(monkeypatch
     assert got["status"] == "success"
     assert got["call_chg"] == 500 and got["put_chg"] == -300
     assert got["call_vol"] == 10 and got["put_vol"] == 20 and got["age"] == 0.4
+
+
+# --- the day's answer ---------------------------------------------------------
+
+
+def _sample(day, hhmm, strike, side, oi, spot=25500.0):
+    from datetime import datetime
+
+    h, m = (int(x) for x in hhmm.split(":"))
+    return {
+        "trade_date": day,
+        "sample_time": datetime(day.year, day.month, day.day, h, m),
+        "strike": strike,
+        "side": side,
+        "symbol": f"NIFTY22DEC26{int(strike)}{side}",
+        "exchange": "NFO",
+        "oi": oi,
+        "volume": 0,
+        "spot": spot,
+    }
+
+
+def test_the_last_reading_close_covers_every_strike_not_only_the_near_money_ones(monkeypatch):
+    from datetime import date
+
+    import database.oi_flow_db as db
+    import services.smart_oi_service as soi
+
+    today, before = date(2026, 12, 21), date(2026, 12, 18)
+    strikes = [25000.0, 25500.0, 26000.0]
+    whole = {
+        before: [_sample(before, "15:30", k, s, 100) for k in strikes for s in ("CE", "PE")],
+        today: [_sample(today, "09:16", k, s, 110) for k in strikes for s in ("CE", "PE")],
+    }
+
+    def load_day(underlying, expiry, day, pause=None, full_chain=False):
+        rows = whole[day]
+        # Outside the whole chain, only the strike nearest the price is kept.
+        return rows if full_chain else [r for r in rows if r["strike"] == 25500.0]
+
+    monkeypatch.setattr(db, "load_day", load_day)
+    monkeypatch.setattr(
+        db,
+        "available_sessions",
+        lambda: [
+            {"underlying": "NIFTY", "expiry": "22DEC26", "trade_date": today},
+            {"underlying": "NIFTY", "expiry": "22DEC26", "trade_date": before},
+        ],
+    )
+    monkeypatch.setattr(soi, "_official_close", lambda day, samples: None)
+    monkeypatch.setattr(soi, "_today", lambda: date(2026, 12, 22))
+    got = soi.smart_oi_payload(soi.SmartOiView("NIFTY", strikes=0, day=today))
+    assert got["anchor"] == "last reading"
+    # Each of three calls rose from 100 to 110: a change of 30, not 230.
+    assert got["call_chg"] == [30] and got["put_chg"] == [30]

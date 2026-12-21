@@ -371,6 +371,11 @@ def react_premiumdecay():
     return serve_react_app()
 
 
+@react_bp.route("/smartoi")
+def react_smartoi():
+    return serve_react_app()
+
+
 # Option Simulator: replay a past NIFTY day and practise trades
 @react_bp.route("/simulator")
 def react_simulator():

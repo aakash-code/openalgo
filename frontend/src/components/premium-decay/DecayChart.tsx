@@ -9,10 +9,11 @@ import {
   type Chart,
   type CrosshairMoveEvent,
   createChart,
+  type PriceFormat,
   type SeriesApi,
   withAlpha,
 } from 'openalgo-charts'
-import { useEffect, useInsertionEffect, useRef, useState } from 'react'
+import { type ReactNode, useEffect, useInsertionEffect, useRef, useState } from 'react'
 import { decayNumber } from '@/lib/premiumDecay'
 import { tooltipTime } from '@/lib/stockmojoVega'
 import { buildChartTheme } from '@/lib/trading/chartTheme'
@@ -34,6 +35,8 @@ export interface DecayLineSpec {
   visible?: boolean
   /** Has its own legend toggle; a running average follows its line's. */
   toggle?: string
+  /** How the scale and the tooltip print its values; two decimals when not given. */
+  format?: (value: number) => string
 }
 
 interface Props {
@@ -46,7 +49,14 @@ interface Props {
   time: number[]
   lines: DecayLineSpec[]
   message: string | null
+  /** Pixels; without it the chart fills its container. */
   height?: number
+  /** Drawn at the end of the legend row, such as a view switch that belongs to this chart. */
+  legendExtra?: ReactNode
+}
+
+function formatOf(spec: DecayLineSpec): PriceFormat {
+  return spec.format ? { type: 'custom', formatter: spec.format } : PRICE_FORMAT
 }
 
 interface Built {
@@ -60,7 +70,8 @@ export default function DecayChart({
   time,
   lines,
   message,
-  height = 460,
+  height,
+  legendExtra,
 }: Props) {
   const mode = useThemeStore((s) => s.mode)
   const appMode = useThemeStore((s) => s.appMode)
@@ -82,6 +93,7 @@ export default function DecayChart({
     const chart = createChart(host, {
       theme: buildChartTheme(start.mode, start.appMode),
       shortcuts: false,
+      branding: false,
       ariaLabel,
     })
     const built = new Map<string, Built>()
@@ -89,7 +101,7 @@ export default function DecayChart({
       const fill = spec.area
         ? chart.addSeries('baseline', {
             priceScaleId: spec.scale,
-            priceFormat: PRICE_FORMAT,
+            priceFormat: formatOf(spec),
             style: {
               lineWidth: 0,
               lastValueVisible: false,
@@ -104,7 +116,7 @@ export default function DecayChart({
         : null
       const line = chart.addSeries('line', {
         priceScaleId: spec.scale,
-        priceFormat: PRICE_FORMAT,
+        priceFormat: formatOf(spec),
         style: {
           color: spec.color,
           lineWidth: spec.width ?? 2,
@@ -169,9 +181,9 @@ export default function DecayChart({
   const tip = at >= 0 ? lines.filter((s) => s.visible !== false && !hidden[s.toggle ?? s.key]) : []
 
   return (
-    <div className="relative w-full" style={{ height }}>
+    <div className={height ? 'relative w-full' : 'relative h-full w-full'} style={{ height }}>
       <div ref={hostRef} className="absolute inset-0" />
-      <div className="absolute left-0 top-0 z-10 flex flex-wrap rounded-md border border-border bg-background p-px text-xs shadow-sm">
+      <div className="absolute left-0 top-0 z-10 flex flex-wrap items-center rounded-md border border-border bg-background p-px text-xs shadow-sm">
         {lines
           .filter((s) => !s.toggle)
           .map((s) => (
@@ -195,6 +207,7 @@ export default function DecayChart({
               {s.label}
             </button>
           ))}
+        {legendExtra}
       </div>
       {hover && tip.length > 0 && (
         <div
@@ -213,7 +226,11 @@ export default function DecayChart({
                 />
                 {s.label}:
               </span>
-              <span className="font-semibold">{decayNumber(s.values[at])}</span>
+              <span className="font-semibold">
+                {s.format && s.values[at] != null
+                  ? s.format(s.values[at] as number)
+                  : decayNumber(s.values[at])}
+              </span>
             </div>
           ))}
         </div>

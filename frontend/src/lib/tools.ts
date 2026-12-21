@@ -62,6 +62,12 @@ export const tools: Tool[] = [
     href: '/premiumdecay',
   },
   {
+    title: 'Smart OI',
+    description:
+      "Each candle's change in put open interest less its change in call open interest, under the underlying's candles, with the day's OI change and put-call ratios, read from StockMojo",
+    href: '/smartoi',
+  },
+  {
     title: 'Option Simulator',
     description:
       'Replay a past NIFTY day minute by minute and practise option trades on it, with slippage and charges. Nothing reaches a broker',

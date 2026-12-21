@@ -1291,6 +1291,50 @@ and index StockMojo lists can be chosen.
 - **Not copied:** StockMojo's Drawing mode (its drawing tools) and Custom
   Strikes.
 
+## Smart OI (StockMojo, with OpenAlgo's record behind it)
+
+`/smartoi` shows StockMojo's Smart OI page inside OpenAlgo, read with the
+same StockMojo login. When StockMojo cannot answer, it reads the same totals
+from OpenAlgo's own option record (the Smart OI pane above) and says so in a
+banner with StockMojo's reason.
+
+- **What it draws.** StockMojo adds up the call OI and the put OI of the
+  chosen strikes, minute by minute, with the call and put volume traded
+  each minute. The main chart has the underlying's candles above, the Smart
+  OI candles below them (each candle's rise in put OI less its rise in call
+  OI: green is puts building faster than calls) and each candle's call and
+  put volume along the bottom. Beside it: Put OI, Call OI and PE-CE as the
+  day's change (Chg) or the totals (Total), and the OI PCR with the day's
+  volume PCR so far. Live, every change is measured from the session
+  before's close; a past day is measured from its open, as StockMojo's page
+  measures it.
+- **Candles.** 1m, 3m (the default), 5m and 15m, counted from the first
+  minute; a candle closes on the minute before the next one starts. Replay
+  steps through the session minute by minute.
+- **Strikes, chosen as StockMojo's page chooses them.** Auto ATM: All (every
+  strike) or 1 to 20 either side, live StockMojo picks ATM itself. Fixed: a
+  strike ± range, sent live as that strike's call and put ids; choosing
+  Fixed with All starts at 5, and choosing All goes back to Auto ATM. A past
+  day takes ATM from the chain at the session's last minute (the Premium
+  Decay rule) and asks for the strikes by price.
+- **Checked on 21-Dec-2026 NIFTY:** the page's port of StockMojo's arithmetic
+  gives StockMojo's own readings to the digit on 1m, 3m, 5m and 15m (Call OI
+  +6.41 Cr, Put OI -2.92 Cr, PE-CE -9.33 Cr, OI PCR 0.559, Vol PCR 0.986,
+  last 3m candle +17.78 L).
+- **The record is close, not identical.** Against StockMojo's 391 minutes
+  that day the record's totals match exactly on 122 of 780 sides, within
+  0.01% on most and 0.455% at worst (09:16); about 3 Smart OI candles in 4
+  on 1m are within 5% and nearly all take the same colour. Each side reads
+  the open interest at its own second of the minute. The record holds only
+  the expiry it records, and only from the day it started recording; asking
+  it for another expiry is refused with the expiry it does hold.
+  Live out of hours, it shows its latest recorded session.
+- **Layout.** The page fills the screen between the app's bars: one row of
+  settings, the main chart on the left, the OI chart (with its Chg/Total
+  switch in the legend) and the PCR chart on the right, as StockMojo lays
+  them out.
+- **When neither can answer,** the charts show both reasons.
+
 ## 9. Using them together
 
 1. **Open:** watch Writer Flow for 15–30 minutes. Note the call ceiling and
@@ -1332,6 +1376,7 @@ and the weakening 26,000 wall was the obvious test.
 | OI Profile | `services/oi_profile_service.py`, `services/nse_oi_bhavcopy.py`, `blueprints/oiprofile.py` |
 | Vega Analysis | `services/vega_analysis_service.py`, `services/vega_warmup_service.py`, `blueprints/vegaanalysis.py` |
 | Premium Decay (StockMojo) | `services/stockmojo_premium_decay.py`, `blueprints/premiumdecay.py`, `frontend/src/pages/PremiumDecay.tsx`, `frontend/src/lib/premiumDecay.ts` |
+| Smart OI (StockMojo, record fallback) | `services/stockmojo_smart_oi.py`, `services/smart_oi_service.py`, `blueprints/smartoi.py`, `frontend/src/pages/SmartOi.tsx`, `frontend/src/lib/smartOi.ts` |
 | Options store | `services/options_store_service.py`, `database/historify_db.py` |
 | Worked examples (this guide's pictures and numbers) | `scripts/oi_guide_examples.py`, output in `docs/images/oi-guide/` |
 | Chart indicators | `strategies/indicators/oi_profile_live.js`, `writer_flow_live.js` (Writer Flow, Totals, Trend, Option Levels), `confluence_levels.js`, `vega_window.js`, `ce_pe_vega.js` |

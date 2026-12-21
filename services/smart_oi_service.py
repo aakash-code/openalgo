@@ -129,9 +129,13 @@ def minute_totals(
 
 @dataclass(frozen=True)
 class SmartOiView:
+    """underlying and day; `strikes` either side of the strike nearest `centre`
+    (the latest price when None), or every strike the record holds when 0."""
+
     underlying: str
     strikes: int = 15
     day: date | None = None
+    centre: float | None = None
 
 
 def smart_oi_payload(view: SmartOiView) -> dict:
@@ -166,11 +170,18 @@ def smart_oi_payload(view: SmartOiView) -> dict:
         anchor = "official close"
     elif before:
         prev_date = max(s["trade_date"] for s in before)
-        previous = last_readings(load_day(view.underlying, chosen["expiry"], prev_date))
+        # Every strike: a window wider than the near-money minutes would otherwise
+        # count a contract's whole open interest as today's change.
+        previous = last_readings(
+            load_day(view.underlying, chosen["expiry"], prev_date, full_chain=True)
+        )
         anchor = "last reading"
     spots = [s["spot"] for s in samples if s.get("spot")]
     every = sorted({float(s["strike"]) for s in samples})
-    strikes = window(every, spots[-1], min(view.strikes, MAX_STRIKES)) if spots else every
+    price = view.centre or (spots[-1] if spots else None)
+    strikes = (
+        window(every, price, min(view.strikes, MAX_STRIKES)) if price and view.strikes else every
+    )
     live = minute_totals(samples, strikes, previous)
     rows = live["rows"]
     ist = pytz.timezone("Asia/Kolkata")

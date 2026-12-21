@@ -330,6 +330,36 @@ def _option_tokens(listed: Any) -> dict[tuple[int, int], dict[int, float]]:
     return out
 
 
+def _option_legs(listed: Any) -> dict[tuple[int, int], dict[float, dict[int, int]]]:
+    """{"symbol:type:expiry:token": strike} as {(symbol id, expiry id): {strike: {3 or 4: token}}}."""
+    out: dict[tuple[int, int], dict[float, dict[int, int]]] = {}
+    for key, strike in listed.items() if isinstance(listed, dict) else []:
+        parts = str(key).split(":")
+        if len(parts) != 4:
+            continue
+        try:
+            sym_id, kind, exp_id, token = (int(p) for p in parts)
+            value = float(strike)
+        except (TypeError, ValueError):
+            continue
+        if kind in (3, 4):
+            out.setdefault((sym_id, exp_id), {}).setdefault(value, {})[kind] = token
+    return out
+
+
+def _future_expiries(listed: Any) -> dict[int, set[int]]:
+    """{"symbol:2:expiry:token": ...} as {symbol id: the expiry ids with a future listed now}."""
+    out: dict[int, set[int]] = {}
+    for key in listed if isinstance(listed, dict) else []:
+        parts = str(key).split(":")
+        if len(parts) == 4 and parts[1] == "2":
+            try:
+                out.setdefault(int(parts[0]), set()).add(int(parts[2]))
+            except ValueError:
+                continue
+    return out
+
+
 def _special_sessions(by_day: Any) -> dict[str, tuple[str, str]]:
     """{"YYYY-MM-DD": [start, end]}: sessions outside the usual hours (Muhurat)."""
     out: dict[str, tuple[str, str]] = {}
@@ -348,7 +378,9 @@ def parse_catalogue(symbols: Any, instruments: Any) -> dict[str, Any]:
     open that day (the Historical list). days: the trading days, oldest first.
     ranges: id -> (first, last) day StockMojo has data for. indices: the ids
     StockMojo marks as an index. tokens: (id, expiry
-    id) -> {option token: strike} for the expiries listed now. sessions: the
+    id) -> {option token: strike} for the expiries listed now, and legs: (id,
+    expiry id) -> {strike: {3 (call) or 4 (put): token}}. futures: id ->
+    the expiry ids with a future listed now. sessions: the
     days whose session is not the usual one, with their first and last minute.
     """
     symbols = symbols if isinstance(symbols, dict) else {}
@@ -384,6 +416,10 @@ def parse_catalogue(symbols: Any, instruments: Any) -> dict[str, Any]:
         "days": days,
         "ranges": ranges,
         "tokens": _option_tokens(instruments.get("q") if isinstance(instruments, dict) else None),
+        "legs": _option_legs(instruments.get("q") if isinstance(instruments, dict) else None),
+        "futures": _future_expiries(
+            instruments.get("q") if isinstance(instruments, dict) else None
+        ),
         "sessions": _special_sessions(symbols.get("x")),
         "indices": indices,
     }
