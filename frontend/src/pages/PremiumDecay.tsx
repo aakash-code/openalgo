@@ -367,7 +367,7 @@ export default function PremiumDecay() {
           <div className="flex flex-col gap-4 lg:flex-row">
             <section
               aria-label="Premium decay settings"
-              className="flex w-full shrink-0 flex-col gap-4 rounded-lg border border-border/60 p-4 text-sm lg:w-[260px]"
+              className="flex w-full shrink-0 flex-col gap-4 rounded-lg border border-border/60 p-4 text-sm lg:w-[284px]"
             >
               <h3 className="font-semibold">Settings</h3>
 
@@ -496,7 +496,7 @@ export default function PremiumDecay() {
                     </SelectContent>
                   </Select>
                 </div>
-                <div className="flex w-[72px] flex-col gap-1.5">
+                <div className="flex w-[68px] flex-col gap-1.5">
                   <span className="text-xs font-medium text-muted-foreground">Time</span>
                   <Select value={String(timeframe)} onValueChange={(v) => setTimeframe(Number(v))}>
                     <SelectTrigger aria-label="Time">
