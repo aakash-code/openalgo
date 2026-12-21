@@ -14,6 +14,7 @@ import {
   looseNumber,
   putCallDifference,
   tableNumber,
+  tableNumberColor,
   tableTime,
   tooltipTime,
 } from './stockmojoVega'
@@ -78,7 +79,8 @@ describe('labels', () => {
 
   it('writes the last data time with seconds, and nothing for an unreadable one', () => {
     expect(dataTimeLabel('2026-12-21 15:44:59')).toBe('21 Dec, 3:44:59 PM')
-    expect(dataTimeLabel('2026-12-21 09:15:00')).toBe('21 Dec, 9:15:00 AM')
+    expect(dataTimeLabel('2026-12-21 15:44:00')).toBe('21 Dec, 3:44:59 PM')
+    expect(dataTimeLabel('2026-12-21 09:15:00')).toBe('21 Dec, 9:15:59 AM')
     expect(dataTimeLabel('soon')).toBeNull()
     expect(dataTimeLabel(null)).toBeNull()
   })
@@ -104,5 +106,19 @@ describe('labels', () => {
     expect(tableNumber(0.2)).toBe('0.20')
     expect(tableNumber(-16.63)).toBe('-16.63')
     expect(tableNumber(null)).toBe('--')
+    expect(tableNumber(-0)).toBe('-0.00')
+    expect(tableNumber(-0.003)).toBe('-0.00')
+    expect(tableNumber(0)).toBe('0.00')
+    expect(tableNumber(123456.789)).toBe('1,23,456.79')
+  })
+
+  it('colours a table number by its sign, white on the high and low', () => {
+    expect(tableNumberColor(0.5, 'up')).toBe('rgb(21, 128, 61)')
+    expect(tableNumberColor(-0.5, 'down')).toBe('rgb(185, 28, 28)')
+    expect(tableNumberColor(-0, 'down')).toBe('rgb(55, 65, 81)')
+    expect(tableNumberColor(0, 'none')).toBe('rgb(55, 65, 81)')
+    expect(tableNumberColor(null, 'none')).toBe('rgb(107, 114, 128)')
+    expect(tableNumberColor(-3, 'min')).toBe('#ffffff')
+    expect(tableNumberColor(3, 'max')).toBe('#ffffff')
   })
 })

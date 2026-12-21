@@ -193,6 +193,8 @@ describe('StockMojoVega', () => {
       )
     )
     expect(screen.getByLabelText('Session date')).toHaveValue('2026-12-21')
+    // StockMojo prints the data time in Live only.
+    expect(screen.queryByText('21 Dec, 9:17:59 AM')).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Previous trading day' }))
     await waitFor(() => expect(screen.getByLabelText('Session date')).toHaveValue('2026-12-11'))
     await waitFor(() =>
@@ -239,6 +241,8 @@ describe('StockMojoVega', () => {
     render(<StockMojoVega exchange="NFO" underlying="PNB" />)
     fireEvent.mouseDown(screen.getByRole('tab', { name: 'Chart + Table' }))
     const table = await screen.findByRole('table')
+    // The table sits under the chart, in the chart's column, so the chart keeps its width.
+    expect(screen.getByRole('region', { name: 'StockMojo vega chart' })).toContainElement(table)
     await waitFor(() => expect(within(table).getAllByRole('row')).toHaveLength(4))
     const rows = within(table).getAllByRole('row').slice(1)
     expect(rows.map((r) => within(r).getAllByRole('cell')[0].textContent)).toEqual([
@@ -250,10 +254,11 @@ describe('StockMojoVega', () => {
     // 09:16: the call's 0.30 is the column's high, the put's -0.20 its low.
     expect(call).toHaveTextContent('0.30')
     expect(call).toHaveStyle({ background: 'rgb(22, 163, 74)' })
-    expect(put).toHaveStyle({ background: 'rgb(220, 38, 38)' })
-    // 09:17: the call fell to 0.10, which is neither high nor low.
+    expect(put).toHaveStyle({ background: 'rgb(220, 38, 38)', color: '#ffffff' })
+    // 09:17: the call fell to 0.10, which is neither high nor low; text by sign.
     expect(within(rows[0]).getAllByRole('cell')[1]).toHaveStyle({
       background: 'rgb(254, 226, 226)',
+      color: 'rgb(21, 128, 61)',
     })
     fireEvent.click(within(table).getByRole('button', { name: /Time/ }))
     expect(within(within(table).getAllByRole('row')[1]).getAllByRole('cell')[0]).toHaveTextContent(

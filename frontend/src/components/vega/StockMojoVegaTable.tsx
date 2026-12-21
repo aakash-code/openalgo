@@ -11,16 +11,18 @@ import {
   putCallDifference,
   type Tone,
   tableNumber,
+  tableNumberColor,
   tableTime,
 } from '@/lib/stockmojoVega'
 
 /** StockMojo's table shades: the column's high and low, and the way a value last moved. */
-const TONE_STYLE: Record<Tone, { background?: string; color?: string }> = {
-  max: { background: 'rgb(22, 163, 74)', color: '#ffffff' },
-  min: { background: 'rgb(220, 38, 38)', color: '#ffffff' },
-  up: { background: 'rgb(220, 252, 231)', color: 'rgb(17, 24, 39)' },
-  down: { background: 'rgb(254, 226, 226)', color: 'rgb(17, 24, 39)' },
-  none: {},
+const TONE_BACKGROUND: Record<Tone, string> = {
+  max: 'rgb(22, 163, 74)',
+  min: 'rgb(220, 38, 38)',
+  up: 'rgb(220, 252, 231)',
+  down: 'rgb(254, 226, 226)',
+  // StockMojo's light table shows through an unshaded cell; the dark theme would not.
+  none: '#ffffff',
 }
 const HEAD_STYLE = {
   time: 'rgb(254, 252, 232)',
@@ -52,9 +54,9 @@ export default function StockMojoVegaTable({ data }: { data: VegaAnalysisData })
   return (
     <section
       aria-label="StockMojo vega table"
-      className="w-full shrink-0 overflow-hidden rounded-lg border border-border/60 lg:w-[340px]"
+      className="mt-3 w-full overflow-hidden rounded-lg border border-border/60"
     >
-      <div className="overflow-y-auto" style={{ maxHeight: 640 }}>
+      <div className="overflow-y-auto" style={{ maxHeight: 420 }}>
         <table className="w-full border-collapse text-center tabular-nums">
           <thead className="sticky top-0 z-10 text-xs font-semibold text-gray-900">
             <tr>
@@ -95,20 +97,25 @@ export default function StockMojoVegaTable({ data }: { data: VegaAnalysisData })
                 >
                   {tableTime(r.time)}
                 </td>
-                <td className="px-1 py-px text-sm" style={TONE_STYLE[r.tones.call]}>
-                  {tableNumber(r.call)}
-                </td>
-                <td className="px-1 py-px text-sm" style={TONE_STYLE[r.tones.put]}>
-                  {tableNumber(r.put)}
-                </td>
-                <td className="px-1 py-px text-sm" style={TONE_STYLE[r.tones.diff]}>
-                  {tableNumber(r.diff)}
-                </td>
+                <ValueCell value={r.call} tone={r.tones.call} />
+                <ValueCell value={r.put} tone={r.tones.put} />
+                <ValueCell value={r.diff} tone={r.tones.diff} />
               </tr>
             ))}
           </tbody>
         </table>
       </div>
     </section>
+  )
+}
+
+function ValueCell({ value, tone }: { value: number | null; tone: Tone }) {
+  return (
+    <td
+      className="px-1 py-px text-xs font-medium"
+      style={{ background: TONE_BACKGROUND[tone], color: tableNumberColor(value, tone) }}
+    >
+      {tableNumber(value)}
+    </td>
   )
 }

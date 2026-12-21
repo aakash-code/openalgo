@@ -588,13 +588,12 @@ export default function StockMojoVega({ exchange, underlying }: Props) {
       <section aria-label="StockMojo vega chart" className="min-w-0 flex-1">
         <div className="mb-2 flex flex-wrap items-center gap-2 text-sm">
           <span className="font-semibold">Vega Analysis</span>
-          {stamp && (
-            <span className="flex items-center gap-1.5 text-muted-foreground tabular-nums">
-              <span
-                aria-hidden="true"
-                className="inline-block h-2 w-2 rounded-full"
-                style={{ background: live ? '#ef4444' : '#3b82f6' }}
-              />
+          {live && stamp && (
+            <span
+              className="flex items-center gap-1.5 text-muted-foreground tabular-nums"
+              title={`Last updated: ${stamp}`}
+            >
+              <span aria-hidden="true" className="inline-block h-2 w-2 rounded-full bg-red-500" />
               {stamp}
             </span>
           )}
@@ -666,9 +665,9 @@ export default function StockMojoVega({ exchange, underlying }: Props) {
           )}
         </div>
         {data && <p className="mt-2 text-xs text-muted-foreground">{vegaNote(data, '')}</p>}
+        {/* Below the chart rather than beside it, so the chart keeps the full width. */}
+        {view === 'table' && data && <StockMojoVegaTable data={data} />}
       </section>
-
-      {view === 'table' && data && <StockMojoVegaTable data={data} />}
     </div>
   )
 }

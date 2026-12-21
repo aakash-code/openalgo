@@ -80,13 +80,16 @@ export function tableTime(epochSeconds: number): string {
   return `${pad(p.hour)}:${pad(p.minute)}`
 }
 
-/** "21 Dec, 3:44:59 PM" from StockMojo's "2026-12-21 15:44:59"; null when unreadable. */
+/**
+ * "21 Dec, 3:44:59 PM" from the last minute's stamp "2026-12-21 15:44:00": StockMojo
+ * prints the end of that minute, so the seconds are always 59. Null when unreadable.
+ */
 export function dataTimeLabel(stamp: string | null | undefined): string | null {
-  const m = stamp ? /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2}):(\d{2})/.exec(stamp) : null
+  const m = stamp ? /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})/.exec(stamp) : null
   if (!m) return null
   const month = MONTHS[Number(m[2]) - 1]
   if (!month) return null
-  return `${Number(m[3])} ${month}, ${clock12(Number(m[4]), Number(m[5]), Number(m[6]))}`
+  return `${Number(m[3])} ${month}, ${clock12(Number(m[4]), Number(m[5]), 59)}`
 }
 
 /** "29 Dec 2026 (8d)" for an expiry "2026-12-29" with 8 days left. */
@@ -115,7 +118,24 @@ export function looseNumber(v: number | null | undefined): string {
   return v.toLocaleString('en-US', { maximumFractionDigits: 2 })
 }
 
-/** A table number: always two decimals (0.20). */
+const TABLE_NUMBER = new Intl.NumberFormat('en-IN', {
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 2,
+})
+
+/**
+ * A table number as StockMojo prints it: two decimals, Indian grouping, and the
+ * minus kept on a value that rounds to zero ("-0.00").
+ */
 export function tableNumber(v: number | null | undefined): string {
-  return v == null ? '--' : v.toFixed(2)
+  return v == null ? '--' : TABLE_NUMBER.format(v)
+}
+
+/** A table number's text colour: white on the day's high or low, else by its sign. */
+export function tableNumberColor(v: number | null | undefined, tone: Tone): string {
+  if (tone === 'max' || tone === 'min') return '#ffffff'
+  if (v == null) return 'rgb(107, 114, 128)'
+  if (v > 0) return 'rgb(21, 128, 61)'
+  if (v < 0) return 'rgb(185, 28, 28)'
+  return 'rgb(55, 65, 81)'
 }

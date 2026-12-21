@@ -1017,11 +1017,13 @@ every number on it comes from the server endpoint `/vegaanalysis/api/data`.
     Vega Analysis page: a settings column (Live or Historical, a date with
     previous and next trading day, the expiry with its days left, 1m to 15m,
     Chart or Chart + Table, Auto or Fixed strikes), StockMojo's last data
-    time, the four lines in StockMojo's colours (Future or Synth Future, as
-    StockMojo names it, Call Vega, Put Vega and Put-Call Difference), each
-    toggled from the legend, a tooltip, and the minute table shaded as
-    StockMojo shades it (the column's high and low strong, every other value
-    by its last move), sortable by time.
+    time in Live (the end of the last minute, as StockMojo prints it), the
+    four lines in StockMojo's colours (Future or Synth Future, as StockMojo
+    names it, Call Vega, Put Vega and Put-Call Difference), each toggled
+    from the legend, a tooltip, and under the chart, so the chart keeps the
+    full width, the minute table shaded as StockMojo shades it (the column's
+    high and low strong, every other value by its last move, the number
+    green, red or grey by its sign, "-0.00" kept), sortable by time.
   - Candles are built from StockMojo's minutes the way its page builds them:
     counted from the session's first minute, each taking its last minute.
   - Historical mode reads StockMojo's historical lines, today included, as
