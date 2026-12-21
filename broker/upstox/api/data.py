@@ -77,6 +77,20 @@ def _chunk_cache_put(key: tuple, df: pd.DataFrame) -> None:
 # deployment. Attach the offset instead.
 IST = timezone(timedelta(hours=5, minutes=30))
 
+
+def _calendar_month_cap(unit: str, interval_value: int) -> int | None:
+    """Months one Upstox v3 history request may span, or None when unlimited.
+
+    Upstox allows 1 month for 1-15 minute candles and 1 quarter for longer
+    minute candles and hourly candles; it measures both in calendar months.
+    """
+    if unit == "minutes":
+        return 1 if interval_value <= 15 else 3
+    if unit == "hours":
+        return 3
+    return None
+
+
 # /v3/market-quote/quotes accepts at most 500 instrument keys per call (UDAPI100042)
 FULL_QUOTE_BATCH_SIZE = 500
 
@@ -719,6 +733,14 @@ class BrokerData:
                     f"Unknown interval {unit}/{interval_value}, using default {chunk_days} days"
                 )
 
+            # Upstox counts its 1-month and 1-quarter limits in calendar
+            # months: the end may be at most N months after the start (31 Jan
+            # to 28 Feb is allowed, 31 Jan to 1 Mar is refused with UDAPI1148
+            # "Invalid date range"). A fixed 30- or 90-day chunk that crosses
+            # February breaks that rule, the chunk is refused, and its days
+            # were silently missing from the result.
+            chunk_months = _calendar_month_cap(unit, interval_value)
+
             logger.debug(f"Using chunk size: {chunk_days} days for {unit}/{interval_value}")
 
             # Initialize list to store DataFrames
@@ -740,6 +762,10 @@ class BrokerData:
                 chunk_count += 1
                 # Calculate chunk end date
                 current_end = min(current_start + timedelta(days=chunk_days - 1), to_date)
+                if chunk_months:
+                    current_end = min(
+                        current_end, current_start + pd.DateOffset(months=chunk_months)
+                    )
                 # Today and yesterday each get a chunk of their own: neither is
                 # final (see chunk_is_final), and a chunk spanning older days
                 # with either would refetch all of them on the short TTL.
