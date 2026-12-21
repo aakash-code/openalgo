@@ -243,7 +243,7 @@ export function indianNumber(v: number | null | undefined): string {
   return v.toLocaleString('en-IN', { minimumFractionDigits: 0 })
 }
 
-/** A put-call ratio to three places. */
+/** A put-call ratio to three places, without trailing zeros, as StockMojo prints it ("0.62"). */
 export function ratio(v: number | null | undefined): string {
-  return v == null || !Number.isFinite(v) ? '--' : v.toFixed(3)
+  return v == null || !Number.isFinite(v) ? '--' : String(Number(v.toFixed(3)))
 }

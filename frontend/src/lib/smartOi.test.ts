@@ -168,6 +168,8 @@ describe('numbers', () => {
     expect(indianNumber(4512)).toBe('4,512')
     expect(indianNumber(null)).toBe('--')
     expect(ratio(0.5594)).toBe('0.559')
+    expect(ratio(0.6201)).toBe('0.62')
+    expect(ratio(0.7)).toBe('0.7')
     expect(ratio(null)).toBe('--')
   })
 })
