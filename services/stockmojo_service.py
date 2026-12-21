@@ -5,8 +5,10 @@ underlying and day, and every history request in OpenAlgo waits its turn in
 one paced queue, so a stock opened for the first time took 12 to 25 seconds
 and spent the broker's request allowance. StockMojo serves the same two lines
 for every F&O stock and index in one small request, so when the trader has
-connected a StockMojo account those lines are read from there, and OpenAlgo's
-own calculation is the fallback.
+connected a StockMojo account those lines are read from there, exactly as
+StockMojo's own page shows them: the same minutes, candles, expiry and price
+line. When StockMojo cannot answer, the reading says why instead of drawing a
+different calculation that would not match StockMojo's page.
 
 The login is the trader's: `db/stockmojo_auth.json` (owner-only, never in
 git) holds the access and session tokens StockMojo's own site keeps after a
@@ -74,13 +76,13 @@ _state: dict[str, float] = {"next_request_at": 0.0, "refused_until": 0.0}
 _warned_at: dict[str, float] = {}
 _warn_lock = threading.Lock()
 _WARN_REFUSED = (
-    "StockMojo refused the saved login, so Vega Analysis is showing OpenAlgo's own "
-    "calculation, which is slower for stocks. Your StockMojo plan may have ended: "
-    "renew it, or sign in to StockMojo again so the saved login can be refreshed."
+    "StockMojo refused the saved login, so Vega Analysis cannot show the StockMojo "
+    "reading. Your StockMojo plan may have ended: renew it, or sign in to StockMojo "
+    "again so the saved login can be refreshed."
 )
 _WARN_EXPIRED = (
-    "The saved StockMojo login has expired, so Vega Analysis is showing OpenAlgo's own "
-    "calculation. Sign in to StockMojo again so the saved login can be refreshed."
+    "The saved StockMojo login has expired, so Vega Analysis cannot show the StockMojo "
+    "reading. Sign in to StockMojo again so the saved login can be refreshed."
 )
 
 
@@ -102,6 +104,9 @@ class VegaDay:
     expiry: date
     as_of: str | None
     strike_mode: str = "auto"
+    # StockMojo prices on the future ("fut") or on a synthetic future ("synth"),
+    # and its page names the price line after it.
+    price_label: str = "Future"
 
 
 def vega_source() -> str:
@@ -157,8 +162,8 @@ def _note_plan_end(plan_ends: Any) -> None:
         when = ends.astimezone(IST).strftime("%d %b %H:%M")
         warn_once(
             "plan_ending",
-            f"Your StockMojo plan ends on {when} IST. After that Vega Analysis shows "
-            "OpenAlgo's own calculation, which is slower for stocks, until the plan is renewed.",
+            f"Your StockMojo plan ends on {when} IST. After that Vega Analysis cannot show "
+            "the StockMojo reading until the plan is renewed.",
         )
 
 
@@ -248,28 +253,89 @@ _REFUSED = (
 _PAST_REFUSED = "StockMojo has no data for that day on your plan."
 
 
+def _dated(by_id: Any) -> dict[int, date]:
+    """{expiry id: "YYYY-MM-DD"} as {id: date}, skipping anything unreadable."""
+    out: dict[int, date] = {}
+    for exp_id, day in by_id.items() if isinstance(by_id, dict) else []:
+        try:
+            out[int(exp_id)] = date.fromisoformat(str(day))
+        except ValueError:
+            continue
+    return out
+
+
+def _open_on(by_day: Any) -> dict[str, dict[int, tuple[int, ...]]]:
+    """{"YYYY-MM-DD": {symbol id: [expiry id, ...]}}: the expiries open on each day."""
+    out: dict[str, dict[int, tuple[int, ...]]] = {}
+    for day, by_sym in by_day.items() if isinstance(by_day, dict) else []:
+        if not isinstance(by_sym, dict):
+            continue
+        row: dict[int, tuple[int, ...]] = {}
+        for sym_id, ids in by_sym.items():
+            if isinstance(ids, list):
+                try:
+                    row[int(sym_id)] = tuple(int(i) for i in ids)
+                except (TypeError, ValueError):
+                    continue
+        out[str(day)] = row
+    return out
+
+
 def parse_catalogue(symbols: Any, instruments: Any) -> dict[str, Any]:
-    """Name -> StockMojo id, and id -> {expiry date: expiry id}, from the two lists."""
+    """StockMojo's symbol and expiry lists, as the vega page reads them.
+
+    names: symbol -> id. expiries: id -> {expiry date: expiry id}, the expiries
+    listed now (the Live list). history: id -> {expiry id: date} for every
+    expiry, expired ones included, and open_on: day -> id -> the expiry ids
+    open that day (the Historical list). days: the trading days, oldest first.
+    ranges: id -> (first, last) day StockMojo has data for.
+    """
+    symbols = symbols if isinstance(symbols, dict) else {}
     names: dict[str, int] = {}
-    for row in symbols.get("g", []) if isinstance(symbols, dict) else []:
+    ranges: dict[int, tuple[str, str]] = {}
+    for row in symbols.get("g", []):
         if isinstance(row, list) and len(row) >= 3 and isinstance(row[0], int):
             names[str(row[2]).upper()] = row[0]
+            if len(row) >= 7:
+                ranges[row[0]] = (str(row[5]), str(row[6]))
     expiries: dict[int, dict[date, int]] = {}
     listed = instruments.get("k", {}) if isinstance(instruments, dict) else {}
     for sym_id, by_id in listed.items() if isinstance(listed, dict) else []:
-        if not isinstance(by_id, dict):
-            continue
-        dates: dict[date, int] = {}
-        for exp_id, day in by_id.items():
-            try:
-                dates[date.fromisoformat(str(day))] = int(exp_id)
-            except ValueError:
-                continue
         try:
-            expiries[int(sym_id)] = dates
+            expiries[int(sym_id)] = {d: i for i, d in _dated(by_id).items()}
         except ValueError:
             continue
-    return {"names": names, "expiries": expiries}
+    history: dict[int, dict[int, date]] = {}
+    for sym_id, by_id in (symbols.get("k") or {}).items():
+        try:
+            history[int(sym_id)] = _dated(by_id)
+        except ValueError:
+            continue
+    days = sorted(str(d) for d in symbols.get("e", []) if isinstance(d, str))
+    return {
+        "names": names,
+        "expiries": expiries,
+        "history": history,
+        "open_on": _open_on(symbols.get("h")),
+        "days": days,
+        "ranges": ranges,
+    }
+
+
+def expiries_on(catalogue: dict[str, Any], sym_id: int, day: date | None) -> dict[date, int]:
+    """The expiries StockMojo's page offers: listed now (day None), or open on that day.
+
+    A day StockMojo has no list for yet (today before its list updates) takes
+    the expiries listed now that are on or after it.
+    """
+    listed: dict[date, int] = catalogue["expiries"].get(sym_id, {})
+    if day is None:
+        return dict(listed)
+    ids = catalogue.get("open_on", {}).get(day.isoformat(), {}).get(sym_id)
+    if not ids:
+        return {d: i for d, i in listed.items() if d >= day}
+    dated = catalogue.get("history", {}).get(sym_id, {})
+    return {dated[i]: i for i in ids if i in dated and dated[i] >= day}
 
 
 def _catalogue() -> dict[str, Any]:
@@ -330,6 +396,7 @@ def parse_vega_day(raw: Any, expiry: date, strike_mode: str = "auto") -> VegaDay
         expiry=expiry,
         as_of=str(lts) if lts else None,
         strike_mode=strike_mode,
+        price_label="Future" if raw.get("src") == "fut" else "Synth Future",
     )
 
 
@@ -340,10 +407,12 @@ def fetch_vega_day(
     today: date,
     strike_mode: str = "auto",
 ) -> VegaDay:
-    """One session of StockMojo's vega lines: the latest one when day is None or today.
+    """One session of StockMojo's vega lines: its Live lines (day None) or a day's.
 
-    strike_mode is StockMojo's own: "auto" re-centres the strikes on the latest
-    minute's ATM, "fixed" keeps the opening minute's.
+    A day, today included, is read from StockMojo's historical lines, as its own
+    page does in Historical mode; they can differ from the Live lines of the
+    same day. strike_mode is StockMojo's own: "auto" re-centres the strikes on
+    the latest minute's ATM, "fixed" keeps the opening minute's.
 
     Raises:
         StockMojoUnavailable: not connected, refused, not listed, or no answer.
@@ -352,14 +421,15 @@ def fetch_vega_day(
     sym_id = catalogue["names"].get(underlying.upper())
     if sym_id is None:
         raise StockMojoUnavailable(f"StockMojo has no vega data for {underlying.upper()}.")
-    live = day is None or day >= today
-    chosen = pick_expiry(catalogue["expiries"].get(sym_id, {}), expiry, day or today)
+    live = day is None
+    chosen = pick_expiry(expiries_on(catalogue, sym_id, day), expiry, day or today)
     if chosen is None:
         raise StockMojoUnavailable(f"StockMojo does not list that {underlying.upper()} expiry.")
     exp_day, exp_id = chosen
     mode = "fixed" if strike_mode == "fixed" else "auto"
-    key = (sym_id, exp_id, None if live else day, mode)
-    cache = _live_cache if live else _past_cache
+    key = (sym_id, exp_id, day, mode)
+    # Today's historical lines still grow, so they are kept no longer than the live ones.
+    cache = _live_cache if live or (day is not None and day >= today) else _past_cache
     with _fetch_locks.hold(key):
         held = cache.get(key)
         if held is not None:
@@ -367,7 +437,7 @@ def fetch_vega_day(
         if not live and key in _past_refused:
             raise StockMojoUnavailable(_PAST_REFUSED)
         body: dict[str, Any] = {"symbol": sym_id, "expiry": exp_id, "mode": mode}
-        if not live and day is not None:
+        if day is not None:
             body["dt"] = day.isoformat()
         try:
             raw = _post_json("/live/vega/analysis" if live else "/vega/analysis", body, live)
@@ -380,44 +450,83 @@ def fetch_vega_day(
         return parsed
 
 
-def _bucket_ends(times: list[datetime], minutes: int) -> list[int]:
-    """Index of the last minute in each candle of `minutes`, candles counted from 09:15."""
-    ends: list[int] = []
-    last_bucket = None
-    for i, t in enumerate(times):
-        since_open = (t.hour * 60 + t.minute) - (9 * 60 + 15)
-        bucket = since_open // minutes
-        if bucket == last_bucket:
-            ends[-1] = i
-        else:
-            ends.append(i)
-            last_bucket = bucket
-    return ends
+def calendar(underlying: str, day: date | None, today: date) -> dict[str, Any]:
+    """What StockMojo's page offers for an underlying: its expiries and trading days.
+
+    Live (day None) lists the expiries listed now; a day lists those open on it.
+    prev_day and next_day step over weekends and holidays, as its page does, and
+    latest_day is the day Historical mode opens on.
+
+    Raises:
+        StockMojoUnavailable: the lists could not be loaded, or the name is not on StockMojo.
+    """
+    catalogue = _catalogue()
+    sym_id = catalogue["names"].get(underlying.upper())
+    if sym_id is None:
+        raise StockMojoUnavailable(f"StockMojo has no vega data for {underlying.upper()}.")
+    on = day or today
+    expiries = sorted(expiries_on(catalogue, sym_id, day))
+    first, last = catalogue.get("ranges", {}).get(sym_id, ("", ""))
+    days: list[str] = [d for d in catalogue.get("days", []) if (not first or d >= first)]
+    if last:
+        days = [d for d in days if d <= last]
+    stamp = on.isoformat()
+    earlier = [d for d in days if d < stamp]
+    later = [d for d in days if d > stamp and d <= today.isoformat()]
+    return {
+        "underlying": underlying.upper(),
+        "expiries": [e.isoformat() for e in expiries],
+        "days_to_expiry": [(e - on).days for e in expiries],
+        "prev_day": earlier[-1] if earlier else None,
+        "next_day": later[0] if later else None,
+        "first_day": days[0] if days else None,
+        "last_day": days[-1] if days else None,
+        # The day Historical mode opens on: today, or the last trading day before it.
+        "latest_day": next((d for d in reversed(days) if d <= today.isoformat()), None),
+    }
+
+
+def candle_picks(stamps: list[datetime], minutes: int) -> list[tuple[int, int]]:
+    """(label minute, value minute) of each candle, exactly as StockMojo's page builds them.
+
+    A candle starts at every minute whose distance from the first minute
+    divides by `minutes`, and takes the value of the minute before the next
+    candle starts (the last minute for the last candle). A day of two minutes
+    or fewer is left as it is. So a starting minute StockMojo did not send
+    folds its candle into the one before, as on StockMojo's own page.
+    """
+    if minutes <= 1 or len(stamps) <= 2:
+        return [(i, i) for i in range(len(stamps))]
+    first = stamps[0]
+    labels = [
+        i for i, t in enumerate(stamps) if int((t - first).total_seconds() // 60) % minutes == 0
+    ]
+    ends = [*labels[1:], len(stamps)]
+    return [(start, max(start, end - 1)) for start, end in zip(labels, ends, strict=True)]
 
 
 def to_vega_data(day_lines: VegaDay, underlying: str, interval: str) -> dict[str, Any]:
     """The /vegaanalysis "data" answer built from StockMojo's lines.
 
     The lines are changes since the open, so a longer candle takes its last
-    minute's value. Each time is the candle's start, as OpenAlgo's own
-    calculation sends it.
+    minute's value, and each time is the candle's start: the candles StockMojo's
+    own page builds from the same minutes.
     """
     minutes = int(interval.rstrip("m"))
-    rows = [
-        i
-        for i in range(len(day_lines.times))
-        if day_lines.call_change[i] is not None or day_lines.put_change[i] is not None
+    stamps = [IST.localize(datetime.strptime(t, MINUTE_FORMAT)) for t in day_lines.times]
+    picks = [
+        (label, value)
+        for label, value in candle_picks(stamps, minutes)
+        if day_lines.call_change[value] is not None or day_lines.put_change[value] is not None
     ]
-    if not rows:
+    if not picks:
         raise StockMojoUnavailable("StockMojo has no vega minutes for that session yet.")
-    stamps = [IST.localize(datetime.strptime(day_lines.times[i], MINUTE_FORMAT)) for i in rows]
-    ends = _bucket_ends(stamps, minutes)
-    starts = [0] + [e + 1 for e in ends[:-1]]
-    pick = [rows[e] for e in ends]
+    pick = [value for _, value in picks]
     call = [day_lines.call_change[i] for i in pick]
     put = [day_lines.put_change[i] for i in pick]
     future = [day_lines.future[i] for i in pick]
     empty: list[float | None] = [None] * len(pick)
+    starts = [int(stamps[label].timestamp()) for label, _ in picks]
     return {
         "underlying": underlying.upper(),
         "date": day_lines.times[0][:10],
@@ -433,7 +542,7 @@ def to_vega_data(day_lines: VegaDay, underlying: str, interval: str) -> dict[str
         "future_symbol": None,
         "priced_on": "future",
         "rate": 0.0,
-        "time": [int(stamps[s].timestamp()) for s in starts],
+        "time": starts,
         "spot": list(empty),
         "future": future,
         "synthetic_future": list(future),
@@ -448,5 +557,6 @@ def to_vega_data(day_lines: VegaDay, underlying: str, interval: str) -> dict[str
         "strike_table": [],
         "missing_legs": [],
         "source": "stockmojo",
-        "data_time": day_lines.as_of or day_lines.times[rows[-1]],
+        "price_label": day_lines.price_label,
+        "data_time": day_lines.as_of or day_lines.times[pick[-1]],
     }

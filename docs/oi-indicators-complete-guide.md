@@ -1013,17 +1013,29 @@ every number on it comes from the server endpoint `/vegaanalysis/api/data`.
   StockMojo reading is read from StockMojo itself for every F&O stock and NSE
   or BSE index it lists: one request per underlying and day, no broker
   history at all, under a second.
-  - Live lines are shared for 30 s, the refresh rate of StockMojo's own page.
-    Finished past days are saved apart from OpenAlgo's own result.
+  - The reading shows StockMojo's data only, laid out as StockMojo's own
+    Vega Analysis page: a settings column (Live or Historical, a date with
+    previous and next trading day, the expiry with its days left, 1m to 15m,
+    Chart or Chart + Table, Auto or Fixed strikes), StockMojo's last data
+    time, the four lines in StockMojo's colours (Future or Synth Future, as
+    StockMojo names it, Call Vega, Put Vega and Put-Call Difference), each
+    toggled from the legend, a tooltip, and the minute table shaded as
+    StockMojo shades it (the column's high and low strong, every other value
+    by its last move), sortable by time.
+  - Candles are built from StockMojo's minutes the way its page builds them:
+    counted from the session's first minute, each taking its last minute.
+  - Historical mode reads StockMojo's historical lines, today included, as
+    StockMojo's page does (they can differ a little from the Live lines), and
+    offers the expiries open on that day, expired ones included.
+  - Live lines are refreshed every 30 s, the refresh rate of StockMojo's own
+    page. Finished past days are saved apart from OpenAlgo's own result.
   - When StockMojo cannot answer (no login, a plan that ended, a day outside
-    the plan, a symbol or expiry it does not list, no answer in time),
-    OpenAlgo's own calculation is shown and the note under the chart says
-    why. A refused login pauses StockMojo requests for 10 minutes.
-  - The page's note and the chart study's Data row name StockMojo and its
-    last minute; when OpenAlgo's own calculation is shown instead, the study's
-    hover tip says why. Fixed ATM and Auto ATM are passed to StockMojo as its
-    own two modes. The strike table and the level reading are OpenAlgo's own
-    and stay empty for StockMojo data.
+    the plan, a symbol or expiry it does not list, no answer in time), the
+    chart shows why and nothing else is drawn in its place. A refused login
+    pauses StockMojo requests for 10 minutes.
+  - The chart study on /trading uses StockMojo's colours, shows the Put-Call
+    Difference by default, refreshes every 30 s, and its table shows why when
+    StockMojo cannot answer. Its Data row names StockMojo and its last minute.
   - Telegram (when the bot is on and notifications are enabled): one warning
     when StockMojo refuses the saved login or it has expired, and one when the
     plan ends within a day; each kind at most every 6 hours.

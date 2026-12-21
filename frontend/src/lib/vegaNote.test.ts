@@ -38,8 +38,13 @@ describe('vegaNote', () => {
       ''
     )
     expect(note).toBe(
-      'Data from StockMojo, last minute 15:44: total vega change of calls and puts across the strikes around ATM, re-centred on the latest ATM (1240), with the future as the price line.'
+      "Data from StockMojo, last minute 15:44: total vega change of calls and puts across the strikes around ATM, re-centred on the latest ATM (1240), with StockMojo's Future as the price line."
     )
+  })
+
+  it("names StockMojo's synthetic future when that is its price line", () => {
+    const note = vegaNote(answer({ source: 'stockmojo', price_label: 'Synth Future' }), '')
+    expect(note).toContain("with StockMojo's Synth Future as the price line.")
   })
 
   it('says the strikes are fixed on the opening ATM when Fixed was chosen', () => {
@@ -48,23 +53,19 @@ describe('vegaNote', () => {
     expect(note).not.toContain('re-centred')
   })
 
-  it('says why StockMojo was not used when the own calculation is shown', () => {
+  it("describes OpenAlgo's own StockMojo method when that computed the lines", () => {
     const note = vegaNote(
       answer({
         source: 'own',
         method: 'stockmojo',
         call_strikes: [1240, 1300],
         put_strikes: [1180, 1240],
-        source_note: "StockMojo did not answer in time. Showing OpenAlgo's own calculation.",
       }),
       ''
     )
     expect(note).toContain('StockMojo method: total vega of calls')
     expect(note).toContain('Calls 1240-1300, puts 1180-1240.')
     expect(note).toContain("Each leg's IV comes from its candle close")
-    expect(
-      note.endsWith("StockMojo did not answer in time. Showing OpenAlgo's own calculation.")
-    ).toBe(true)
   })
 
   it('keeps the strike window sentence for the other readings and adds no note', () => {

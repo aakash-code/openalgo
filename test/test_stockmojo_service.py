@@ -19,10 +19,23 @@ TODAY = date(2026, 12, 21)
 
 SYMBOLS = {
     "g": [
-        [1, "NIFTY 50", "NIFTY", True, 65],
-        [191, "RELIANCE INDUSTRIES", "RELIANCE", False, 500],
+        [1, "NIFTY 50", "NIFTY", True, 65, "2023-01-02", "2026-12-21"],
+        [191, "RELIANCE INDUSTRIES", "RELIANCE", False, 500, "2026-12-16", "2026-12-21"],
         "junk",
-    ]
+    ],
+    # Every expiry, expired ones too: NIFTY's 15 Dec weekly (8) is no longer listed now.
+    "k": {
+        "1": {"8": "2026-12-15", "9": "2026-12-22", "11": "2026-12-29"},
+        "191": {"48": "2026-12-29", "49": "2027-01-25"},
+    },
+    # The expiries open on each day.
+    "h": {
+        "2026-12-15": {"1": [8, 9, 11], "191": [48, 49]},
+        "2026-12-16": {"1": [9, 11], "191": [48, 49]},
+        "2026-12-18": {"1": [9, 11], "191": [48, 49]},
+    },
+    # Trading days: 19 and 20 Dec are a weekend.
+    "e": ["2026-12-15", "2026-12-16", "2026-12-17", "2026-12-18", "2026-12-21", "2026-12-22"],
 }
 INSTRUMENTS = {
     "k": {
@@ -186,7 +199,7 @@ def test_source_is_own_unless_asked_for(monkeypatch):
 def test_live_request_carries_the_login_and_is_shared_for_30_seconds(client):
     client.answers = [(200, _answer())]
     first = sm.fetch_vega_day("reliance", date(2026, 12, 29), None, TODAY)
-    again = sm.fetch_vega_day("RELIANCE", date(2026, 12, 29), TODAY, TODAY)
+    again = sm.fetch_vega_day("RELIANCE", date(2026, 12, 29), None, TODAY)
     sent = client.vega_requests()
     assert len(sent) == 1
     assert sent[0]["url"] == "https://data.stockmojo.in/live/vega/analysis"
@@ -324,8 +337,8 @@ def test_plan_ending_within_a_day_is_announced_once(client, telegram, monkeypatc
     sm._live_cache.clear()
     sm.fetch_vega_day("RELIANCE", None, None, TODAY)
     assert telegram == [
-        "Your StockMojo plan ends on 28 Dec 14:11 IST. After that Vega Analysis shows "
-        "OpenAlgo's own calculation, which is slower for stocks, until the plan is renewed."
+        "Your StockMojo plan ends on 28 Dec 14:11 IST. After that Vega Analysis cannot show "
+        "the StockMojo reading until the plan is renewed."
     ]
 
 
@@ -339,3 +352,135 @@ def test_plan_far_off_or_over_is_not_announced(client, telegram, monkeypatch):
         sm._live_cache.clear()
         sm.fetch_vega_day("RELIANCE", None, None, TODAY)
     assert telegram == []
+
+
+# Historical mode, expiries and the calendar, as StockMojo's own page has them ----------
+
+
+def test_catalogue_keeps_every_expiry_the_days_and_each_name_s_range():
+    parsed = sm.parse_catalogue(SYMBOLS, INSTRUMENTS)
+    assert parsed["history"][1][8] == date(2026, 12, 15)
+    assert parsed["open_on"]["2026-12-15"][1] == (8, 9, 11)
+    assert parsed["days"][0] == "2026-12-15" and parsed["days"][-1] == "2026-12-22"
+    assert parsed["ranges"][191] == ("2026-12-16", "2026-12-21")
+
+
+def test_a_past_day_offers_the_expiries_open_that_day_expired_ones_included():
+    parsed = sm.parse_catalogue(SYMBOLS, INSTRUMENTS)
+    assert sm.expiries_on(parsed, 1, date(2026, 12, 15)) == {
+        date(2026, 12, 15): 8,
+        date(2026, 12, 22): 9,
+        date(2026, 12, 29): 11,
+    }
+    assert sm.expiries_on(parsed, 1, None) == {date(2026, 12, 29): 11, date(2026, 12, 22): 9}
+    # A day with no list yet takes what is listed now from that day on.
+    assert sm.expiries_on(parsed, 1, date(2026, 12, 23)) == {date(2026, 12, 29): 11}
+
+
+def test_past_day_without_an_expiry_reads_the_expired_weekly_open_that_day(client):
+    client.answers = [(200, _answer(day="2026-12-15"))]
+    day = sm.fetch_vega_day("NIFTY", None, date(2026, 12, 15), TODAY)
+    sent = client.vega_requests()
+    assert sent[0]["json"] == {"symbol": 1, "expiry": 8, "mode": "auto", "dt": "2026-12-15"}
+    assert day.expiry == date(2026, 12, 15)
+
+
+def test_today_in_historical_mode_reads_the_historical_lines_not_the_live_ones(client):
+    client.answers = [(200, _answer()), (200, _answer(n=5))]
+    live = sm.fetch_vega_day("RELIANCE", None, None, TODAY)
+    historical = sm.fetch_vega_day("RELIANCE", None, TODAY, TODAY)
+    sent = client.vega_requests()
+    assert [r["url"] for r in sent] == [
+        "https://data.stockmojo.in/live/vega/analysis",
+        "https://data.stockmojo.in/vega/analysis",
+    ]
+    assert sent[1]["json"]["dt"] == "2026-12-21"
+    assert len(live.times) == 12 and len(historical.times) == 5
+    # Today's historical lines still grow, so they live in the 30-second cache.
+    assert any(k[2] == TODAY for k in sm._live_cache.keys())
+    assert not any(k[2] == TODAY for k in sm._past_cache.keys())
+
+
+def test_price_line_is_named_as_stockmojo_names_it():
+    assert sm.parse_vega_day(_answer(src="fut"), date(2026, 12, 29)).price_label == "Future"
+    assert sm.parse_vega_day(_answer(src="synth"), date(2026, 12, 29)).price_label == (
+        "Synth Future"
+    )
+    data = sm.to_vega_data(sm.parse_vega_day(_answer(src="synth"), date(2026, 12, 29)), "N", "1m")
+    assert data["price_label"] == "Synth Future"
+
+
+def _session(start, n, nulls=(), skip=()):
+    hh, mm = (int(x) for x in start.split(":"))
+    times = []
+    for i in range(n):
+        if i in skip:
+            continue
+        m = hh * 60 + mm + i
+        times.append(f"2026-11-08 {m // 60:02d}:{m % 60:02d}:00")
+    cv: list[float | None] = [round(0.1 * i, 2) for i in range(n) if i not in skip]
+    pv: list[float | None] = [round(-0.1 * i, 2) for i in range(n) if i not in skip]
+    kept = [i for i in range(n) if i not in skip]
+    for i in nulls:
+        cv[kept.index(i)] = pv[kept.index(i)] = None
+    return sm.parse_vega_day(
+        {"atm": 1, "src": "fut", "t": times, "cv": cv, "pv": pv, "f": [1.0] * len(times)},
+        date(2026, 11, 25),
+    )
+
+
+def _clock(stamps):
+    return [datetime.fromtimestamp(t, IST).strftime("%H:%M") for t in stamps]
+
+
+def test_a_special_session_counts_its_candles_from_its_own_first_minute():
+    # A session opening at 14:20: 3-minute candles start 14:20, 14:23, not 14:18, 14:21.
+    data = sm.to_vega_data(_session("14:20", 12), "NIFTY", "3m")
+    assert _clock(data["time"]) == ["14:20", "14:23", "14:26", "14:29"]
+    assert data["ce_impact"] == [0.2, 0.5, 0.8, 1.1]
+
+
+def test_a_candle_whose_first_minutes_are_empty_keeps_its_own_start_time():
+    data = sm.to_vega_data(_session("09:15", 10, nulls=(5, 6)), "NIFTY", "5m")
+    assert _clock(data["time"]) == ["09:15", "09:20"]
+    assert data["ce_impact"] == [0.4, 0.9]
+
+
+def test_a_missing_starting_minute_folds_its_candle_into_the_one_before():
+    # StockMojo sent no 09:20: its page runs the 09:15 candle on to 09:24.
+    data = sm.to_vega_data(_session("09:15", 15, skip=(5,)), "NIFTY", "5m")
+    assert _clock(data["time"]) == ["09:15", "09:25"]
+    assert data["ce_impact"] == [0.9, 1.4]
+
+
+def test_a_day_of_two_minutes_is_not_grouped():
+    data = sm.to_vega_data(_session("09:15", 2), "NIFTY", "15m")
+    assert _clock(data["time"]) == ["09:15", "09:16"]
+
+
+def test_calendar_lists_expiries_with_days_left_and_steps_over_the_weekend(client):
+    cal = sm.calendar("NIFTY", date(2026, 12, 15), TODAY)
+    assert cal["expiries"] == ["2026-12-15", "2026-12-22", "2026-12-29"]
+    assert cal["days_to_expiry"] == [0, 7, 14]
+    assert (cal["prev_day"], cal["next_day"]) == (None, "2026-12-16")
+    monday = sm.calendar("NIFTY", date(2026, 12, 21), TODAY)
+    assert monday["prev_day"] == "2026-12-18"
+    # No next day after today, even where the list already has one.
+    assert monday["next_day"] is None
+    assert monday["latest_day"] == "2026-12-21"
+    sunday = sm.calendar("NIFTY", date(2026, 12, 20), date(2026, 12, 20))
+    assert sunday["latest_day"] == "2026-12-18"
+    live = sm.calendar("NIFTY", None, TODAY)
+    assert live["expiries"] == ["2026-12-22", "2026-12-29"]
+    assert live["days_to_expiry"] == [1, 8]
+
+
+def test_calendar_keeps_to_the_days_stockmojo_has_for_that_name(client):
+    cal = sm.calendar("RELIANCE", date(2026, 12, 18), TODAY)
+    assert cal["first_day"] == "2026-12-16" and cal["last_day"] == "2026-12-21"
+    assert sm.calendar("RELIANCE", date(2026, 12, 16), TODAY)["prev_day"] is None
+
+
+def test_calendar_for_a_name_stockmojo_does_not_carry_says_so(client):
+    with pytest.raises(sm.StockMojoUnavailable, match="no vega data for TATAMOTORS"):
+        sm.calendar("TATAMOTORS", None, TODAY)

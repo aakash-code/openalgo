@@ -4,8 +4,9 @@
  *
  * Every number comes from /vegaanalysis/api/data; this page only draws it,
  * apart from the Put - Call difference, which is the two returned lines
- * subtracted. Two readings are offered: Vega impact (the premium move caused
- * by IV alone since the open) and Vega level (the window's total vega).
+ * subtracted. Three readings are offered: Vega impact (the premium move caused
+ * by IV alone since the open), Vega level (the window's total vega), and
+ * StockMojo, drawn by its own component laid out like StockMojo's page.
  *
  * Drawn by openalgo-charts the way the Straddle chart is: one chart, the vega
  * lines on the right axis and the synthetic future on the left, re-themed in
@@ -51,6 +52,7 @@ import {
   TableRow,
 } from '@/components/ui/table'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import StockMojoVega from '@/components/vega/StockMojoVega'
 import { useSupportedExchanges } from '@/hooks/useSupportedExchanges'
 import { serverSentence } from '@/lib/serverSentence'
 import { buildChartTheme } from '@/lib/trading/chartTheme'
@@ -137,7 +139,12 @@ export default function VegaAnalysis() {
     defaultUnderlyings[defaultToolsFnoExchange]?.[0] || ''
   )
   const [expiries, setExpiries] = useState<string[]>([])
-  const [expiry, setExpiry] = useState('')
+  // An expiry belongs to the underlying it was listed for: a load never pairs
+  // a new underlying with the last one's expiry while its own list is coming.
+  const [expiryPick, setExpiryPick] = useState({ key: '', expiry: '' })
+  const listKey = `${exchange}|${underlying}`
+  const expiry = expiryPick.key === listKey ? expiryPick.expiry : ''
+  const setExpiry = (value: string) => setExpiryPick({ key: listKey, expiry: value })
   const [live, setLive] = useState(true)
   const [date, setDate] = useState('')
   const [timeframe, setTimeframe] = useState<string>('1m')
@@ -190,10 +197,12 @@ export default function VegaAnalysis() {
     }
   }, [exchange, defaultUnderlyings])
 
+  const ownView = metric !== 'stockmojo'
+
   useEffect(() => {
-    if (!underlying) return
+    if (!underlying || !ownView) return
     setExpiries([])
-    setExpiry('')
+    const key = `${exchange}|${underlying}`
     let cancelled = false
     ivChartApi
       .getExpiries(exchange, underlying)
@@ -201,7 +210,7 @@ export default function VegaAnalysis() {
         if (cancelled) return
         if (res.status === 'success' && res.expiries.length > 0) {
           setExpiries(res.expiries)
-          setExpiry(res.expiries[0])
+          setExpiryPick({ key, expiry: res.expiries[0] })
         }
       })
       .catch((error) => {
@@ -211,7 +220,12 @@ export default function VegaAnalysis() {
     return () => {
       cancelled = true
     }
-  }, [underlying, exchange])
+  }, [underlying, exchange, ownView])
+
+  const step = (by: number) => {
+    const next = underlyings[underlyings.indexOf(underlying) + by]
+    if (next) setUnderlying(next)
+  }
 
   // ── Chart ──────────────────────────────────────────────────────
 
@@ -309,7 +323,8 @@ export default function VegaAnalysis() {
       chartRef.current = null
       linesRef.current = null
     }
-  }, [draw])
+    // The chart host exists only while a reading other than StockMojo is shown.
+  }, [draw, ownView])
 
   useEffect(() => {
     const look = lookFor(mode, appMode)
@@ -347,14 +362,12 @@ export default function VegaAnalysis() {
   // The latest request wins: a slower reply for settings the reader has
   // already left must not overwrite the chart, and a refresh does not stack
   // behind a load that is still running.
-  // The StockMojo reading is computed by its own method on the server.
-  const method = metric === 'stockmojo' ? 'stockmojo' : 'impact'
   const seqRef = useRef(0)
   const busyRef = useRef(false)
 
   const load = useCallback(
     async (quiet = false) => {
-      if (!expiry || !underlying) return
+      if (!ownView || !expiry || !underlying) return
       if (!live && !date) return
       if (quiet && busyRef.current) return
       const seq = ++seqRef.current
@@ -370,7 +383,7 @@ export default function VegaAnalysis() {
           window: Number(windowSize),
           strike_mode: strikeMode,
           price_on: priceOn,
-          method,
+          method: 'impact',
         })
         if (seq !== seqRef.current) return
         if (res.status === 'success' && res.data) {
@@ -405,7 +418,7 @@ export default function VegaAnalysis() {
       windowSize,
       strikeMode,
       priceOn,
-      method,
+      ownView,
       draw,
       clearChart,
     ]
@@ -417,28 +430,25 @@ export default function VegaAnalysis() {
 
   // Live: refresh every minute while the page is in view.
   useEffect(() => {
-    if (!live) return
+    if (!live || !ownView) return
     const id = setInterval(() => {
       if (document.visibilityState === 'visible') load(true)
     }, LIVE_REFRESH_MS)
     return () => clearInterval(id)
-  }, [live, load])
+  }, [live, ownView, load])
 
   // A one-second clock for the live status line only.
   useEffect(() => {
-    if (!live) return
+    if (!live || !ownView) return
     const id = setInterval(() => setNow(Date.now()), 1000)
     return () => clearInterval(id)
-  }, [live])
+  }, [live, ownView])
 
-  // How many price histories a load asks for: the StockMojo method takes ATM
-  // and 15 strikes each side plus the spot; the others the window's legs, the
-  // spot and the future. The server paces them about three a second.
-  const legsToFetch = metric === 'stockmojo' ? 34 : 2 * (2 * Number(windowSize) + 1) + 2
+  // How many price histories a load asks for: the window's legs, the spot and
+  // the future. The server paces them about three a second.
+  const legsToFetch = 2 * (2 * Number(windowSize) + 1) + 2
   const status = loading
-    ? metric === 'stockmojo'
-      ? `Loading. If StockMojo's data is not available, up to ${legsToFetch} price histories are fetched instead, about ${Math.ceil(legsToFetch * 0.36)} s the first time.`
-      : `Fetching up to ${legsToFetch} price histories, about ${Math.ceil(legsToFetch * 0.36)} s the first time; repeat loads come from the cache.`
+    ? `Fetching up to ${legsToFetch} price histories, about ${Math.ceil(legsToFetch * 0.36)} s the first time; repeat loads come from the cache.`
     : live && updatedAt
       ? `Updated ${new Date(updatedAt).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}, next in ${Math.max(0, Math.ceil((updatedAt + LIVE_REFRESH_MS - now) / 1000))} s`
       : null
@@ -469,10 +479,10 @@ export default function VegaAnalysis() {
         <CardHeader className="pb-4">
           <CardTitle className="text-xl font-semibold">Vega Analysis</CardTitle>
           <p className="text-sm text-muted-foreground">
-            Call and put vega of the strikes around ATM through the session. Vega impact is the
-            premium move caused by implied volatility alone since the open; Vega level is the
-            window's total vega. A widening gap between the lines is the market pricing calls and
-            puts differently.
+            Call and put vega of the strikes around ATM through the session. StockMojo shows
+            StockMojo's own lines, exactly as its page does; Vega impact is the premium move caused
+            by implied volatility alone since the open; Vega level is the window's total vega. A
+            widening gap between the lines is the market pricing calls and puts differently.
           </p>
         </CardHeader>
         <CardContent>
@@ -490,265 +500,297 @@ export default function VegaAnalysis() {
               </SelectContent>
             </Select>
 
-            <Popover open={underlyingOpen} onOpenChange={setUnderlyingOpen}>
-              <PopoverTrigger asChild>
-                <Button
-                  variant="outline"
-                  role="combobox"
-                  aria-expanded={underlyingOpen}
-                  className="w-[140px] justify-between"
-                >
-                  {underlying || 'Underlying'}
-                  <ChevronsUpDown className="ml-2 h-4 w-4 shrink-0 opacity-50" />
-                </Button>
-              </PopoverTrigger>
-              <PopoverContent className="w-48 p-0" align="start">
-                <Command>
-                  <CommandInput placeholder="Search underlying..." />
-                  <CommandList>
-                    <CommandEmpty>No underlying found</CommandEmpty>
-                    <CommandGroup>
-                      {underlyings.map((u) => (
-                        <CommandItem
-                          key={u}
-                          value={u}
-                          onSelect={() => {
-                            setUnderlying(u)
-                            setUnderlyingOpen(false)
-                          }}
-                        >
-                          <Check
-                            className={`mr-2 h-4 w-4 ${underlying === u ? 'opacity-100' : 'opacity-0'}`}
-                          />
-                          {u}
-                        </CommandItem>
-                      ))}
-                    </CommandGroup>
-                  </CommandList>
-                </Command>
-              </PopoverContent>
-            </Popover>
-
-            <Select value={expiry} onValueChange={setExpiry}>
-              <SelectTrigger className="w-[140px]" aria-label="Expiry">
-                <SelectValue placeholder="Expiry" />
-              </SelectTrigger>
-              <SelectContent>
-                {expiries.map((e) => (
-                  <SelectItem key={e} value={e}>
-                    {e}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-
-            <Tabs value={live ? 'live' : 'historical'} onValueChange={(v) => setLive(v === 'live')}>
-              <TabsList>
-                <TabsTrigger value="live">Live</TabsTrigger>
-                <TabsTrigger value="historical">Historical</TabsTrigger>
-              </TabsList>
-            </Tabs>
-            {!live && (
-              <Input
-                type="date"
-                aria-label="Session date"
-                className="w-[160px]"
-                value={date}
-                onChange={(e) => setDate(e.target.value)}
-              />
-            )}
-
-            <Tabs value={timeframe} onValueChange={setTimeframe}>
-              <TabsList>
-                {TIMEFRAMES.map((t) => (
-                  <TabsTrigger key={t} value={t}>
-                    {t}
-                  </TabsTrigger>
-                ))}
-              </TabsList>
-            </Tabs>
-
-            <Button variant="outline" size="sm" onClick={() => load()} disabled={loading}>
-              {loading ? 'Loading...' : 'Refresh'}
-            </Button>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-3 mb-4 text-sm">
-            <div className="flex items-center gap-2">
-              <span className="text-muted-foreground">Strikes around ATM</span>
-              <Select
-                value={windowSize}
-                onValueChange={setWindowSize}
-                disabled={metric === 'stockmojo'}
+            <div className="flex items-center gap-1">
+              <Button
+                variant="outline"
+                size="sm"
+                aria-label="Previous underlying"
+                disabled={underlyings.indexOf(underlying) <= 0}
+                onClick={() => step(-1)}
               >
-                <SelectTrigger className="w-[80px]" aria-label="Strikes around ATM">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {WINDOWS.map((w) => (
-                    <SelectItem key={w} value={w}>
-                      ±{w}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+                Prev
+              </Button>
+              <Popover open={underlyingOpen} onOpenChange={setUnderlyingOpen}>
+                <PopoverTrigger asChild>
+                  <Button
+                    variant="outline"
+                    role="combobox"
+                    aria-expanded={underlyingOpen}
+                    className="w-[140px] justify-between"
+                  >
+                    {underlying || 'Underlying'}
+                    <ChevronsUpDown className="ml-2 h-4 w-4 shrink-0 opacity-50" />
+                  </Button>
+                </PopoverTrigger>
+                <PopoverContent className="w-48 p-0" align="start">
+                  <Command>
+                    <CommandInput placeholder="Search underlying..." />
+                    <CommandList>
+                      <CommandEmpty>No underlying found</CommandEmpty>
+                      <CommandGroup>
+                        {underlyings.map((u) => (
+                          <CommandItem
+                            key={u}
+                            value={u}
+                            onSelect={() => {
+                              setUnderlying(u)
+                              setUnderlyingOpen(false)
+                            }}
+                          >
+                            <Check
+                              className={`mr-2 h-4 w-4 ${underlying === u ? 'opacity-100' : 'opacity-0'}`}
+                            />
+                            {u}
+                          </CommandItem>
+                        ))}
+                      </CommandGroup>
+                    </CommandList>
+                  </Command>
+                </PopoverContent>
+              </Popover>
+              <Button
+                variant="outline"
+                size="sm"
+                aria-label="Next underlying"
+                disabled={underlyings.indexOf(underlying) >= underlyings.length - 1}
+                onClick={() => step(1)}
+              >
+                Next
+              </Button>
             </div>
-            <Tabs value={strikeMode} onValueChange={(v) => setStrikeMode(v as StrikeMode)}>
-              <TabsList>
-                <TabsTrigger value="auto" title="Strikes centred on the latest candle's ATM">
-                  Auto ATM
-                </TabsTrigger>
-                <TabsTrigger value="fixed" title="Strikes locked to the first candle's ATM">
-                  Fixed ATM
-                </TabsTrigger>
-              </TabsList>
-            </Tabs>
+
             <Tabs value={metric} onValueChange={(v) => setMetric(v as Metric)}>
               <TabsList>
-                <TabsTrigger value="impact">Vega impact</TabsTrigger>
-                <TabsTrigger value="level">Vega level</TabsTrigger>
-                <TabsTrigger
-                  value="stockmojo"
-                  title="Total vega change of ATM and the 15 strikes beyond it on each side, priced on the synthetic future"
-                >
+                <TabsTrigger value="stockmojo" title="StockMojo's own call and put vega lines">
                   StockMojo
                 </TabsTrigger>
+                <TabsTrigger value="impact">Vega impact</TabsTrigger>
+                <TabsTrigger value="level">Vega level</TabsTrigger>
               </TabsList>
             </Tabs>
-            <div className="flex items-center gap-2">
-              <span className="text-muted-foreground">Price on</span>
-              <Select
-                value={priceOn}
-                onValueChange={(v) => setPriceOn(v as PriceOn)}
-                disabled={metric === 'stockmojo'}
-              >
-                <SelectTrigger className="w-[150px]" aria-label="Price options on">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="spot">Spot to expiry</SelectItem>
-                  <SelectItem value="future">Front-month future</SelectItem>
-                  <SelectItem value="synthetic">Synthetic future</SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
-            <label className="flex items-center gap-2">
-              <Switch
-                checked={showDiff}
-                onCheckedChange={setShowDiff}
-                aria-label="Show put minus call"
-              />
-              <span>Put - Call</span>
-            </label>
-            <label className="flex items-center gap-2">
-              <Switch
-                checked={showFuture}
-                onCheckedChange={setShowFuture}
-                aria-label="Show synthetic future"
-              />
-              <span>Synthetic future</span>
-            </label>
-            <label className="flex items-center gap-2">
-              <Switch
-                checked={showTable}
-                onCheckedChange={setShowTable}
-                aria-label="Show strike table"
-              />
-              <span>Strike table</span>
-            </label>
           </div>
 
-          {data && summary && (
-            <div className="flex flex-wrap items-center gap-x-6 gap-y-1 mb-3 text-sm tabular-nums">
-              <span>
-                <span className="text-muted-foreground">Session </span>
-                {data.date}
-              </span>
-              <span>
-                <span className="text-muted-foreground">ATM </span>
-                {data.atm}
-              </span>
-              <span className="text-green-600 dark:text-green-400">Call {fmt(summary.ce)}</span>
-              <span className="text-red-600 dark:text-red-400">Put {fmt(summary.pe)}</span>
-              {summary.diff != null && Math.abs(summary.diff) >= 0.01 && (
-                <span
-                  className="rounded-full px-2 py-0.5 text-xs font-medium"
-                  style={{
-                    color: summary.diff > 0 ? lookRef.current.put : lookRef.current.call,
-                    background: withAlpha(
-                      summary.diff > 0 ? lookRef.current.put : lookRef.current.call,
-                      0.12
-                    ),
-                  }}
+          {metric === 'stockmojo' ? (
+            <StockMojoVega exchange={exchange} underlying={underlying} />
+          ) : (
+            <>
+              <div className="flex flex-wrap items-center gap-3 mb-3">
+                <Select value={expiry} onValueChange={setExpiry}>
+                  <SelectTrigger className="w-[140px]" aria-label="Expiry">
+                    <SelectValue placeholder="Expiry" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {expiries.map((e) => (
+                      <SelectItem key={e} value={e}>
+                        {e}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+
+                <Tabs
+                  value={live ? 'live' : 'historical'}
+                  onValueChange={(v) => setLive(v === 'live')}
                 >
-                  {summary.diff > 0 ? 'Put' : 'Call'} leading by {Math.abs(summary.diff).toFixed(2)}
-                </span>
-              )}
-              <span>
-                <span className="text-muted-foreground">
-                  {data.source === 'stockmojo' ? 'Future ' : 'Synthetic fut '}
-                </span>
-                {fmt(summary.fut)}
-              </span>
-              <span>
-                <span className="text-muted-foreground">Avg vega C/P </span>
-                {fmt(data.avg_ce_vega)} / {fmt(data.avg_pe_vega)}
-              </span>
-            </div>
-          )}
+                  <TabsList>
+                    <TabsTrigger value="live">Live</TabsTrigger>
+                    <TabsTrigger value="historical">Historical</TabsTrigger>
+                  </TabsList>
+                </Tabs>
+                {!live && (
+                  <Input
+                    type="date"
+                    aria-label="Session date"
+                    className="w-[160px]"
+                    value={date}
+                    onChange={(e) => setDate(e.target.value)}
+                  />
+                )}
 
-          {status && (
-            <p className="mb-2 text-xs text-muted-foreground tabular-nums" aria-live="polite">
-              {status}
-            </p>
-          )}
+                <Tabs value={timeframe} onValueChange={setTimeframe}>
+                  <TabsList>
+                    {TIMEFRAMES.map((t) => (
+                      <TabsTrigger key={t} value={t}>
+                        {t}
+                      </TabsTrigger>
+                    ))}
+                  </TabsList>
+                </Tabs>
 
-          <div
-            ref={hostRef}
-            className="relative w-full rounded-lg border border-border/50"
-            style={{ height: 460 }}
-          />
+                <Button variant="outline" size="sm" onClick={() => load()} disabled={loading}>
+                  {loading ? 'Loading...' : 'Refresh'}
+                </Button>
+              </div>
 
-          {data && (
-            <p className="mt-2 text-xs text-muted-foreground">{vegaNote(data, strikeList)}</p>
-          )}
+              <div className="flex flex-wrap items-center gap-3 mb-4 text-sm">
+                <div className="flex items-center gap-2">
+                  <span className="text-muted-foreground">Strikes around ATM</span>
+                  <Select value={windowSize} onValueChange={setWindowSize}>
+                    <SelectTrigger className="w-[80px]" aria-label="Strikes around ATM">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {WINDOWS.map((w) => (
+                        <SelectItem key={w} value={w}>
+                          ±{w}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+                <Tabs value={strikeMode} onValueChange={(v) => setStrikeMode(v as StrikeMode)}>
+                  <TabsList>
+                    <TabsTrigger value="auto" title="Strikes centred on the latest candle's ATM">
+                      Auto ATM
+                    </TabsTrigger>
+                    <TabsTrigger value="fixed" title="Strikes locked to the first candle's ATM">
+                      Fixed ATM
+                    </TabsTrigger>
+                  </TabsList>
+                </Tabs>
+                <div className="flex items-center gap-2">
+                  <span className="text-muted-foreground">Price on</span>
+                  <Select value={priceOn} onValueChange={(v) => setPriceOn(v as PriceOn)}>
+                    <SelectTrigger className="w-[150px]" aria-label="Price options on">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="spot">Spot to expiry</SelectItem>
+                      <SelectItem value="future">Front-month future</SelectItem>
+                      <SelectItem value="synthetic">Synthetic future</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+                <label className="flex items-center gap-2">
+                  <Switch
+                    checked={showDiff}
+                    onCheckedChange={setShowDiff}
+                    aria-label="Show put minus call"
+                  />
+                  <span>Put - Call</span>
+                </label>
+                <label className="flex items-center gap-2">
+                  <Switch
+                    checked={showFuture}
+                    onCheckedChange={setShowFuture}
+                    aria-label="Show synthetic future"
+                  />
+                  <span>Synthetic future</span>
+                </label>
+                <label className="flex items-center gap-2">
+                  <Switch
+                    checked={showTable}
+                    onCheckedChange={setShowTable}
+                    aria-label="Show strike table"
+                  />
+                  <span>Strike table</span>
+                </label>
+              </div>
 
-          {showTable && data && data.strike_table.length > 0 && (
-            <div className="mt-4 overflow-x-auto">
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>Strike</TableHead>
-                    <TableHead className="text-right">Call price</TableHead>
-                    <TableHead className="text-right">Call IV %</TableHead>
-                    <TableHead className="text-right">Call vega</TableHead>
-                    <TableHead className="text-right">Call impact</TableHead>
-                    <TableHead className="text-right">Put price</TableHead>
-                    <TableHead className="text-right">Put IV %</TableHead>
-                    <TableHead className="text-right">Put vega</TableHead>
-                    <TableHead className="text-right">Put impact</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {data.strike_table.map((r) => (
-                    <TableRow
-                      key={r.strike}
-                      className={r.strike === data.atm ? 'font-semibold' : ''}
+              {data && summary && (
+                <div className="flex flex-wrap items-center gap-x-6 gap-y-1 mb-3 text-sm tabular-nums">
+                  <span>
+                    <span className="text-muted-foreground">Session </span>
+                    {data.date}
+                  </span>
+                  <span>
+                    <span className="text-muted-foreground">ATM </span>
+                    {data.atm}
+                  </span>
+                  <span className="text-green-600 dark:text-green-400">Call {fmt(summary.ce)}</span>
+                  <span className="text-red-600 dark:text-red-400">Put {fmt(summary.pe)}</span>
+                  {summary.diff != null && Math.abs(summary.diff) >= 0.01 && (
+                    <span
+                      className="rounded-full px-2 py-0.5 text-xs font-medium"
+                      style={{
+                        color: summary.diff > 0 ? lookRef.current.put : lookRef.current.call,
+                        background: withAlpha(
+                          summary.diff > 0 ? lookRef.current.put : lookRef.current.call,
+                          0.12
+                        ),
+                      }}
                     >
-                      <TableCell>{r.strike}</TableCell>
-                      <TableCell className="text-right tabular-nums">{fmt(r.ce?.price)}</TableCell>
-                      <TableCell className="text-right tabular-nums">{fmt(r.ce?.iv)}</TableCell>
-                      <TableCell className="text-right tabular-nums">{fmt(r.ce?.vega)}</TableCell>
-                      <TableCell className="text-right tabular-nums">{fmt(r.ce_impact)}</TableCell>
-                      <TableCell className="text-right tabular-nums">{fmt(r.pe?.price)}</TableCell>
-                      <TableCell className="text-right tabular-nums">{fmt(r.pe?.iv)}</TableCell>
-                      <TableCell className="text-right tabular-nums">{fmt(r.pe?.vega)}</TableCell>
-                      <TableCell className="text-right tabular-nums">{fmt(r.pe_impact)}</TableCell>
-                    </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
-            </div>
+                      {summary.diff > 0 ? 'Put' : 'Call'} leading by{' '}
+                      {Math.abs(summary.diff).toFixed(2)}
+                    </span>
+                  )}
+                  <span>
+                    <span className="text-muted-foreground">Synthetic fut </span>
+                    {fmt(summary.fut)}
+                  </span>
+                  <span>
+                    <span className="text-muted-foreground">Avg vega C/P </span>
+                    {fmt(data.avg_ce_vega)} / {fmt(data.avg_pe_vega)}
+                  </span>
+                </div>
+              )}
+
+              {status && (
+                <p className="mb-2 text-xs text-muted-foreground tabular-nums" aria-live="polite">
+                  {status}
+                </p>
+              )}
+
+              <div
+                ref={hostRef}
+                className="relative w-full rounded-lg border border-border/50"
+                style={{ height: 460 }}
+              />
+
+              {data && (
+                <p className="mt-2 text-xs text-muted-foreground">{vegaNote(data, strikeList)}</p>
+              )}
+
+              {showTable && data && data.strike_table.length > 0 && (
+                <div className="mt-4 overflow-x-auto">
+                  <Table>
+                    <TableHeader>
+                      <TableRow>
+                        <TableHead>Strike</TableHead>
+                        <TableHead className="text-right">Call price</TableHead>
+                        <TableHead className="text-right">Call IV %</TableHead>
+                        <TableHead className="text-right">Call vega</TableHead>
+                        <TableHead className="text-right">Call impact</TableHead>
+                        <TableHead className="text-right">Put price</TableHead>
+                        <TableHead className="text-right">Put IV %</TableHead>
+                        <TableHead className="text-right">Put vega</TableHead>
+                        <TableHead className="text-right">Put impact</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {data.strike_table.map((r) => (
+                        <TableRow
+                          key={r.strike}
+                          className={r.strike === data.atm ? 'font-semibold' : ''}
+                        >
+                          <TableCell>{r.strike}</TableCell>
+                          <TableCell className="text-right tabular-nums">
+                            {fmt(r.ce?.price)}
+                          </TableCell>
+                          <TableCell className="text-right tabular-nums">{fmt(r.ce?.iv)}</TableCell>
+                          <TableCell className="text-right tabular-nums">
+                            {fmt(r.ce?.vega)}
+                          </TableCell>
+                          <TableCell className="text-right tabular-nums">
+                            {fmt(r.ce_impact)}
+                          </TableCell>
+                          <TableCell className="text-right tabular-nums">
+                            {fmt(r.pe?.price)}
+                          </TableCell>
+                          <TableCell className="text-right tabular-nums">{fmt(r.pe?.iv)}</TableCell>
+                          <TableCell className="text-right tabular-nums">
+                            {fmt(r.pe?.vega)}
+                          </TableCell>
+                          <TableCell className="text-right tabular-nums">
+                            {fmt(r.pe_impact)}
+                          </TableCell>
+                        </TableRow>
+                      ))}
+                    </TableBody>
+                  </Table>
+                </div>
+              )}
+            </>
           )}
         </CardContent>
       </Card>

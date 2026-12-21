@@ -1,4 +1,4 @@
-"""Vega Analysis reads StockMojo's lines first when asked to, and says so when it cannot."""
+"""The StockMojo reading shows StockMojo's lines only, and says why when it cannot."""
 
 from datetime import date
 from typing import Any
@@ -70,23 +70,19 @@ def test_stockmojo_lines_are_served_without_the_own_calculation(calls):
     assert calls["stockmojo"] == [("RELIANCE", date(2026, 12, 29), None)]
 
 
-def test_unavailable_falls_back_and_says_why(calls):
+def test_unavailable_is_refused_with_the_reason_and_no_other_graph(calls):
     calls["answer"] = sm.StockMojoUnavailable("StockMojo did not answer in time.")
     ok, body, status = _ask()
-    assert (ok, status) == (True, 200)
-    assert body["data"]["source"] == "own"
-    assert body["data"]["source_note"] == (
-        "StockMojo did not answer in time. Showing OpenAlgo's own calculation."
-    )
-    assert body["data"]["ce_impact"] == [0.0, 9.9]
-    assert calls["own"] == 1
+    assert (ok, status) == (False, 503)
+    assert body == {"status": "error", "message": "StockMojo did not answer in time."}
+    assert calls["own"] == 0
 
 
-def test_unexpected_failure_falls_back(calls):
+def test_unexpected_failure_is_refused_not_replaced(calls):
     calls["answer"] = sm.VegaDay([], [], [], [], None, None, None, date(2026, 12, 29), None)
-    ok, body, _ = _ask()
-    assert ok and body["data"]["source"] == "own" and calls["own"] == 1
-    assert "StockMojo" in body["data"]["source_note"]
+    ok, body, status = _ask()
+    assert (ok, status) == (False, 503) and calls["own"] == 0
+    assert "StockMojo" in body["message"]
 
 
 def test_own_source_never_asks_stockmojo(calls, monkeypatch):
@@ -103,27 +99,29 @@ def test_other_readings_and_commodities_never_ask_stockmojo(calls):
     assert calls["own"] == 2
 
 
-def test_bad_interval_or_date_is_left_to_the_own_answer(calls):
-    _ask(interval="2m")
-    _ask(date="21-12-2026")
-    assert calls["stockmojo"] == []
-    assert calls["own"] == 2
+def test_bad_interval_or_date_is_refused_with_what_to_choose(calls):
+    ok, body, status = _ask(interval="2m")
+    assert (ok, status) == (False, 503) and "timeframe" in body["message"]
+    ok, body, status = _ask(date="21-12-2026")
+    assert (ok, status) == (False, 503) and body["message"] == "Choose a valid date and expiry."
+    assert calls["stockmojo"] == [] and calls["own"] == 0
 
 
-def test_past_day_is_kept_apart_from_the_own_result(calls):
-    calls["answer"] = sm.StockMojoUnavailable("StockMojo could not be reached.")
-    own = _ask(date="2026-12-18")[1]
-    assert own["data"]["source"] == "own" and calls["own"] == 1
-    # StockMojo answers later: its lines are served, not the own result kept for that day.
-    calls["answer"] = _lines()
+def test_past_day_is_kept_and_served_again_without_asking(calls):
     first = _ask(date="2026-12-18")[1]
     assert first["data"]["source"] == "stockmojo"
-    # And kept: asked again, nobody is asked.
     calls["answer"] = sm.StockMojoUnavailable("not asked again")
     again = _ask(date="2026-12-18")[1]
     assert again == first
-    assert len(calls["stockmojo"]) == 2 and calls["own"] == 1
+    assert len(calls["stockmojo"]) == 1 and calls["own"] == 0
     assert calls["stockmojo"][0][2] == date(2026, 12, 18)
+
+
+def test_a_refused_past_day_is_not_kept(calls):
+    calls["answer"] = sm.StockMojoUnavailable("StockMojo has no data for that day on your plan.")
+    assert _ask(date="2026-12-18")[2] == 503
+    calls["answer"] = _lines()
+    assert _ask(date="2026-12-18")[1]["data"]["source"] == "stockmojo"
 
 
 def test_fixed_strikes_choice_reaches_stockmojo(calls):

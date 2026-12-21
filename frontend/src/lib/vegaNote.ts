@@ -1,16 +1,15 @@
 import type { VegaAnalysisData } from '@/api/vega-analysis'
 
 /**
- * The sentence under the Vega Analysis chart: where the lines come from, how
- * they were worked out, and why StockMojo's data was not used when it was
- * asked for and could not be.
+ * The sentence under the Vega Analysis chart: where the lines come from and
+ * how they were worked out.
  */
 export function vegaNote(data: VegaAnalysisData, strikeList: string): string {
   const parts: string[] = []
   if (data.source === 'stockmojo') {
     const minute = data.data_time ? `, last minute ${data.data_time.slice(11, 16)}` : ''
     parts.push(
-      `Data from StockMojo${minute}: total vega change of calls and puts across the strikes around ATM, ${data.strike_mode === 'fixed' ? `fixed on the opening ATM (${data.atm})` : `re-centred on the latest ATM (${data.atm})`}, with the future as the price line.`
+      `Data from StockMojo${minute}: total vega change of calls and puts across the strikes around ATM, ${data.strike_mode === 'fixed' ? `fixed on the opening ATM (${data.atm})` : `re-centred on the latest ATM (${data.atm})`}, with StockMojo's ${data.price_label ?? 'Future'} as the price line.`
     )
   } else {
     if (data.method === 'stockmojo') {
@@ -33,6 +32,5 @@ export function vegaNote(data: VegaAnalysisData, strikeList: string): string {
     )
   }
   if (data.missing_legs.length > 0) parts.push(`No prices for ${data.missing_legs.join(', ')}.`)
-  if (data.source_note) parts.push(data.source_note)
   return parts.join(' ')
 }
