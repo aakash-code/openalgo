@@ -30,8 +30,14 @@ import {
 } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { fillHeight, useWindowHeight } from '@/hooks/useWindowHeight'
 import { type Baseline, decayLines, decayNumber, runningAverage } from '@/lib/premiumDecay'
 import { dataTimeLabel, expiryLabel } from '@/lib/stockmojoVega'
+
+const DESCRIPTION =
+  "The call and put premiums of the strikes around ATM added up, minute by minute, and how far each total has moved since the day began. A falling line is premium decaying. Read from StockMojo with your StockMojo login, exactly as StockMojo's Premium Decay page shows it."
+// The page around the two charts: app header, title, settings bar, chart headers and gaps.
+const PAGE_AROUND_CHARTS = 380
 
 const TIMEFRAMES = [
   { label: '1m', value: 1 },
@@ -325,6 +331,7 @@ export default function PremiumDecay() {
   const [low, high] = data?.range ?? [null, null]
   const strikeChoices = data?.strike_list ?? []
   const shownCentre = centre ?? data?.atm ?? null
+  const chartHeight = fillHeight(useWindowHeight(), PAGE_AROUND_CHARTS, 2, 300)
   // The session drawn; a refresh of it keeps the chart's zoom.
   const fitKey = data
     ? `${data.underlying}|${data.date}|${data.expiry}|${data.timeframe}|${data.strikes.join(',')}`
@@ -352,323 +359,305 @@ export default function PremiumDecay() {
   // ── Render ─────────────────────────────────────────────────────
 
   return (
-    <div className="container mx-auto max-w-7xl px-4 py-6">
+    <div className="w-full px-3 py-3">
       <Card>
-        <CardHeader className="pb-4">
-          <CardTitle className="text-xl font-semibold">Premium Decay</CardTitle>
-          <p className="text-sm text-muted-foreground">
-            The call and put premiums of the strikes around ATM added up, minute by minute, and how
-            far each total has moved since the day began. A falling line is premium decaying. Read
-            from StockMojo with your StockMojo login, exactly as StockMojo's Premium Decay page
-            shows it.
+        <CardHeader className="gap-0.5 px-4 pb-2 pt-3">
+          <CardTitle className="text-lg font-semibold">Premium Decay</CardTitle>
+          <p className="line-clamp-1 text-xs text-muted-foreground" title={DESCRIPTION}>
+            {DESCRIPTION}
           </p>
         </CardHeader>
-        <CardContent>
-          <div className="flex flex-col gap-4 lg:flex-row">
-            <section
-              aria-label="Premium decay settings"
-              className="flex w-full shrink-0 flex-col gap-4 rounded-lg border border-border/60 p-4 text-sm lg:w-[284px]"
-            >
-              <h3 className="font-semibold">Settings</h3>
+        <CardContent className="flex flex-col gap-3 px-4 pb-4">
+          <section
+            aria-label="Premium decay settings"
+            className="flex flex-wrap items-end gap-x-4 gap-y-2 rounded-lg border border-border/60 px-3 py-2 text-sm"
+          >
+            <h3 className="sr-only">Settings</h3>
 
+            <div className="flex items-center gap-1">
+              <Button
+                variant="outline"
+                size="sm"
+                aria-label="Previous underlying"
+                disabled={symbols.indexOf(underlying) <= 0}
+                onClick={() => step(-1)}
+              >
+                Prev
+              </Button>
+              <Popover open={pickerOpen} onOpenChange={setPickerOpen}>
+                <PopoverTrigger asChild>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    role="combobox"
+                    aria-label="Underlying"
+                    aria-expanded={pickerOpen}
+                    className="w-[130px] justify-start font-semibold"
+                  >
+                    {underlying}
+                  </Button>
+                </PopoverTrigger>
+                <PopoverContent className="w-[220px] p-0" align="start">
+                  <Command>
+                    <CommandInput placeholder="Search underlying..." />
+                    <CommandList>
+                      <CommandEmpty>No underlying found</CommandEmpty>
+                      <CommandGroup>
+                        {symbols.map((s) => (
+                          <CommandItem
+                            key={s}
+                            value={s}
+                            onSelect={() => {
+                              chooseUnderlying(s)
+                              setPickerOpen(false)
+                            }}
+                          >
+                            {s}
+                          </CommandItem>
+                        ))}
+                      </CommandGroup>
+                    </CommandList>
+                  </Command>
+                </PopoverContent>
+              </Popover>
+              <Button
+                variant="outline"
+                size="sm"
+                aria-label="Next underlying"
+                disabled={symbols.indexOf(underlying) >= symbols.length - 1}
+                onClick={() => step(1)}
+              >
+                Next
+              </Button>
+            </div>
+
+            <Tabs value={live ? 'live' : 'historical'} onValueChange={chooseMode}>
+              <TabsList>
+                <TabsTrigger value="live">Live</TabsTrigger>
+                <TabsTrigger value="historical">Historical</TabsTrigger>
+              </TabsList>
+            </Tabs>
+
+            {!live && (
               <div className="flex items-center gap-1">
                 <Button
                   variant="outline"
                   size="sm"
-                  aria-label="Previous underlying"
-                  disabled={symbols.indexOf(underlying) <= 0}
-                  onClick={() => step(-1)}
+                  aria-label="Previous trading day"
+                  disabled={!calendar?.prev_day}
+                  onClick={() => calendar?.prev_day && setDate(calendar.prev_day)}
                 >
                   Prev
                 </Button>
-                <Popover open={pickerOpen} onOpenChange={setPickerOpen}>
-                  <PopoverTrigger asChild>
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      role="combobox"
-                      aria-label="Underlying"
-                      aria-expanded={pickerOpen}
-                      className="flex-1 justify-start font-semibold"
-                    >
-                      {underlying}
-                    </Button>
-                  </PopoverTrigger>
-                  <PopoverContent className="w-[220px] p-0">
-                    <Command>
-                      <CommandInput placeholder="Search underlying..." />
-                      <CommandList>
-                        <CommandEmpty>No underlying found</CommandEmpty>
-                        <CommandGroup>
-                          {symbols.map((s) => (
-                            <CommandItem
-                              key={s}
-                              value={s}
-                              onSelect={() => {
-                                chooseUnderlying(s)
-                                setPickerOpen(false)
-                              }}
-                            >
-                              {s}
-                            </CommandItem>
-                          ))}
-                        </CommandGroup>
-                      </CommandList>
-                    </Command>
-                  </PopoverContent>
-                </Popover>
+                <Input
+                  type="date"
+                  aria-label="Session date"
+                  className="h-8 w-[140px]"
+                  value={date}
+                  min={calendar?.first_day ?? undefined}
+                  max={latestDay ?? todayIst()}
+                  onChange={(e) => e.target.value && setDate(e.target.value)}
+                />
                 <Button
                   variant="outline"
                   size="sm"
-                  aria-label="Next underlying"
-                  disabled={symbols.indexOf(underlying) >= symbols.length - 1}
-                  onClick={() => step(1)}
+                  aria-label="Next trading day"
+                  disabled={!calendar?.next_day}
+                  onClick={() => calendar?.next_day && setDate(calendar.next_day)}
                 >
                   Next
                 </Button>
               </div>
+            )}
 
-              <Tabs value={live ? 'live' : 'historical'} onValueChange={chooseMode}>
-                <TabsList className="w-full">
-                  <TabsTrigger value="live" className="flex-1">
-                    Live
-                  </TabsTrigger>
-                  <TabsTrigger value="historical" className="flex-1">
-                    Historical
-                  </TabsTrigger>
-                </TabsList>
-              </Tabs>
+            <label className="flex items-center gap-2">
+              <span className="text-xs font-medium text-muted-foreground">Expiry</span>
+              <Select
+                value={expiry}
+                onValueChange={(e) => {
+                  setCentre(null)
+                  setPick({ key: calKey, expiry: e })
+                }}
+              >
+                <SelectTrigger className="h-8 w-[170px]" aria-label="Expiry">
+                  <SelectValue placeholder="Expiry" />
+                </SelectTrigger>
+                <SelectContent>
+                  {(calendar?.expiries ?? []).map((e, i) => (
+                    <SelectItem key={e} value={e}>
+                      {expiryLabel(e, calendar?.days_to_expiry[i] ?? 0)}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </label>
 
-              {!live && (
-                <div className="flex flex-col gap-1.5">
-                  <span className="text-xs font-medium text-muted-foreground">Date</span>
-                  <div className="flex items-center gap-1">
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      aria-label="Previous trading day"
-                      disabled={!calendar?.prev_day}
-                      onClick={() => calendar?.prev_day && setDate(calendar.prev_day)}
-                    >
-                      Prev
-                    </Button>
-                    <Input
-                      type="date"
-                      aria-label="Session date"
-                      className="h-8 flex-1"
-                      value={date}
-                      min={calendar?.first_day ?? undefined}
-                      max={latestDay ?? todayIst()}
-                      onChange={(e) => e.target.value && setDate(e.target.value)}
-                    />
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      aria-label="Next trading day"
-                      disabled={!calendar?.next_day}
-                      onClick={() => calendar?.next_day && setDate(calendar.next_day)}
-                    >
-                      Next
-                    </Button>
-                  </div>
-                </div>
-              )}
+            <label className="flex items-center gap-2">
+              <span className="text-xs font-medium text-muted-foreground">Time</span>
+              <Select value={String(timeframe)} onValueChange={(v) => setTimeframe(Number(v))}>
+                <SelectTrigger className="h-8 w-[68px]" aria-label="Time">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {TIMEFRAMES.map((t) => (
+                    <SelectItem key={t.value} value={String(t.value)}>
+                      {t.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </label>
 
-              <div className="flex gap-2">
-                <div className="flex min-w-0 flex-1 flex-col gap-1.5">
-                  <span className="text-xs font-medium text-muted-foreground">Expiry</span>
-                  <Select
-                    value={expiry}
-                    onValueChange={(e) => {
-                      setCentre(null)
-                      setPick({ key: calKey, expiry: e })
-                    }}
-                  >
-                    <SelectTrigger aria-label="Expiry">
-                      <SelectValue placeholder="Expiry" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {(calendar?.expiries ?? []).map((e, i) => (
-                        <SelectItem key={e} value={e}>
-                          {expiryLabel(e, calendar?.days_to_expiry[i] ?? 0)}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
-                <div className="flex w-[68px] flex-col gap-1.5">
-                  <span className="text-xs font-medium text-muted-foreground">Time</span>
-                  <Select value={String(timeframe)} onValueChange={(v) => setTimeframe(Number(v))}>
-                    <SelectTrigger aria-label="Time">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {TIMEFRAMES.map((t) => (
-                        <SelectItem key={t.value} value={String(t.value)}>
-                          {t.label}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
-              </div>
+            <Tabs value={selection} onValueChange={(v) => chooseSelection(v as Selection)}>
+              <TabsList>
+                <TabsTrigger value="atm_range">ATM ± range</TabsTrigger>
+                <TabsTrigger value="fixed_range">Fixed strike</TabsTrigger>
+              </TabsList>
+            </Tabs>
 
-              <div className="flex flex-col gap-2 rounded-lg border border-border/60 p-3">
-                <Tabs value={selection} onValueChange={(v) => chooseSelection(v as Selection)}>
-                  <TabsList className="w-full">
-                    <TabsTrigger value="atm_range" className="flex-1">
-                      ATM ± range
+            {selection === 'fixed_range' && (
+              <label className="flex items-center gap-2">
+                <span className="text-xs font-medium text-muted-foreground">Center strike</span>
+                <Select
+                  value={shownCentre == null ? '' : String(shownCentre)}
+                  onValueChange={(v) => setCentre(Number(v))}
+                >
+                  <SelectTrigger className="h-8 w-[100px]" aria-label="Center strike">
+                    <SelectValue placeholder="Strike" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {strikeChoices.map((s) => (
+                      <SelectItem key={s} value={String(s)}>
+                        {decayNumber(s)}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </label>
+            )}
+
+            <label className="flex items-center gap-2">
+              <span className="text-xs font-medium text-muted-foreground">Strikes either side</span>
+              <Select value={String(width)} onValueChange={(v) => setWidth(Number(v))}>
+                <SelectTrigger className="h-8 w-[72px]" aria-label="Strike range">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {RANGES.map((r) => (
+                    <SelectItem key={r} value={String(r)}>
+                      {rangeLabel(r)}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </label>
+
+            <span className="flex items-center gap-2">
+              <span className="text-xs font-medium text-muted-foreground">Range</span>
+              <span className="rounded bg-muted px-1.5 py-0.5 text-xs tabular-nums">
+                {low != null && high != null ? `${decayNumber(low)} - ${decayNumber(high)}` : '--'}
+              </span>
+            </span>
+          </section>
+
+          <div className="flex min-w-0 flex-col gap-3">
+            <section
+              aria-label="Premium decay chart"
+              className="rounded-lg border border-border/60"
+            >
+              <div className="flex flex-wrap items-center gap-3 border-b border-border/60 px-3 py-2 text-sm">
+                <span className="font-semibold">Premium Decay</span>
+                <Tabs value={baseline} onValueChange={(v) => setBaseline(v as Baseline)}>
+                  <TabsList>
+                    <TabsTrigger value="minc" title="Change from first 1-min candle close">
+                      1m Close
                     </TabsTrigger>
-                    <TabsTrigger value="fixed_range" className="flex-1">
-                      Fixed strike
+                    <TabsTrigger value="do" title="Change from day open">
+                      Day Open
                     </TabsTrigger>
                   </TabsList>
                 </Tabs>
-                <div className="flex items-center justify-between text-xs">
-                  <span className="text-muted-foreground">Strikes either side</span>
-                  <Select value={String(width)} onValueChange={(v) => setWidth(Number(v))}>
-                    <SelectTrigger className="h-7 w-[72px]" aria-label="Strike range">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {RANGES.map((r) => (
-                        <SelectItem key={r} value={String(r)}>
-                          {rangeLabel(r)}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
-                {selection === 'fixed_range' && (
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="text-muted-foreground">Center strike</span>
-                    <Select
-                      value={shownCentre == null ? '' : String(shownCentre)}
-                      onValueChange={(v) => setCentre(Number(v))}
-                    >
-                      <SelectTrigger className="h-7 w-[96px]" aria-label="Center strike">
-                        <SelectValue placeholder="Strike" />
-                      </SelectTrigger>
-                      <SelectContent>
-                        {strikeChoices.map((s) => (
-                          <SelectItem key={s} value={String(s)}>
-                            {decayNumber(s)}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                  </div>
-                )}
-                <div className="flex items-center justify-between text-xs">
-                  <span className="text-muted-foreground">Range</span>
-                  <span className="rounded bg-muted px-1.5 py-0.5 tabular-nums">
-                    {low != null && high != null
-                      ? `${decayNumber(low)} - ${decayNumber(high)}`
-                      : '--'}
+                {data?.spot != null && (
+                  <span className="text-xs text-muted-foreground">
+                    Spot{' '}
+                    <span className="font-semibold text-foreground">{decayNumber(data.spot)}</span>
                   </span>
-                </div>
+                )}
+                <label className="ml-auto flex items-center gap-2 text-sm font-medium">
+                  Running Avg
+                  <Switch
+                    checked={runningAvg}
+                    onCheckedChange={setRunningAvg}
+                    aria-label="Running Avg"
+                  />
+                </label>
+                {stamp && (
+                  <span
+                    className="flex items-center gap-1.5 text-muted-foreground tabular-nums"
+                    title={`Last updated: ${stamp}`}
+                  >
+                    <span
+                      aria-hidden="true"
+                      className="inline-block h-2 w-2 rounded-full bg-red-500"
+                    />
+                    {stamp}
+                  </span>
+                )}
+                {loading && <span className="text-xs text-muted-foreground">Loading...</span>}
+                {refreshError && (
+                  <span className="text-xs text-amber-600 dark:text-amber-400">
+                    Last refresh failed: {refreshError}
+                  </span>
+                )}
               </div>
+              <div className="flex flex-wrap gap-4 px-3 py-1.5 text-xs tabular-nums">
+                <span>
+                  Future <b>{decayNumber(last(lines?.future) ?? null)}</b>
+                </span>
+                <span style={{ color: COLORS.call }}>
+                  CE Change <b>{decayNumber(last(lines?.callChange) ?? null)}</b>
+                </span>
+                <span style={{ color: COLORS.put }}>
+                  PE Change <b>{decayNumber(last(lines?.putChange) ?? null)}</b>
+                </span>
+              </div>
+              <DecayChart
+                fitKey={fitKey}
+                ariaLabel="Premium decay change chart"
+                time={time}
+                lines={changeSpecs}
+                message={message}
+                height={chartHeight}
+              />
             </section>
 
-            <div className="flex min-w-0 flex-1 flex-col gap-4">
-              <section
-                aria-label="Premium decay chart"
-                className="rounded-lg border border-border/60"
-              >
-                <div className="flex flex-wrap items-center gap-3 border-b border-border/60 px-3 py-2 text-sm">
-                  <span className="font-semibold">Premium Decay</span>
-                  <Tabs value={baseline} onValueChange={(v) => setBaseline(v as Baseline)}>
-                    <TabsList>
-                      <TabsTrigger value="minc" title="Change from first 1-min candle close">
-                        1m Close
-                      </TabsTrigger>
-                      <TabsTrigger value="do" title="Change from day open">
-                        Day Open
-                      </TabsTrigger>
-                    </TabsList>
-                  </Tabs>
-                  {data?.spot != null && (
-                    <span className="text-xs text-muted-foreground">
-                      Spot{' '}
-                      <span className="font-semibold text-foreground">
-                        {decayNumber(data.spot)}
-                      </span>
-                    </span>
-                  )}
-                  <label className="ml-auto flex items-center gap-2 text-sm font-medium">
-                    Running Avg
-                    <Switch
-                      checked={runningAvg}
-                      onCheckedChange={setRunningAvg}
-                      aria-label="Running Avg"
-                    />
-                  </label>
-                  {stamp && (
-                    <span
-                      className="flex items-center gap-1.5 text-muted-foreground tabular-nums"
-                      title={`Last updated: ${stamp}`}
-                    >
-                      <span
-                        aria-hidden="true"
-                        className="inline-block h-2 w-2 rounded-full bg-red-500"
-                      />
-                      {stamp}
-                    </span>
-                  )}
-                  {loading && <span className="text-xs text-muted-foreground">Loading...</span>}
-                  {refreshError && (
-                    <span className="text-xs text-amber-600 dark:text-amber-400">
-                      Last refresh failed: {refreshError}
-                    </span>
-                  )}
-                </div>
-                <div className="flex flex-wrap gap-4 px-3 py-1.5 text-xs tabular-nums">
-                  <span>
-                    Future <b>{decayNumber(last(lines?.future) ?? null)}</b>
-                  </span>
-                  <span style={{ color: COLORS.call }}>
-                    CE Change <b>{decayNumber(last(lines?.callChange) ?? null)}</b>
-                  </span>
-                  <span style={{ color: COLORS.put }}>
-                    PE Change <b>{decayNumber(last(lines?.putChange) ?? null)}</b>
-                  </span>
-                </div>
-                <DecayChart
-                  fitKey={fitKey}
-                  ariaLabel="Premium decay change chart"
-                  time={time}
-                  lines={changeSpecs}
-                  message={message}
-                />
-              </section>
-
-              <section
-                aria-label="Call vs put premium chart"
-                className="rounded-lg border border-border/60"
-              >
-                <div className="border-b border-border/60 px-3 py-2 text-sm font-semibold">
-                  Call vs Put Premium
-                </div>
-                <div className="flex flex-wrap gap-4 px-3 py-1.5 text-xs tabular-nums">
-                  <span>
-                    Future <b>{decayNumber(last(lines?.future) ?? null)}</b>
-                  </span>
-                  <span style={{ color: COLORS.call }}>
-                    CE <b>{decayNumber(last(lines?.call) ?? null)}</b>
-                  </span>
-                  <span style={{ color: COLORS.put }}>
-                    PE <b>{decayNumber(last(lines?.put) ?? null)}</b>
-                  </span>
-                </div>
-                <DecayChart
-                  fitKey={fitKey}
-                  ariaLabel="Call vs put premium chart"
-                  time={time}
-                  lines={totalSpecs}
-                  message={message}
-                />
-              </section>
-            </div>
+            <section
+              aria-label="Call vs put premium chart"
+              className="rounded-lg border border-border/60"
+            >
+              <div className="border-b border-border/60 px-3 py-2 text-sm font-semibold">
+                Call vs Put Premium
+              </div>
+              <div className="flex flex-wrap gap-4 px-3 py-1.5 text-xs tabular-nums">
+                <span>
+                  Future <b>{decayNumber(last(lines?.future) ?? null)}</b>
+                </span>
+                <span style={{ color: COLORS.call }}>
+                  CE <b>{decayNumber(last(lines?.call) ?? null)}</b>
+                </span>
+                <span style={{ color: COLORS.put }}>
+                  PE <b>{decayNumber(last(lines?.put) ?? null)}</b>
+                </span>
+              </div>
+              <DecayChart
+                fitKey={fitKey}
+                ariaLabel="Call vs put premium chart"
+                time={time}
+                lines={totalSpecs}
+                message={message}
+                height={chartHeight}
+              />
+            </section>
           </div>
         </CardContent>
       </Card>

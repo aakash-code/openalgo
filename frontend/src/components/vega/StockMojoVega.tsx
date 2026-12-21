@@ -42,6 +42,7 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { fillHeight, useWindowHeight } from '@/hooks/useWindowHeight'
 import {
   apiExpiry,
   dataTimeLabel,
@@ -157,6 +158,9 @@ interface Props {
   underlying: string
 }
 
+// The page around the chart: app header, title, the two control bars, the chart's own header and gaps.
+const PAGE_AROUND_CHART = 300
+
 export default function StockMojoVega({ exchange, underlying }: Props) {
   const mode = useThemeStore((s) => s.mode)
   const appMode = useThemeStore((s) => s.appMode)
@@ -166,6 +170,7 @@ export default function StockMojoVega({ exchange, underlying }: Props) {
   const [timeframe, setTimeframe] = useState<string>('1m')
   const [strikeMode, setStrikeMode] = useState<StrikeMode>('auto')
   const [view, setView] = useState<View>(readView)
+  const chartHeight = fillHeight(useWindowHeight(), PAGE_AROUND_CHART, 1, 420)
   const [shown, setShown] = useState<Record<LineKey, boolean>>({
     future: true,
     call: true,
@@ -466,66 +471,56 @@ export default function StockMojoVega({ exchange, underlying }: Props) {
   ]
 
   return (
-    <div className="flex flex-col gap-4 lg:flex-row">
+    <div className="flex flex-col gap-3">
       <section
         aria-label="StockMojo vega settings"
-        className="flex w-full shrink-0 flex-col gap-4 rounded-lg border border-border/60 p-4 text-sm lg:w-[260px]"
+        className="flex flex-wrap items-center gap-x-4 gap-y-2 rounded-lg border border-border/60 px-3 py-2 text-sm"
       >
-        <h3 className="font-semibold">Settings</h3>
+        <h3 className="sr-only">Settings</h3>
 
-        <div className="flex flex-col gap-1.5">
-          <span className="text-xs font-medium text-muted-foreground">Select Mode</span>
-          <Tabs value={live ? 'live' : 'historical'} onValueChange={chooseMode}>
-            <TabsList className="w-full">
-              <TabsTrigger value="live" className="flex-1">
-                Live
-              </TabsTrigger>
-              <TabsTrigger value="historical" className="flex-1">
-                Historical
-              </TabsTrigger>
-            </TabsList>
-          </Tabs>
-        </div>
+        <Tabs value={live ? 'live' : 'historical'} onValueChange={chooseMode}>
+          <TabsList aria-label="Select Mode">
+            <TabsTrigger value="live">Live</TabsTrigger>
+            <TabsTrigger value="historical">Historical</TabsTrigger>
+          </TabsList>
+        </Tabs>
 
         {!live && (
-          <div className="flex flex-col gap-1.5">
-            <span className="text-xs font-medium text-muted-foreground">Date</span>
-            <div className="flex items-center gap-1">
-              <Button
-                variant="outline"
-                size="sm"
-                aria-label="Previous trading day"
-                disabled={!calendar?.prev_day}
-                onClick={() => calendar?.prev_day && setDate(calendar.prev_day)}
-              >
-                Prev
-              </Button>
-              <Input
-                type="date"
-                aria-label="Session date"
-                className="h-8 flex-1"
-                value={date}
-                min={calendar?.first_day ?? undefined}
-                max={latestDay ?? todayIst()}
-                onChange={(e) => e.target.value && setDate(e.target.value)}
-              />
-              <Button
-                variant="outline"
-                size="sm"
-                aria-label="Next trading day"
-                disabled={!calendar?.next_day}
-                onClick={() => calendar?.next_day && setDate(calendar.next_day)}
-              >
-                Next
-              </Button>
-            </div>
+          <div className="flex items-center gap-1">
+            <Button
+              variant="outline"
+              size="sm"
+              aria-label="Previous trading day"
+              disabled={!calendar?.prev_day}
+              onClick={() => calendar?.prev_day && setDate(calendar.prev_day)}
+            >
+              Prev
+            </Button>
+            <Input
+              type="date"
+              aria-label="Session date"
+              className="h-8 w-[140px]"
+              value={date}
+              min={calendar?.first_day ?? undefined}
+              max={latestDay ?? todayIst()}
+              onChange={(e) => e.target.value && setDate(e.target.value)}
+            />
+            <Button
+              variant="outline"
+              size="sm"
+              aria-label="Next trading day"
+              disabled={!calendar?.next_day}
+              onClick={() => calendar?.next_day && setDate(calendar.next_day)}
+            >
+              Next
+            </Button>
           </div>
         )}
 
-        <div className="flex flex-col gap-1.5">
+        <label className="flex items-center gap-2">
           <span className="text-xs font-medium text-muted-foreground">Expiry</span>
           <Select value={expiry} onValueChange={(e) => setPick({ key: calKey, expiry: e })}>
-            <SelectTrigger aria-label="Expiry">
+            <SelectTrigger className="h-8 w-[170px]" aria-label="Expiry">
               <SelectValue placeholder="Expiry" />
             </SelectTrigger>
             <SelectContent>
@@ -536,56 +531,43 @@ export default function StockMojoVega({ exchange, underlying }: Props) {
               ))}
             </SelectContent>
           </Select>
-        </div>
+        </label>
 
-        <div className="flex flex-col gap-1.5">
-          <span className="text-xs font-medium text-muted-foreground">Timeframe</span>
-          <Tabs value={timeframe} onValueChange={setTimeframe}>
-            <TabsList className="w-full">
-              {TIMEFRAMES.map((t) => (
-                <TabsTrigger key={t} value={t} className="flex-1">
-                  {t}
-                </TabsTrigger>
-              ))}
-            </TabsList>
-          </Tabs>
-        </div>
+        <Tabs value={timeframe} onValueChange={setTimeframe}>
+          <TabsList aria-label="Timeframe">
+            {TIMEFRAMES.map((t) => (
+              <TabsTrigger key={t} value={t}>
+                {t}
+              </TabsTrigger>
+            ))}
+          </TabsList>
+        </Tabs>
 
-        <div className="flex flex-col gap-1.5">
-          <span className="text-xs font-medium text-muted-foreground">View</span>
-          <Tabs value={view} onValueChange={(v) => setView(v as View)}>
-            <TabsList className="w-full">
-              <TabsTrigger value="chart" className="flex-1">
-                Chart
-              </TabsTrigger>
-              <TabsTrigger value="table" className="flex-1">
-                Chart + Table
-              </TabsTrigger>
-            </TabsList>
-          </Tabs>
-        </div>
+        <Tabs value={view} onValueChange={(v) => setView(v as View)}>
+          <TabsList aria-label="View">
+            <TabsTrigger value="chart">Chart</TabsTrigger>
+            <TabsTrigger value="table">Chart + Table</TabsTrigger>
+          </TabsList>
+        </Tabs>
 
-        <div className="flex flex-col gap-1.5">
-          <span className="text-xs font-medium text-muted-foreground">Strike</span>
-          <Tabs value={strikeMode} onValueChange={(v) => setStrikeMode(v as StrikeMode)}>
-            <TabsList className="w-full">
-              <TabsTrigger value="auto" className="flex-1">
-                Auto
-              </TabsTrigger>
-              <TabsTrigger value="fixed" className="flex-1">
-                Fixed
-              </TabsTrigger>
-            </TabsList>
-          </Tabs>
-          <p className="text-xs text-muted-foreground">
-            {strikeMode === 'fixed'
-              ? "Strikes locked to the day's first-minute ATM"
-              : 'Strikes re-centre on the latest-minute ATM'}
-          </p>
-        </div>
+        <Tabs value={strikeMode} onValueChange={(v) => setStrikeMode(v as StrikeMode)}>
+          <TabsList aria-label="Strike">
+            <TabsTrigger value="auto" title="Strikes re-centre on the latest-minute ATM">
+              Auto
+            </TabsTrigger>
+            <TabsTrigger value="fixed" title="Strikes locked to the day's first-minute ATM">
+              Fixed
+            </TabsTrigger>
+          </TabsList>
+        </Tabs>
+        <span className="text-xs text-muted-foreground">
+          {strikeMode === 'fixed'
+            ? "Strikes locked to the day's first-minute ATM"
+            : 'Strikes re-centre on the latest-minute ATM'}
+        </span>
       </section>
 
-      <section aria-label="StockMojo vega chart" className="min-w-0 flex-1">
+      <section aria-label="StockMojo vega chart" className="min-w-0">
         <div className="mb-2 flex flex-wrap items-center gap-2 text-sm">
           <span className="font-semibold">Vega Analysis</span>
           {live && stamp && (
@@ -605,7 +587,10 @@ export default function StockMojoVega({ exchange, underlying }: Props) {
           )}
         </div>
 
-        <div className="relative w-full rounded-lg border border-border/50" style={{ height: 600 }}>
+        <div
+          className="relative w-full rounded-lg border border-border/50"
+          style={{ height: chartHeight }}
+        >
           <div ref={hostRef} className="absolute inset-0" />
           <div
             className="absolute left-0 top-0 z-10 flex flex-wrap rounded-md border border-border bg-background p-px text-xs shadow-sm"

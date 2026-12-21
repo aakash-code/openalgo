@@ -54,6 +54,7 @@ import {
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import StockMojoVega from '@/components/vega/StockMojoVega'
 import { useSupportedExchanges } from '@/hooks/useSupportedExchanges'
+import { fillHeight, useWindowHeight } from '@/hooks/useWindowHeight'
 import { serverSentence } from '@/lib/serverSentence'
 import { buildChartTheme } from '@/lib/trading/chartTheme'
 import { vegaNote } from '@/lib/vegaNote'
@@ -125,6 +126,9 @@ function sideStyle(color: string, base: number) {
   }
 }
 
+const VEGA_DESCRIPTION =
+  "Call and put vega of the strikes around ATM through the session. StockMojo shows StockMojo's own lines, exactly as its page does; Vega impact is the premium move caused by implied volatility alone since the open; Vega level is the window's total vega. A widening gap between the lines is the market pricing calls and puts differently."
+
 export default function VegaAnalysis() {
   const mode = useThemeStore((s) => s.mode)
   const appMode = useThemeStore((s) => s.appMode)
@@ -135,6 +139,8 @@ export default function VegaAnalysis() {
     defaultUnderlyings[defaultToolsFnoExchange] || []
   )
   const [underlyingOpen, setUnderlyingOpen] = useState(false)
+  // The own calculation keeps a summary row above its chart, so it reserves a little more.
+  const ownChartHeight = fillHeight(useWindowHeight(), 340, 1, 420)
   const [underlying, setUnderlying] = useState(
     defaultUnderlyings[defaultToolsFnoExchange]?.[0] || ''
   )
@@ -474,18 +480,15 @@ export default function VegaAnalysis() {
   // ── Render ─────────────────────────────────────────────────────
 
   return (
-    <div className="container mx-auto px-4 py-6 max-w-7xl">
+    <div className="w-full px-3 py-3">
       <Card>
-        <CardHeader className="pb-4">
-          <CardTitle className="text-xl font-semibold">Vega Analysis</CardTitle>
-          <p className="text-sm text-muted-foreground">
-            Call and put vega of the strikes around ATM through the session. StockMojo shows
-            StockMojo's own lines, exactly as its page does; Vega impact is the premium move caused
-            by implied volatility alone since the open; Vega level is the window's total vega. A
-            widening gap between the lines is the market pricing calls and puts differently.
+        <CardHeader className="gap-0.5 px-4 pb-2 pt-3">
+          <CardTitle className="text-lg font-semibold">Vega Analysis</CardTitle>
+          <p className="line-clamp-1 text-xs text-muted-foreground" title={VEGA_DESCRIPTION}>
+            {VEGA_DESCRIPTION}
           </p>
         </CardHeader>
-        <CardContent>
+        <CardContent className="px-4 pb-4">
           <div className="flex flex-wrap items-center gap-3 mb-3">
             <Select value={exchange} onValueChange={setExchange}>
               <SelectTrigger className="w-[100px]" aria-label="Exchange">
@@ -734,7 +737,7 @@ export default function VegaAnalysis() {
               <div
                 ref={hostRef}
                 className="relative w-full rounded-lg border border-border/50"
-                style={{ height: 460 }}
+                style={{ height: ownChartHeight }}
               />
 
               {data && (
