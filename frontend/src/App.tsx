@@ -79,6 +79,7 @@ const Tools = lazy(() => import('@/pages/Tools'))
 const OptionChain = lazy(() => import('@/pages/OptionChain'))
 const IVChart = lazy(() => import('@/pages/IVChart'))
 const VegaAnalysis = lazy(() => import('@/pages/VegaAnalysis'))
+const PremiumDecay = lazy(() => import('@/pages/PremiumDecay'))
 const Simulator = lazy(() => import('@/pages/Simulator'))
 const Scalping = lazy(() => import('@/pages/Scalping'))
 const OITracker = lazy(() => import('@/pages/OITracker'))
@@ -263,6 +264,7 @@ function App() {
                 <Route path="/optionchain" element={<OptionChain />} />
                 <Route path="/ivchart" element={<IVChart />} />
                 <Route path="/vegaanalysis" element={<VegaAnalysis />} />
+                <Route path="/premiumdecay" element={<PremiumDecay />} />
                 <Route path="/simulator" element={<Simulator />} />
                 <Route path="/oitracker" element={<OITracker />} />
                 <Route path="/oirange" element={<OIRange />} />

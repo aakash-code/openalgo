@@ -56,6 +56,12 @@ export const tools: Tool[] = [
     href: '/vegaanalysis',
   },
   {
+    title: 'Premium Decay',
+    description:
+      'Call and put premiums of the strikes around ATM added up minute by minute, and how far each has decayed since the open, read from StockMojo',
+    href: '/premiumdecay',
+  },
+  {
     title: 'Option Simulator',
     description:
       'Replay a past NIFTY day minute by minute and practise option trades on it, with slippage and charges. Nothing reaches a broker',

@@ -72,7 +72,7 @@ _past_cache: LockedTTLCache = LockedTTLCache(maxsize=512, ttl=6 * 3600)
 _past_refused: LockedTTLCache = LockedTTLCache(maxsize=512, ttl=3600)
 _fetch_locks = KeyedLocks(name="stockmojo-vega")
 _pace_lock = threading.Lock()
-_state: dict[str, float] = {"next_request_at": 0.0, "refused_until": 0.0}
+_state: dict[str, float] = {"next_request_at": 0.0, "refused_until": 0.0, "refused_login_at": 0.0}
 _warned_at: dict[str, float] = {}
 _warn_lock = threading.Lock()
 _WARN_REFUSED = (
@@ -117,6 +117,28 @@ def vega_source() -> str:
 
 def _auth_file() -> str:
     return os.getenv("STOCKMOJO_AUTH_FILE", "").strip() or _DEFAULT_AUTH_FILE
+
+
+def _login_saved_at() -> float:
+    """When the login file was last written; 0.0 when it is missing or unreadable."""
+    try:
+        return os.stat(_auth_file()).st_mtime
+    except OSError:
+        return 0.0
+
+
+def _paused_for_refusal() -> bool:
+    """True while a refused login holds back live requests.
+
+    A login saved after the refusal (the server's automatic StockMojo sign-in, or
+    one saved by hand) ends the pause at once, so the page does not wait it out.
+    """
+    if time.monotonic() >= _state["refused_until"]:
+        return False
+    if _login_saved_at() != _state["refused_login_at"]:
+        _state["refused_until"] = 0.0
+        return False
+    return True
 
 
 def _credentials() -> tuple[str, str]:
@@ -225,7 +247,7 @@ def _read_int(text: str) -> int | float:
 
 def _post_json(path: str, body: dict[str, Any], live: bool) -> Any:
     """POST with the saved login. Refusals and failures become StockMojoUnavailable."""
-    if live and time.monotonic() < _state["refused_until"]:
+    if live and _paused_for_refusal():
         raise StockMojoUnavailable(_REFUSED)
     access, session = _credentials()
     _wait_turn()
@@ -243,6 +265,7 @@ def _post_json(path: str, body: dict[str, Any], live: bool) -> Any:
     if response.status_code in (401, 403):
         if live:
             _state["refused_until"] = time.monotonic() + REFUSED_PAUSE_S
+            _state["refused_login_at"] = _login_saved_at()
             logger.warning("stockmojo: live request refused (%s); pausing", response.status_code)
             warn_once("refused", _WARN_REFUSED)
         raise StockMojoUnavailable(_REFUSED if live else _PAST_REFUSED)
@@ -290,6 +313,32 @@ def _open_on(by_day: Any) -> dict[str, dict[int, tuple[int, ...]]]:
     return out
 
 
+def _option_tokens(listed: Any) -> dict[tuple[int, int], dict[int, float]]:
+    """{"symbol:type:expiry:token": strike} as {(symbol id, expiry id): {token: strike}}."""
+    out: dict[tuple[int, int], dict[int, float]] = {}
+    for key, strike in listed.items() if isinstance(listed, dict) else []:
+        parts = str(key).split(":")
+        if len(parts) != 4:
+            continue
+        try:
+            sym_id, kind, exp_id, token = (int(p) for p in parts)
+            value = float(strike)
+        except (TypeError, ValueError):
+            continue
+        if kind in (3, 4):
+            out.setdefault((sym_id, exp_id), {})[token] = value
+    return out
+
+
+def _special_sessions(by_day: Any) -> dict[str, tuple[str, str]]:
+    """{"YYYY-MM-DD": [start, end]}: sessions outside the usual hours (Muhurat)."""
+    out: dict[str, tuple[str, str]] = {}
+    for day, bounds in by_day.items() if isinstance(by_day, dict) else []:
+        if isinstance(bounds, list) and len(bounds) == 2:
+            out[str(day)] = (str(bounds[0]), str(bounds[1]))
+    return out
+
+
 def parse_catalogue(symbols: Any, instruments: Any) -> dict[str, Any]:
     """StockMojo's symbol and expiry lists, as the vega page reads them.
 
@@ -297,14 +346,20 @@ def parse_catalogue(symbols: Any, instruments: Any) -> dict[str, Any]:
     listed now (the Live list). history: id -> {expiry id: date} for every
     expiry, expired ones included, and open_on: day -> id -> the expiry ids
     open that day (the Historical list). days: the trading days, oldest first.
-    ranges: id -> (first, last) day StockMojo has data for.
+    ranges: id -> (first, last) day StockMojo has data for. indices: the ids
+    StockMojo marks as an index. tokens: (id, expiry
+    id) -> {option token: strike} for the expiries listed now. sessions: the
+    days whose session is not the usual one, with their first and last minute.
     """
     symbols = symbols if isinstance(symbols, dict) else {}
     names: dict[str, int] = {}
     ranges: dict[int, tuple[str, str]] = {}
+    indices: set[int] = set()
     for row in symbols.get("g", []):
         if isinstance(row, list) and len(row) >= 3 and isinstance(row[0], int):
             names[str(row[2]).upper()] = row[0]
+            if len(row) >= 4 and row[3] is True:
+                indices.add(row[0])
             if len(row) >= 7:
                 ranges[row[0]] = (str(row[5]), str(row[6]))
     expiries: dict[int, dict[date, int]] = {}
@@ -328,6 +383,9 @@ def parse_catalogue(symbols: Any, instruments: Any) -> dict[str, Any]:
         "open_on": _open_on(symbols.get("h")),
         "days": days,
         "ranges": ranges,
+        "tokens": _option_tokens(instruments.get("q") if isinstance(instruments, dict) else None),
+        "sessions": _special_sessions(symbols.get("x")),
+        "indices": indices,
     }
 
 
@@ -345,6 +403,24 @@ def expiries_on(catalogue: dict[str, Any], sym_id: int, day: date | None) -> dic
         return {d: i for d, i in listed.items() if d >= day}
     dated = catalogue.get("history", {}).get(sym_id, {})
     return {dated[i]: i for i in ids if i in dated and dated[i] >= day}
+
+
+def catalogue() -> dict[str, Any]:
+    """StockMojo's symbol, expiry and option lists (see parse_catalogue), kept for hours.
+
+    Raises:
+        StockMojoUnavailable: the lists could not be loaded.
+    """
+    return _catalogue()
+
+
+def post(path: str, body: dict[str, Any], live: bool) -> Any:
+    """POST to StockMojo with the saved login, paced and paused like every vega request.
+
+    Raises:
+        StockMojoUnavailable: not connected, refused, or no answer.
+    """
+    return _post_json(path, body, live)
 
 
 def _catalogue() -> dict[str, Any]:
@@ -472,7 +548,7 @@ def calendar(underlying: str, day: date | None, today: date) -> dict[str, Any]:
     catalogue = _catalogue()
     sym_id = catalogue["names"].get(underlying.upper())
     if sym_id is None:
-        raise StockMojoUnavailable(f"StockMojo has no vega data for {underlying.upper()}.")
+        raise StockMojoUnavailable(f"StockMojo does not list {underlying.upper()}.")
     on = day or today
     expiries = sorted(expiries_on(catalogue, sym_id, day))
     first, last = catalogue.get("ranges", {}).get(sym_id, ("", ""))

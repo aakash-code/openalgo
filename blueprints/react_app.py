@@ -365,6 +365,12 @@ def react_vegaanalysis():
     return serve_react_app()
 
 
+# Premium Decay: StockMojo's call and put premium totals around ATM (fork)
+@react_bp.route("/premiumdecay")
+def react_premiumdecay():
+    return serve_react_app()
+
+
 # Option Simulator: replay a past NIFTY day and practise trades
 @react_bp.route("/simulator")
 def react_simulator():

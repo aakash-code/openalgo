@@ -5,6 +5,7 @@ records what it was sent and answers what each test gives it.
 """
 
 import json
+import os
 import math
 from datetime import date, datetime
 from typing import Any
@@ -104,7 +105,9 @@ def client(tmp_path, monkeypatch):
     monkeypatch.setattr(sm, "MIN_GAP_S", 0.0)
     for cache in (sm._catalogue_cache, sm._live_cache, sm._past_cache, sm._past_refused):
         cache.clear()
-    monkeypatch.setattr(sm, "_state", {"next_request_at": 0.0, "refused_until": 0.0})
+    monkeypatch.setattr(
+        sm, "_state", {"next_request_at": 0.0, "refused_until": 0.0, "refused_login_at": 0.0}
+    )
     monkeypatch.setattr(sm, "_send_telegram", lambda text: None)
     monkeypatch.setattr(sm, "_warned_at", {})
     fake = FakeClient()
@@ -270,6 +273,22 @@ def test_refused_past_day_is_remembered_for_that_day_only(client):
     # A refused past day does not stop live requests.
     sm.fetch_vega_day("RELIANCE", None, None, TODAY)
     assert len(client.vega_requests()) == 2
+
+
+def test_refused_login_pauses_until_a_new_login_is_saved(client):
+    client.answers = [(403, {"ok": False})]
+    with pytest.raises(sm.StockMojoUnavailable, match="refused"):
+        sm.fetch_vega_day("RELIANCE", None, None, TODAY)
+    # Paused: nothing is sent while the same login is saved.
+    with pytest.raises(sm.StockMojoUnavailable, match="refused"):
+        sm.fetch_vega_day("RELIANCE", None, None, TODAY)
+    assert len(client.vega_requests()) == 1
+    # A new login is saved (the server's automatic sign-in): the pause ends.
+    saved = os.stat(client.auth_path).st_mtime
+    os.utime(client.auth_path, (saved + 5, saved + 5))
+    client.answers = [(200, _answer())]
+    day = sm.fetch_vega_day("RELIANCE", None, None, TODAY)
+    assert len(client.vega_requests()) == 2 and day.atm == 1240
 
 
 def test_unknown_name_and_unlisted_expiry_send_nothing(client):
@@ -498,5 +517,5 @@ def test_calendar_keeps_to_the_days_stockmojo_has_for_that_name(client):
 
 
 def test_calendar_for_a_name_stockmojo_does_not_carry_says_so(client):
-    with pytest.raises(sm.StockMojoUnavailable, match="no vega data for TATAMOTORS"):
+    with pytest.raises(sm.StockMojoUnavailable, match="does not list TATAMOTORS"):
         sm.calendar("TATAMOTORS", None, TODAY)

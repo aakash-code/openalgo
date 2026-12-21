@@ -1034,7 +1034,10 @@ every number on it comes from the server endpoint `/vegaanalysis/api/data`.
   - When StockMojo cannot answer (no login, a plan that ended, a day outside
     the plan, a symbol or expiry it does not list, no answer in time), the
     chart shows why and nothing else is drawn in its place. A refused login
-    pauses StockMojo requests for 10 minutes.
+    pauses StockMojo requests for 10 minutes, or until a new login is saved
+    to the login file, whichever comes first. StockMojo allows one login at
+    a time, so a server can keep its own alive with a job that signs in
+    again with Google when the saved login is refused.
   - The chart study on /trading uses StockMojo's colours, shows the Put-Call
     Difference by default, refreshes every 30 s, and its table shows why when
     StockMojo cannot answer. Its Data row names StockMojo and its last minute.
@@ -1254,6 +1257,40 @@ so its numbers on this day would differ a little. The formula is the same.
 
 ---
 
+## Premium Decay (StockMojo)
+
+`/premiumdecay` shows StockMojo's Premium Decay page inside OpenAlgo, read
+with the same StockMojo login as the StockMojo method above
+(`db/stockmojo_auth.json`; it does not need `VEGA_SOURCE`). Every F&O stock
+and index StockMojo lists can be chosen.
+
+- **What it draws.** StockMojo adds up the call premiums and the put premiums
+  of the chosen strikes, minute by minute. The first chart (Premium Decay)
+  draws how far each total has moved since the day began (CE Change, PE
+  Change, shaded from zero), the second (Call vs Put Premium) the totals
+  themselves; both draw the future on the left scale. A falling line is
+  premium decaying.
+- **Baseline.** 1m Close measures from the first minute's close, Day Open
+  from the day's open; both come from StockMojo. Running Avg adds the
+  average of every value so far.
+- **Strikes, chosen as StockMojo's page chooses them.** ATM ± range (All, or
+  1 to 20 strikes either side) or a fixed centre strike ± range. ATM is the
+  strike nearest the centre price: the future of the chosen expiry, else a
+  synthetic future (the median of strike + call - put over the three strikes
+  whose call and put prices are closest, trusted within 5% of the nearest
+  future), else the nearest future, else the spot. Live reads the live option
+  chain and keeps the strikes it opened with on every 30 s refresh;
+  Historical reads the chain at the session's last minute (15:44 from 7 Dec
+  2026, 15:39 from 3 Aug 2026, 15:29 before) and asks for the strikes by
+  price. The Range shown is the lowest and highest strike taken.
+- **Timeframes.** 1m, 5m, 15m and 1h. Past 1m StockMojo sends a few days and
+  the chart shows all but the oldest, each day measured from its own
+  baseline, as StockMojo's page shows them.
+- **When StockMojo cannot answer** (no login, a plan that ended, a day outside
+  the plan, a name or expiry it does not list), both charts show why.
+- **Not copied:** StockMojo's Drawing mode (its drawing tools) and Custom
+  Strikes.
+
 ## 9. Using them together
 
 1. **Open:** watch Writer Flow for 15–30 minutes. Note the call ceiling and
@@ -1294,6 +1331,7 @@ and the weakening 26,000 wall was the obvious test.
 | Option Levels core | `services/oi_levels/core.py`, `services/oi_levels_service.py` |
 | OI Profile | `services/oi_profile_service.py`, `services/nse_oi_bhavcopy.py`, `blueprints/oiprofile.py` |
 | Vega Analysis | `services/vega_analysis_service.py`, `services/vega_warmup_service.py`, `blueprints/vegaanalysis.py` |
+| Premium Decay (StockMojo) | `services/stockmojo_premium_decay.py`, `blueprints/premiumdecay.py`, `frontend/src/pages/PremiumDecay.tsx`, `frontend/src/lib/premiumDecay.ts` |
 | Options store | `services/options_store_service.py`, `database/historify_db.py` |
 | Worked examples (this guide's pictures and numbers) | `scripts/oi_guide_examples.py`, output in `docs/images/oi-guide/` |
 | Chart indicators | `strategies/indicators/oi_profile_live.js`, `writer_flow_live.js` (Writer Flow, Totals, Trend, Option Levels), `confluence_levels.js`, `vega_window.js`, `ce_pe_vega.js` |
