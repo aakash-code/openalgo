@@ -5,6 +5,7 @@ records what it was sent and answers what each test gives it.
 """
 
 import json
+import math
 from datetime import date, datetime
 from typing import Any
 
@@ -81,6 +82,8 @@ class FakeClient:
             status, body = self.answers.pop(0)
         if isinstance(body, Exception):
             raise body
+        if isinstance(body, bytes):
+            return httpx.Response(status, content=body, request=httpx.Request(method, url))
         return httpx.Response(status, json=body, request=httpx.Request(method, url))
 
     def get(self, url, **kwargs):
@@ -194,6 +197,19 @@ def test_source_is_own_unless_asked_for(monkeypatch):
 
 
 # Requests ----------------------------------------------------------------------
+
+
+def test_a_bare_minus_zero_from_stockmojo_keeps_its_sign(client):
+    # StockMojo writes a value that rounded to zero from below as -0, and its page
+    # prints "-0.00"; read as a plain integer it would print "0.00".
+    raw = json.dumps(_answer(n=3)).replace('"pv": [-0.0, -0.2, -0.4]', '"pv": [-0, -0.2, 0]')
+    assert '"pv": [-0, -0.2, 0]' in raw
+    client.answers = [(200, raw.encode())]
+    day = sm.fetch_vega_day("RELIANCE", date(2026, 12, 29), None, TODAY)
+    assert math.copysign(1.0, day.put_change[0]) == -1.0
+    assert math.copysign(1.0, day.put_change[2]) == 1.0
+    assert day.put_change[1] == -0.2
+    assert day.atm == 1240
 
 
 def test_live_request_carries_the_login_and_is_shared_for_30_seconds(client):

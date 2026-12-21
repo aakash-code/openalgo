@@ -214,6 +214,15 @@ def _get_json(path: str) -> Any:
     return response.json()
 
 
+def _read_int(text: str) -> int | float:
+    """A JSON integer; StockMojo's bare "-0" stays a negative zero, as its page reads it.
+
+    Its page prints that value as "-0.00", so turning it into 0 would print "0.00".
+    """
+    value = int(text)
+    return -0.0 if value == 0 and text.startswith("-") else value
+
+
 def _post_json(path: str, body: dict[str, Any], live: bool) -> Any:
     """POST with the saved login. Refusals and failures become StockMojoUnavailable."""
     if live and time.monotonic() < _state["refused_until"]:
@@ -241,7 +250,7 @@ def _post_json(path: str, body: dict[str, Any], live: bool) -> Any:
         logger.warning("stockmojo: %s answered %s", path, response.status_code)
         raise StockMojoUnavailable("StockMojo could not answer just now.")
     try:
-        return response.json()
+        return json.loads(response.text, parse_int=_read_int)
     except ValueError as garbled:
         raise StockMojoUnavailable("StockMojo sent an answer OpenAlgo could not read.") from garbled
 
