@@ -15,6 +15,7 @@
 
 import type {
   ChartObjectSnapshot,
+  DataFeed,
   IndicatorBarSource,
   IndicatorInputCondition,
   IndicatorState,
@@ -111,6 +112,7 @@ import {
   storedComparisonMode,
 } from './comparisonScale'
 import { ExpressionFeed, isChartExpression, resolveLeg } from './expressionFeed'
+import { withFormulaBars } from './formulaBarsProvider'
 import {
   type IndicatorTemplateMode,
   planIndicatorTemplate,
@@ -2978,23 +2980,46 @@ export class TradingTerminal {
     // broker session, the same bar cache, and the same rule about never
     // serving a forming bar from it. Nothing about the key reaches a chart
     // setting, so a saved layout carries the study's symbol and no credential.
-    if (this.timeframes) this.chart.setBarsProvider(this.timeframes.provider)
+    // A study on a formula chart reads the formula through the feed the chart
+    // draws it from (fork: formulaBarsProvider.ts); everything else is as before.
+    const formulaFeed: DataFeed = {
+      getBars: (request) => {
+        const inner = this.timeframes?.feed ?? this.cachedBars ?? this.rest
+        const feed =
+          this.exprFeed ?? (inner ? new ExpressionFeed(inner, () => this.exprLegExchange) : null)
+        if (!feed) return Promise.reject(new Error('The chart has no history source yet.'))
+        return feed.getBars(request)
+      },
+    }
+    const isChartFormula = (symbol: string) =>
+      this.sym?.synthetic === true && this.sym.symbol === symbol
+    if (this.timeframes)
+      this.chart.setBarsProvider(
+        withFormulaBars(this.timeframes.provider, formulaFeed, nowSec, isChartFormula)
+      )
     else
-      this.chart.setBarsProvider(async (request) => {
-        const feed = this.timeframes?.feed ?? this.cachedBars ?? this.rest
-        if (!feed) return []
-        const bars = await feed.getBars({
-          symbol: request.symbol,
-          // An indicator naming only a symbol means "on this chart's exchange",
-          // which is the common case for a benchmark on the same venue.
-          exchange: request.exchange ?? this.sym?.exchange ?? '',
-          interval: request.interval,
-          from: request.from,
-          to: request.to,
-          signal: request.signal,
-        })
-        return bars
-      })
+      this.chart.setBarsProvider(
+        withFormulaBars(
+          async (request) => {
+            const feed = this.timeframes?.feed ?? this.cachedBars ?? this.rest
+            if (!feed) return []
+            const bars = await feed.getBars({
+              symbol: request.symbol,
+              // An indicator naming only a symbol means "on this chart's exchange",
+              // which is the common case for a benchmark on the same venue.
+              exchange: request.exchange ?? this.sym?.exchange ?? '',
+              interval: request.interval,
+              from: request.from,
+              to: request.to,
+              signal: request.signal,
+            })
+            return bars
+          },
+          formulaFeed,
+          nowSec,
+          isChartFormula
+        )
+      )
   }
 
   /** Safe link metadata for the active chart branding, if it supplies a destination. */
