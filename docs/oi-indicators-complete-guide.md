@@ -1008,6 +1008,26 @@ every number on it comes from the server endpoint `/vegaanalysis/api/data`.
     never recompute.
   - A warm-up at 09:16:30 preloads the day.
 - **Missing prices:** a leg's missing candle carries its last traded price.
+- **StockMojo data (optional):** with `VEGA_SOURCE=stockmojo_first` and a
+  StockMojo login saved on the server (`db/stockmojo_auth.json`), the
+  StockMojo reading is read from StockMojo itself for every F&O stock and NSE
+  or BSE index it lists: one request per underlying and day, no broker
+  history at all, under a second.
+  - Live lines are shared for 30 s, the refresh rate of StockMojo's own page.
+    Finished past days are saved apart from OpenAlgo's own result.
+  - When StockMojo cannot answer (no login, a plan that ended, a day outside
+    the plan, a symbol or expiry it does not list, no answer in time),
+    OpenAlgo's own calculation is shown and the note under the chart says
+    why. A refused login pauses StockMojo requests for 10 minutes.
+  - The page's note and the chart study's Data row name StockMojo and its
+    last minute; when OpenAlgo's own calculation is shown instead, the study's
+    hover tip says why. Fixed ATM and Auto ATM are passed to StockMojo as its
+    own two modes. The strike table and the level reading are OpenAlgo's own
+    and stay empty for StockMojo data.
+  - Telegram (when the bot is on and notifications are enabled): one warning
+    when StockMojo refuses the saved login or it has expired, and one when the
+    plan ends within a day; each kind at most every 6 hours.
+  - Commodities (MCX) always use OpenAlgo's own calculation.
 
 ### Formulas
 For every leg, at every candle:

@@ -21,7 +21,9 @@ first candle (fixed). The synthetic future (ATM strike + ATM call - ATM put)
 is returned alongside, as the price line.
 
 The maths below (`compute_vega_series`) performs no I/O; the fetch around it
-is the only part that talks to the broker.
+is the only part that talks to the broker. With VEGA_SOURCE=stockmojo_first
+the StockMojo reading comes from StockMojo's own data instead, with this
+calculation as the fallback.
 """
 
 from __future__ import annotations
@@ -55,6 +57,7 @@ from services.option_symbol_service import (
     get_available_strikes,
     get_option_exchange,
 )
+from services import stockmojo_service
 from services.quotes_service import get_multiquotes
 from services.strategy_chart_service import _resolve_trading_window
 from utils import broker_call_stats
@@ -547,7 +550,11 @@ def get_vega_analysis(
 ):
     """Vega Analysis for one session; a finished past day is computed once and kept.
 
-    See _build_vega_analysis for the arguments and the answer.
+    The StockMojo reading is read from StockMojo first when VEGA_SOURCE is
+    stockmojo_first (services/stockmojo_service.py); when StockMojo cannot
+    answer, this service's own calculation is returned with source "own" and
+    a source_note saying why. See _build_vega_analysis for the arguments and
+    the answer.
     """
     args = {
         "underlying": underlying,
@@ -566,15 +573,77 @@ def get_vega_analysis(
             past = datetime.strptime(str(date), "%Y-%m-%d").date() < datetime.now(IST).date()
         except ValueError:
             past = False
+    note = None
+    if str(method).lower() == "stockmojo" and stockmojo_service.vega_source() == "stockmojo_first":
+        answer, note = _stockmojo_vega(args, past)
+        if answer is not None:
+            return True, answer, 200
     path = _result_path(args) if past else None
     if path:
         kept = _load_result(path)
         if kept is not None:
-            return True, kept, 200
+            return True, _with_source(kept, note), 200
     ok, body, status = _build_vega_analysis(api_key=api_key, **args)
     if path and ok and status == 200:
         _keep_result(path, body)
+    if ok and status == 200:
+        body = _with_source(body, note)
     return ok, body, status
+
+
+def _with_source(body: dict, note: str | None) -> dict:
+    """Mark an answer as OpenAlgo's own calculation, with why StockMojo was not used."""
+    data = body.get("data")
+    if isinstance(data, dict):
+        data["source"] = "own"
+        if note:
+            data["source_note"] = f"{note} Showing OpenAlgo's own calculation."
+    return body
+
+
+def _stockmojo_vega(args: dict, past: bool) -> tuple[dict | None, str | None]:
+    """StockMojo's lines in this service's answer, or (None, why not) to fall back on.
+
+    A finished past day is kept on disk apart from OpenAlgo's own result for
+    the same day, so either can be served again without asking anyone.
+    """
+    if args["interval"] not in ALLOWED_INTERVALS:
+        return None, None
+    if str(args.get("exchange", "")).upper() in ("MCX", "CDS", "BCD"):
+        return None, None
+    try:
+        day = datetime.strptime(str(args["date"]), "%Y-%m-%d").date() if args["date"] else None
+        expiry = (
+            datetime.strptime(args["expiry_date"].strip().upper(), "%d%b%y").date()
+            if (args.get("expiry_date") or "").strip()
+            else None
+        )
+    except ValueError:
+        return None, None
+    path = _result_path({**args, "source": "stockmojo"}) if past else None
+    if path:
+        kept = _load_result(path)
+        if kept is not None:
+            return kept, None
+    try:
+        lines = stockmojo_service.fetch_vega_day(
+            args["underlying"],
+            expiry,
+            day,
+            datetime.now(IST).date(),
+            "fixed" if str(args.get("strike_mode")).lower() == "fixed" else "auto",
+        )
+        data = stockmojo_service.to_vega_data(lines, args["underlying"], args["interval"])
+    except stockmojo_service.StockMojoUnavailable as unavailable:
+        logger.info(f"stockmojo: own calculation for {args['underlying']}: {unavailable}")
+        return None, str(unavailable)
+    except Exception:
+        logger.exception("stockmojo: vega lines could not be used")
+        return None, "StockMojo's answer could not be used."
+    body = {"status": "success", "data": data}
+    if path:
+        _keep_result(path, body)
+    return body, None
 
 
 def _build_vega_analysis(

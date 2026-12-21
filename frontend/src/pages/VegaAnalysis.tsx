@@ -54,6 +54,7 @@ import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { useSupportedExchanges } from '@/hooks/useSupportedExchanges'
 import { serverSentence } from '@/lib/serverSentence'
 import { buildChartTheme } from '@/lib/trading/chartTheme'
+import { vegaNote } from '@/lib/vegaNote'
 import { type AppMode, type ThemeMode, useThemeStore } from '@/stores/themeStore'
 import { showToast } from '@/utils/toast'
 
@@ -451,7 +452,9 @@ export default function VegaAnalysis() {
   // spot and the future. The server paces them about three a second.
   const legsToFetch = metric === 'stockmojo' ? 34 : 2 * (2 * Number(windowSize) + 1) + 2
   const status = loading
-    ? `Fetching up to ${legsToFetch} price histories, about ${Math.ceil(legsToFetch * 0.36)} s the first time; repeat loads come from the cache.`
+    ? metric === 'stockmojo'
+      ? `Loading. If StockMojo's data is not available, up to ${legsToFetch} price histories are fetched instead, about ${Math.ceil(legsToFetch * 0.36)} s the first time.`
+      : `Fetching up to ${legsToFetch} price histories, about ${Math.ceil(legsToFetch * 0.36)} s the first time; repeat loads come from the cache.`
     : live && updatedAt
       ? `Updated ${new Date(updatedAt).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}, next in ${Math.max(0, Math.ceil((updatedAt + LIVE_REFRESH_MS - now) / 1000))} s`
       : null
@@ -698,7 +701,9 @@ export default function VegaAnalysis() {
                 </span>
               )}
               <span>
-                <span className="text-muted-foreground">Synthetic fut </span>
+                <span className="text-muted-foreground">
+                  {data.source === 'stockmojo' ? 'Future ' : 'Synthetic fut '}
+                </span>
                 {fmt(summary.fut)}
               </span>
               <span>
@@ -721,23 +726,10 @@ export default function VegaAnalysis() {
           />
 
           {data && (
-            <p className="mt-2 text-xs text-muted-foreground">
-              {data.method === 'stockmojo'
-                ? `StockMojo method: total vega of calls at ATM and the 15 strikes above, puts at ATM and the 15 below, minus the open, priced on the synthetic future at 0%. Calls ${data.call_strikes?.[0]}-${data.call_strikes?.[data.call_strikes.length - 1]}, puts ${data.put_strikes?.[0]}-${data.put_strikes?.[data.put_strikes.length - 1]}.`
-                : `Strikes ${strikeList}. Priced on ${
-                    data.priced_on === 'future'
-                      ? data.future_symbol
-                      : data.priced_on === 'synthetic'
-                        ? 'the synthetic future, which gives calls and puts the same IV'
-                        : `spot carried to expiry at ${(data.rate * 100).toFixed(1)}%`
-                  }.`}{' '}
-              Each leg's IV comes from its candle close, so a one-candle spike usually means the
-              option and the underlying last traded at different moments.
-              {data.missing_legs.length > 0 && ` No prices for ${data.missing_legs.join(', ')}.`}
-            </p>
+            <p className="mt-2 text-xs text-muted-foreground">{vegaNote(data, strikeList)}</p>
           )}
 
-          {showTable && data && (
+          {showTable && data && data.strike_table.length > 0 && (
             <div className="mt-4 overflow-x-auto">
               <Table>
                 <TableHeader>

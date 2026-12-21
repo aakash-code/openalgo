@@ -47,6 +47,12 @@ export interface VegaAnalysisData {
   avg_pe_vega: number | null
   strike_table: VegaStrikeRow[]
   missing_legs: string[]
+  /** Where the lines came from: StockMojo's own data, or OpenAlgo's calculation. */
+  source?: 'stockmojo' | 'own'
+  /** Why StockMojo's data was not used, when it was asked for and could not be. */
+  source_note?: string
+  /** StockMojo's last minute, "YYYY-MM-DD HH:MM:SS" IST. */
+  data_time?: string | null
 }
 
 export interface VegaAnalysisResponse {
