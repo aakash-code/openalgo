@@ -741,6 +741,10 @@ def get_vega_analysis(
         if answer is not None:
             return True, answer, 200
         return False, {"status": "error", "message": why}, 503
+    if not date and str(exchange).upper() in _NSE_BSE:
+        days = fno_calendar.last_days(datetime.now(IST))
+        if days:
+            return _last_session(args, days, api_key)
     own_key = args
     if str(method).lower() == "stockmojo":
         own_key = {**args, "rules": STOCKMOJO_RULES}
@@ -757,6 +761,23 @@ def get_vega_analysis(
     return ok, body, status
 
 
+def _last_session(args, days, api_key):
+    """The newest of `days` the broker has prices for, naming the one that is missing."""
+    name, last = args["underlying"], days[0]
+    refused = None
+    if not fno_calendar.known_missing(name, last):
+        answer = get_vega_analysis(**{**args, "date": last.isoformat()}, api_key=api_key)
+        if answer[2] != 503:
+            return answer
+        refused = answer
+    older = get_vega_analysis(**{**args, "date": days[1].isoformat()}, api_key=api_key)
+    if not older[0]:
+        return refused or older
+    fno_calendar.note_missing(name, last)
+    older[1]["data"]["missing_day"] = last.isoformat()
+    return older
+
+
 def _with_source(body: dict) -> dict:
     """Mark an answer as OpenAlgo's own calculation."""
     data = body.get("data")
@@ -765,6 +786,8 @@ def _with_source(body: dict) -> dict:
     return body
 
 
+# Where a live chart outside the session shows the last one.
+_NSE_BSE = frozenset({"NFO", "BFO", "NSE", "BSE", "NSE_INDEX", "BSE_INDEX"})
 # StockMojo carries no commodity or currency options.
 STOCKMOJO_UNCOVERED = ("MCX", "CDS", "BCD")
 
@@ -936,19 +959,6 @@ def _build_vega_analysis(
             )
         if day is None:
             day = df_spot.index[-1].date()
-            session_due = fno_calendar.live_session(datetime.now(IST))
-            if day < session_due < datetime.now(IST).date():
-                # Upstox has no candles of the last session for hours after midnight.
-                return (
-                    False,
-                    {
-                        "status": "error",
-                        "message": f"Your broker's prices for {session_due:%d %b %Y} are not "
-                        "available now. This can last until the morning. Choose Historical "
-                        f"to see {day:%d %b %Y}.",
-                    },
-                    503,
-                )
         df_spot = _one_day(df_spot, day)
         if df_spot is None:
             return (

@@ -34,6 +34,7 @@ import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { fillHeight, useWindowHeight } from '@/hooks/useWindowHeight'
 import { type Baseline, decayLines, decayNumber, runningAverage } from '@/lib/premiumDecay'
 import { dataTimeLabel, expiryLabel } from '@/lib/stockmojoVega'
+import { missingDayNote } from '@/lib/vegaNote'
 
 const DESCRIPTION =
   "The call and put premiums of the strikes around ATM added up, minute by minute, and how far each total has moved since the day began. A falling line is premium decaying. Worked out from your broker's one-minute prices, with the strikes chosen as StockMojo's Premium Decay page chooses them."
@@ -64,7 +65,11 @@ function reasonOf(error: unknown): string | null {
   const response = (error as { response?: { status?: number; data?: { message?: unknown } } })
     ?.response
   const message = response?.data?.message
-  if (response?.status && [400, 503].includes(response.status) && typeof message === 'string') {
+  if (
+    response?.status &&
+    [400, 404, 503].includes(response.status) &&
+    typeof message === 'string'
+  ) {
     return message
   }
   return null
@@ -339,7 +344,9 @@ export default function PremiumDecay() {
 
   const chooseMode = (next: string) => {
     const goingLive = next === 'live'
-    if (!goingLive && !date) setDate(latestDay ?? todayIst())
+    if (!goingLive && !date) {
+      setDate(data?.missing_day ? data.date : (latestDay ?? todayIst()))
+    }
     setLive(goingLive)
   }
   const chooseSelection = (next: Selection) => {
@@ -601,6 +608,11 @@ export default function PremiumDecay() {
                       className="inline-block h-2 w-2 rounded-full bg-red-500"
                     />
                     {stamp}
+                  </span>
+                )}
+                {data?.missing_day && (
+                  <span className="text-xs font-medium text-amber-600 dark:text-amber-400">
+                    {missingDayNote(data.missing_day, data.date)}
                   </span>
                 )}
                 {data?.unpriced && data.unpriced.length > 0 && (

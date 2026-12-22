@@ -213,6 +213,7 @@ def test_the_warm_up_skips_a_holiday_and_loads_a_trading_day(monkeypatch):
 def test_a_finished_past_day_is_computed_once_and_kept(tmp_path, monkeypatch):
     import services.vega_analysis_service as vas
 
+    monkeypatch.setattr(vas.fno_calendar, "last_days", lambda now: [])  # a session is on
     monkeypatch.setattr(vas, "RESULTS_DIR", str(tmp_path / "vega_results"))
     built = []
 

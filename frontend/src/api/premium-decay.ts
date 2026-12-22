@@ -30,6 +30,8 @@ export interface PremiumDecayData {
   spot: number | null
   /** OpenAlgo's own data: contracts with no price at the open, left out until they trade. */
   unpriced?: string[]
+  /** Live, when the last session has no prices yet: that day. `date` is the older one shown. */
+  missing_day?: string
 }
 
 export interface PremiumDecayRequest {

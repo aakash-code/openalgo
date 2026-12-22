@@ -183,6 +183,17 @@ describe('StockMojoVega', () => {
     )
   })
 
+  it('says which day is missing, and Historical opens on the day shown', async () => {
+    harness.getData.mockResolvedValue({
+      status: 'success',
+      data: { ...DATA, date: '2026-12-18', missing_day: '2026-12-21' },
+    })
+    render(<StockMojoVega exchange="NFO" underlying="PNB" />)
+    expect(await screen.findByText(/^Showing 18 Dec 2026\. .*21 Dec 2026/)).toBeInTheDocument()
+    fireEvent.mouseDown(screen.getByRole('tab', { name: 'Historical' }))
+    await waitFor(() => expect(screen.getByLabelText('Session date')).toHaveValue('2026-12-18'))
+  })
+
   it('opens Historical on the latest trading day and steps to the one before', async () => {
     render(<StockMojoVega exchange="NFO" underlying="PNB" />)
     await waitFor(() => expect(harness.getData).toHaveBeenCalled())

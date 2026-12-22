@@ -143,6 +143,18 @@ def test_a_finished_day_is_one_file_and_is_read_back_exactly(board, monkeypatch)
     assert served(monkeypatch, "PNB29DEC26150CE") == (False, None)
 
 
+def test_a_restart_in_the_evening_reads_the_day_from_its_file(board, monkeypatch):
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return at(420)
+
+    fill_day(board, 5)
+    monkeypatch.setattr(mc, "_board", None)
+    monkeypatch.setattr(mc, "datetime", Clock)
+    assert list(served(monkeypatch, A)[1]["close"]) == [5.0, 6.0, 7.0, 8.0, 9.0]
+
+
 def test_a_past_day_with_a_minute_missing_goes_to_the_broker(board, monkeypatch):
     fill_day(board, 4)
     assert served(monkeypatch, A) == (False, None)

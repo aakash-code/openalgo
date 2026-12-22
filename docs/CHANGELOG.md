@@ -15,9 +15,13 @@ fix, live in [docs/releases](releases/).
 - **Vega Analysis and Premium Decay open a past day several times faster.** The
   chart is drawn first and the prices are saved on your server afterwards. The
   saving stops if OpenAlgo is restarted, and that day is then read again.
-- **A missing day is never replaced by an older one.** When your broker has no
-  prices for the last session, live Vega Analysis says which day is missing.
-  Before the market opens, Historical starts on the last session.
+- **Vega Analysis and Premium Decay show a chart at night.** When your broker
+  has no prices yet for the last session, the live view shows the day before it
+  and says which day is missing. A day you choose yourself is never swapped.
+- **The day's prices are saved every evening for every F&O name**, so the last
+  session can be drawn after midnight, when a broker may not return it. This
+  runs from 16:05 where `MINUTE_CANDLES_ENABLED` is on, and it cannot bring
+  back a day from before this version.
 - **A closed day, or one that has not traded yet, is named as such** instead of
   as a broker that did not answer.
 - **NIFTYFPI loads.** An index NSE adds is now looked up as an index.

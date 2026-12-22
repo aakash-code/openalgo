@@ -134,6 +134,22 @@ describe('PremiumDecay', () => {
     )
   })
 
+  it('says which day is missing, and Historical opens on the day shown', async () => {
+    harness.getData.mockResolvedValue({
+      status: 'success',
+      data: { ...DATA, date: '2026-12-18', missing_day: '2026-12-21' },
+    })
+    render(<PremiumDecay />)
+    expect(await screen.findByText(/^Showing 18 Dec 2026\. .*21 Dec 2026/)).toBeInTheDocument()
+    fireEvent.mouseDown(screen.getByRole('tab', { name: 'Historical' }))
+    await waitFor(() =>
+      expect(harness.getCalendar).toHaveBeenLastCalledWith({
+        underlying: 'NIFTY',
+        date: '2026-12-18',
+      })
+    )
+  })
+
   it('switching to Day Open measures from the open without asking StockMojo again', async () => {
     render(<PremiumDecay />)
     await waitFor(() => expect(lastData('CE Change')?.at(-1)?.value).toBeCloseTo(-341))

@@ -53,7 +53,7 @@ import {
   tooltipTime,
 } from '@/lib/stockmojoVega'
 import { buildChartTheme } from '@/lib/trading/chartTheme'
-import { vegaNote } from '@/lib/vegaNote'
+import { missingDayNote, vegaNote } from '@/lib/vegaNote'
 import { useThemeStore } from '@/stores/themeStore'
 import StockMojoVegaTable from './StockMojoVegaTable'
 
@@ -95,7 +95,11 @@ function reasonOf(error: unknown): string | null {
   const response = (error as { response?: { status?: number; data?: { message?: unknown } } })
     ?.response
   const message = response?.data?.message
-  if (response?.status && [400, 503].includes(response.status) && typeof message === 'string') {
+  if (
+    response?.status &&
+    [400, 404, 503].includes(response.status) &&
+    typeof message === 'string'
+  ) {
     return message
   }
   return null
@@ -457,7 +461,9 @@ export default function StockMojoVega({ exchange, underlying }: Props) {
 
   const chooseMode = (next: string) => {
     const goingLive = next === 'live'
-    if (!goingLive && !date) setDate(latestDay ?? todayIst())
+    if (!goingLive && !date) {
+      setDate(data?.missing_day ? data.date : (latestDay ?? todayIst()))
+    }
     setLive(goingLive)
   }
 
@@ -577,6 +583,11 @@ export default function StockMojoVega({ exchange, underlying }: Props) {
             >
               <span aria-hidden="true" className="inline-block h-2 w-2 rounded-full bg-red-500" />
               {stamp}
+            </span>
+          )}
+          {data?.missing_day && (
+            <span className="text-xs font-medium text-amber-600 dark:text-amber-400">
+              {missingDayNote(data.missing_day, data.date)}
             </span>
           )}
           {loading && <span className="text-xs text-muted-foreground">Loading...</span>}

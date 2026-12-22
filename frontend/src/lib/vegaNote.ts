@@ -34,3 +34,17 @@ export function vegaNote(data: VegaAnalysisData, strikeList: string): string {
   if (data.missing_legs.length > 0) parts.push(`No prices for ${data.missing_legs.join(', ')}.`)
   return parts.join(' ')
 }
+
+function dayLabel(iso: string): string {
+  return new Date(`${iso}T00:00:00Z`).toLocaleDateString('en-GB', {
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+    timeZone: 'UTC',
+  })
+}
+
+/** What a live page says while it shows an older session than the last one. */
+export function missingDayNote(missing: string, shown: string): string {
+  return `Showing ${dayLabel(shown)}. Your broker's prices for ${dayLabel(missing)} are not available yet.`
+}

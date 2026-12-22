@@ -48,6 +48,7 @@ from contextvars import ContextVar
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
+import duckdb
 import pandas as pd
 
 from services import strict_history
@@ -119,6 +120,16 @@ def note_underlying(underlying: str, quote_exchange: str) -> None:
 # ------------------------------------------------------------ ownership
 
 
+_EMPTY_TABLE = """
+    CREATE TABLE IF NOT EXISTS options_store_empty (
+        symbol   VARCHAR NOT NULL,
+        exchange VARCHAR NOT NULL,
+        day      DATE NOT NULL,
+        PRIMARY KEY (symbol, exchange, day)
+    )
+"""
+
+
 def _owned_table(conn) -> None:
     conn.execute(
         """
@@ -152,6 +163,69 @@ def _mark_owned(pairs: list[tuple[str, str]], days: list[date]) -> None:
         write()
     except Exception:
         logger.exception("options store: recording stored days failed")
+
+
+def mark_traded_nothing(symbol: str, exchange: str, day: date) -> None:
+    """Remember for good that a contract had no trade on a finished day."""
+    from database import historify_db as hdb
+
+    @hdb._serialized_write
+    def write() -> None:
+        with hdb.get_connection() as conn:
+            conn.execute(_EMPTY_TABLE)
+            conn.execute(
+                "INSERT INTO options_store_empty VALUES (?, ?, ?) ON CONFLICT DO NOTHING",
+                [symbol.upper(), exchange.upper(), day],
+            )
+
+    write()
+    _empty_days[(symbol.upper(), exchange.upper(), day)] = True
+
+
+def traded_nothing(symbol: str, exchange: str, day: date) -> bool:
+    """Whether the broker said after that day's close that the contract had no trade."""
+    from database import historify_db as hdb
+
+    key = (symbol.upper(), exchange.upper(), day)
+    if key in _empty_days:
+        return True
+    try:
+        with hdb.get_connection() as conn:
+            found = conn.execute(
+                "SELECT 1 FROM options_store_empty WHERE symbol = ? AND exchange = ? AND day = ?",
+                list(key),
+            ).fetchone()
+    except duckdb.CatalogException:
+        return False  # nothing was ever marked
+    except Exception:
+        logger.exception("options store: reading the days without trades failed")
+        return False
+    if found:
+        _empty_days[key] = True
+    return found is not None
+
+
+def _forget_empty_days(cutoff: date) -> None:
+    from database import historify_db as hdb
+
+    @hdb._serialized_write
+    def write() -> None:
+        with hdb.get_connection() as conn:
+            conn.execute(_EMPTY_TABLE)
+            conn.execute("DELETE FROM options_store_empty WHERE day < ?", [cutoff])
+
+    write()
+
+
+def keep_day(symbol: str, exchange: str, day: date, rows: list[dict]) -> None:
+    """Write one contract's finished day now."""
+    if _store_rows(symbol.upper(), exchange.upper(), rows, [day]):
+        _mark_owned([(symbol, exchange)], [day])
+
+
+def day_rows(symbol: str, exchange: str, day: date) -> list[dict]:
+    """One contract's kept one-minute candles of a day, oldest first."""
+    return _from_store(symbol.upper(), exchange.upper(), "1m", day, day)[1]["data"]
 
 
 def _delete_owned_days(cutoff: date | None = None, oldest: int | None = None) -> int:
@@ -235,6 +309,7 @@ def prune(today: date | None = None) -> dict:
         today = today or today_ist()
         keep = _int_env("OPTIONS_STORE_KEEP_DAYS", 60, 1, 3650)
         out["expired_rows"] = _delete_owned_days(cutoff=today - timedelta(days=keep))
+        _forget_empty_days(today - timedelta(days=keep))
         cap = _int_env("OPTIONS_STORE_MAX_MB", 5000, 50, 500000)
         for _ in range(400):  # one oldest day at a time, bounded
             mb = _store_mb()
@@ -424,7 +499,7 @@ def stored_history(
 
     def wanted() -> list[date]:
         held = _stored_days(sym, exch, start, end)
-        return [d for d in days if d not in held and (sym, exch, d) not in _empty_days]
+        return [d for d in days if d not in held and not traded_nothing(sym, exch, d)]
 
     try:
         if not wanted():
@@ -668,6 +743,9 @@ def init_options_store_scheduler() -> None:
             DateTrigger(run_date=datetime.now(IST) + timedelta(minutes=3)),
             id=CATCHUP_JOB_ID,
         )
+        from services import evening_prices
+
+        evening_prices.schedule(scheduler)
         scheduler.start()
         _scheduler = scheduler
         logger.info("Options store: nightly fill at 15:50 (F&O) and 23:58 (MCX)")

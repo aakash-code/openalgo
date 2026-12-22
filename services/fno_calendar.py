@@ -11,6 +11,7 @@ from datetime import date, datetime, time
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from utils.thread_safe_cache import LockedTTLCache
 from utils.trading_calendar import is_trading_day, next_trading_day, prev_trading_day
 
 IST = ZoneInfo("Asia/Kolkata")
@@ -143,6 +144,31 @@ def require_session(day: date, now: datetime) -> None:
         raise NotListed(f"The market was closed on {day:%d %b %Y}. Choose a trading day.")
     if day > live_session(now):
         raise NotListed(f"{day:%d %b %Y} has no prices yet. Choose an earlier day.")
+
+
+# (underlying, day) whose prices the broker did not have a few minutes ago, so
+# a page refreshing through the night does not ask for them every minute.
+_missing: LockedTTLCache = LockedTTLCache(maxsize=512, ttl=600)
+
+
+def note_missing(name: str, day: date) -> None:
+    """Remember for ten minutes that the broker has no prices of a finished day."""
+    _missing[(name.upper(), day)] = True
+
+
+def known_missing(name: str, day: date) -> bool:
+    """Whether the broker lacked that day's prices in the last ten minutes."""
+    return (name.upper(), day) in _missing
+
+
+def last_days(now: datetime) -> list[date]:
+    """The sessions a live page tries while no session is on, newest first; else empty.
+
+    The broker can lack the last session until the morning, and a page then
+    shows the one before it and says so.
+    """
+    last = live_session(now)
+    return [] if last == now.date() else [last, prev_trading_day(last)]
 
 
 def _latest_begun(today: date) -> date:

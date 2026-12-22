@@ -253,3 +253,40 @@ def test_an_index_nse_added_is_quoted_as_an_index(monkeypatch):
     assert cal.quote_exchange("niftyfpi") == "NSE_INDEX"
     assert cal.quote_exchange("PNB") == "NSE"
     assert cal.quote_exchange("SENSEX") == "BSE_INDEX"
+
+
+@pytest.fixture
+def missing(data, monkeypatch):
+    """01:20 on 16-Dec, with no prices for the 15th."""
+    pds.fno_calendar._missing.clear()
+    without = {date(2026, 12, 15)}
+    read = pds._Session.read
+
+    def answer(self, names):
+        if self.day in without:
+            raise vega_basis.PricesRefused(["PNB"])
+        read(self, names)
+
+    monkeypatch.setattr(pds._Session, "read", answer)
+    monkeypatch.setattr(pds.vega, "with_live_minute", lambda frames, *a: frames)
+    return without
+
+
+NIGHT = vega.IST.localize(datetime(2026, 12, 16, 1, 20))
+
+
+def test_a_live_page_at_night_shows_the_session_before_a_missing_one(missing):
+    held = ((100.0,), (CALL,))
+    got = pds.premium_decay(DecayRequest("PNB", None, None, width=1, keep=held), NIGHT, "k")
+    assert (got["date"], got["missing_day"], got["live"]) == ("2026-12-14", "2026-12-15", True)
+    assert got["call"] == [16.0, 13.0, 10.0]  # the strikes of that day, not the page's
+    assert pds.fno_calendar.known_missing("PNB", date(2026, 12, 15))
+
+
+def test_a_day_chosen_by_hand_is_never_swapped(missing):
+    with pytest.raises(vega_basis.PricesRefused):
+        pds.premium_decay(DecayRequest("PNB", None, date(2026, 12, 15)), NIGHT, "k")
+    missing.add(DAY)
+    with pytest.raises(vega_basis.PricesRefused):
+        pds.premium_decay(DecayRequest("PNB", None, None), NIGHT, "k")
+    assert not pds.fno_calendar.known_missing("PNB", date(2026, 12, 15))

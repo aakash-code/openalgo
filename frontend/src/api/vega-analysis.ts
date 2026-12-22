@@ -53,6 +53,8 @@ export interface VegaAnalysisData {
   data_time?: string | null
   /** What StockMojo calls the price line: "Future", or "Synth Future" when it builds one. */
   price_label?: string
+  /** Live, when the last session has no prices yet: that day. `date` is the older one shown. */
+  missing_day?: string
 }
 
 /** StockMojo's expiries for an underlying (Live, or open on a day) and its trading days. */

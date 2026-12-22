@@ -335,3 +335,15 @@ def test_a_full_queue_still_answers_and_a_shutdown_ends_the_writer(one_day, monk
     monkeypatch.setattr(store, "_stopping", True)
     started[0]()
     assert len(store._pending) == 1
+
+
+def test_a_day_without_trades_is_remembered_across_a_restart(broker):
+    day = date(2026, 11, 27)
+    assert not store.traded_nothing("X29DEC26100CE", "NFO", day)
+    store.mark_traded_nothing("X29DEC26100CE", "NFO", day)
+    store._empty_days.clear()
+    ok, body, _ = store.stored_history("X29DEC26100CE", "NFO", "1m", str(day), str(day))
+    assert (ok, body["data"], broker) == (True, [], [])
+    store._empty_days.clear()
+    store._forget_empty_days(date(2026, 11, 28))
+    assert not store.traded_nothing("X29DEC26100CE", "NFO", day)

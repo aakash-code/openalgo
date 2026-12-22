@@ -15,7 +15,7 @@ session only.
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime
 from typing import Any
 
@@ -179,6 +179,29 @@ def _future_line(
 
 
 def premium_decay(req: DecayRequest, now: datetime, api_key: str) -> dict[str, Any]:
+    """The asked day, or live: today, else the last session the broker has prices for.
+
+    When the last session is missing the one before it is given, with the
+    missing day in ``missing_day`` so the page can say so. Raises as `_one_session`.
+    """
+    days = [] if req.day else fno_calendar.last_days(now)
+    if not days:
+        return _one_session(req, now, api_key)
+    refused = None
+    if not fno_calendar.known_missing(req.underlying, days[0]):
+        try:
+            return _one_session(req, now, api_key)
+        except vega_basis.PricesRefused as why:
+            refused = why
+    try:
+        older = _one_session(replace(req, day=days[1]), now, api_key)
+    except (vega_basis.PricesRefused, fno_calendar.NotListed) as why:
+        raise (refused or why) from None
+    fno_calendar.note_missing(req.underlying, days[0])
+    return older | {"live": True, "missing_day": days[0].isoformat()}
+
+
+def _one_session(req: DecayRequest, now: datetime, api_key: str) -> dict[str, Any]:
     """One session's call and put premium totals, in the Premium Decay page's shape.
 
     Raises:

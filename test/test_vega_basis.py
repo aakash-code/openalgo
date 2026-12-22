@@ -169,23 +169,68 @@ def test_a_stock_is_priced_on_its_future_to_the_end_of_the_option_session(sessio
     assert len(data["time"]) == len(data["ce_change"]) == 7
 
 
-@pytest.mark.parametrize(("day", "status"), [(15, 200), (16, 503)])
-def test_a_live_chart_never_passes_off_an_older_session_as_the_last_one(
-    session, monkeypatch, day, status
-):
-    # The broker's newest candles are 14-Dec's. On the night of the 15th that is
-    # the last session; a night later the 15th's are missing.
+@pytest.fixture
+def night(monkeypatch):
+    """01:20 on 16-Dec: live means 15-Dec, else 14-Dec. {day: (ok, body, status)}"""
+
     class Clock(datetime):
         @classmethod
         def now(cls, tz=None):
-            naive = datetime(2026, 12, day, 1, 20)
+            naive = datetime(2026, 12, 16, 1, 20)
             return naive if tz is None else vas.IST.localize(naive)
 
+    refused = (False, {"status": "error", "message": "none for the 15th"}, 503)
+    answers = {"2026-12-15": refused, "2026-12-14": (False, {"message": "old"}, 503)}
+    asked = []
+
+    def build(api_key, **args):
+        asked.append(args["date"])
+        return answers[args["date"]]
+
+    vas.fno_calendar._missing.clear()
     monkeypatch.setattr(vas, "datetime", Clock)
-    ok, body, got = vas._build_vega_analysis("XYZ", "NSE", "29DEC26", "1m", "k", method="stockmojo")
-    assert (ok, got) == (status == 200, status), body
-    if status == 503:
-        assert "15 Dec 2026" in body["message"] and "14 Dec 2026" in body["message"]
+    monkeypatch.setattr(vas, "_load_result", lambda path: None)
+    monkeypatch.setattr(vas, "_keep_result", lambda *a: None)
+    monkeypatch.setattr(vas.stockmojo_service, "vega_source", lambda: "own")
+    monkeypatch.setattr(vas, "_build_vega_analysis", build)
+    return answers, asked
+
+
+def live():
+    return vas.get_vega_analysis("PNB", "NFO", "29DEC26", "1m", "k", method="stockmojo")
+
+
+def drawn(day):
+    return True, {"status": "success", "data": {"date": day}}, 200
+
+
+def test_at_night_a_live_chart_shows_the_last_session(night):
+    answers, asked = night
+    answers["2026-12-15"] = drawn("2026-12-15")
+    assert live()[1]["data"] == {"date": "2026-12-15", "source": "own"}
+    assert asked == ["2026-12-15"]
+
+
+def test_a_missing_last_session_shows_the_one_before_and_names_it(night):
+    answers, asked = night
+    answers["2026-12-14"] = drawn("2026-12-14")
+    data = live()[1]["data"]
+    assert (data["date"], data["missing_day"]) == ("2026-12-14", "2026-12-15")
+    assert asked == ["2026-12-15", "2026-12-14"]
+    # A page left open does not ask for the missing day again every minute.
+    assert live()[1]["data"]["missing_day"] == "2026-12-15"
+    assert asked[2:] == ["2026-12-14"]
+
+
+def test_with_neither_session_the_first_reason_is_given(night):
+    assert live()[1]["message"] == "none for the 15th"
+
+
+def test_a_day_without_the_contract_is_no_reason_to_go_further_back(night):
+    answers, asked = night
+    answers["2026-12-15"] = (False, {"message": "not listed"}, 404)
+    assert live()[2] == 404
+    assert asked == ["2026-12-15"]
 
 
 def test_a_day_without_a_session_is_refused_with_the_reason(session):

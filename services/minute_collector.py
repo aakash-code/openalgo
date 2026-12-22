@@ -455,9 +455,9 @@ def session_candles(symbol: str, exchange: str, day: date) -> tuple[bool, pd.Dat
     now = datetime.now(IST)
     if day == now.date():
         board = _board
-        if board is None or board.day != day:
-            return False, None
-        return board.session(symbol, now)
+        if board is not None and board.day == day:
+            return board.session(symbol, now)
+        # After a restart in the evening the day is in its file, written after the close.
     try:
         rows = candle_lake.load_contract(day, symbol)
     except (OSError, ValueError):
