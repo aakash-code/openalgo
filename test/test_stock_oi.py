@@ -234,6 +234,22 @@ def test_the_contracts_are_the_future_and_every_strike(monkeypatch):
     ]
 
 
+def test_the_side_of_a_strike_that_is_not_listed_is_not_followed(monkeypatch):
+    listed = {"PNB29DEC26FUT", "PNB29DEC26108CE"}
+    monkeypatch.setattr(
+        mc, "_futures_of_the_expiry", lambda day: {"PNB": ("29DEC26", "PNB29DEC26FUT")}
+    )
+    monkeypatch.setattr("services.option_symbol_service.get_available_strikes", lambda *a: [108.0])
+    monkeypatch.setattr(
+        "database.token_db.get_tokens_bulk",
+        lambda pairs: [s if s in listed else None for s, _ in pairs],
+    )
+    monkeypatch.setattr("database.token_db.get_token", lambda s, e: s if s in listed else None)
+    assert list(so.contracts(DAY)["symbol"]) == ["PNB29DEC26FUT", "PNB29DEC26108CE"]
+    listed.clear()  # nothing known: the symbol table is incomplete, and all are kept
+    assert len(so.contracts(DAY)) == 3
+
+
 # ------------------------------------------------------------------- Upstox
 
 

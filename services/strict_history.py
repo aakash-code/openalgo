@@ -5,9 +5,9 @@ trade and for a request the broker refused. A total over many contracts drawn
 from that is wrong without looking wrong. A broker module that can tell the two
 apart offers ``day_candles`` in its ``api/minute_candles.py``.
 
-The day before can also be missing for every contract at once: on 23-Dec-2026
-Upstox served 22-Dec until about 01:19 and then answered with success and no
-candles, NIFTY's included. So an empty finished day is believed only while the
+The day before can also be missing for every contract at once: in the night of
+23-Dec-2026 Upstox answered for 22-Dec with success and no candles, NIFTY's
+included. So an empty finished day is believed only while the
 index has candles of that day.
 """
 
@@ -26,7 +26,7 @@ Answer = tuple[bool, dict[str, Any], int]
 NOT_PUBLISHED = "Your broker's prices for that day are not available now. Try again later."
 # An index that trades every minute of every session.
 REFERENCE = ("NIFTY", "NSE_INDEX")
-# {day: whether the broker has it}, for a minute: it was seen to go away again.
+# {day: whether the broker has it}, for a minute, since the broker adds a day at a time of its own.
 _PUBLISHED: LockedTTLCache = LockedTTLCache(maxsize=512, ttl=60)
 
 

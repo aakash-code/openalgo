@@ -171,7 +171,8 @@ def contracts(day: date) -> pd.DataFrame:
             for side in ("CE", "PE"):
                 symbol = construct_option_symbol(name, expiry, strike, side)
                 rows.append((name, expiry, float(strike), side, symbol))
-    return pd.DataFrame(rows, columns=_KEYS).drop_duplicates("symbol")
+    listed = pd.DataFrame(rows, columns=_KEYS).drop_duplicates("symbol")
+    return listed[listed["symbol"].isin(minutes.without_unlisted(listed["symbol"]))]
 
 
 def _today_board(now: datetime) -> Board | None:

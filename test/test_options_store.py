@@ -265,3 +265,73 @@ def test_the_nightly_fill_is_capped_nearest_the_money_first(monkeypatch):
     assert store.run_nightly(DAY) == "j"
     assert sent["symbols"][:2] == ["NIFTY", "BHEL"]
     assert sorted(sent["symbols"][2:]) == sorted(["N0", "B0", "N1", "B1", "N2", "B2", "N3", "B3"])
+
+
+# ------------------------------------------------------ answer first, write later
+
+
+@pytest.fixture
+def one_day(monkeypatch):
+    asked = []
+
+    def answer(symbol, exchange, day):
+        asked.append(symbol)
+        return True, {"status": "success", "data": candles(day)}, 200
+
+    monkeypatch.setattr("services.strict_history.one_day", answer)
+    monkeypatch.setattr(store, "_pending", {})
+    monkeypatch.setattr(store, "QUIET_SECONDS", 0.0)
+    started = []
+    monkeypatch.setattr(store._WRITER, "submit", lambda job: started.append(job))
+    monkeypatch.setattr(store, "_draining", False)
+    return asked, started
+
+
+def read(symbol="PNB29DEC26140CE", day="2026-11-27"):
+    return store.stored_history(symbol, "NFO", "1m", day, day)
+
+
+def test_a_day_is_answered_before_it_is_written_and_asked_for_once(one_day):
+    asked, started = one_day
+    day = date(2026, 11, 27)
+    first = read()
+    assert [r["close"] for r in first[1]["data"]] == [10.5, 11.5, 12.5]
+    assert not store.holds_day("PNB29DEC26140CE", "NFO", day)
+    assert read() == first
+    read("PNB29DEC26140PE")
+    assert asked == ["PNB29DEC26140CE", "PNB29DEC26140PE"]
+    assert len(started) == 1  # one writer, however many contracts wait
+    started[0]()
+    assert store._pending == {}
+    assert store.holds_day("PNB29DEC26140CE", "NFO", day)
+    assert [r["close"] for r in read()[1]["data"]] == [10.5, 11.5, 12.5]
+    assert len(asked) == 2
+    read("PNB29DEC26145CE")
+    assert len(started) == 2  # the next chart starts the writer again
+
+
+def test_the_writer_waits_while_a_chart_is_being_read(one_day, monkeypatch):
+    _, started = one_day
+    read()
+    monkeypatch.setattr(store, "QUIET_SECONDS", 60.0)
+    pauses = []
+
+    def pause(seconds):
+        pauses.append(len(store._pending))
+        monkeypatch.setattr(store, "QUIET_SECONDS", 0.0)
+
+    monkeypatch.setattr(store.time, "sleep", pause)
+    started[0]()
+    assert pauses == [1]
+    assert store._pending == {}
+
+
+def test_a_full_queue_still_answers_and_a_shutdown_ends_the_writer(one_day, monkeypatch):
+    _, started = one_day
+    monkeypatch.setattr(store, "MAX_PENDING", 1)
+    read()
+    assert read("PNB29DEC26140PE")[0] is True
+    assert len(store._pending) == 1
+    monkeypatch.setattr(store, "_stopping", True)
+    started[0]()
+    assert len(store._pending) == 1

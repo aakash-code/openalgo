@@ -34,7 +34,14 @@ def quote_exchange(underlying: str) -> str:
     name = underlying.upper()
     if name in _BSE:
         return "BSE_INDEX"
-    return "NSE_INDEX" if name in INDICES else "NSE"
+    if name in INDICES:
+        return "NSE_INDEX"
+    from database.token_db import get_token
+
+    # NSE adds indices with options (NIFTYFPI): one is quoted as an index and not as a share.
+    if not get_token(name, "NSE") and get_token(name, "NSE_INDEX"):
+        return "NSE_INDEX"
+    return "NSE"
 
 
 def symbols() -> list[str]:
@@ -126,20 +133,38 @@ def live_session(now: datetime) -> date:
     return today if is_trading_day(today) and started else prev_trading_day(today)
 
 
+def require_session(day: date, now: datetime) -> None:
+    """Refuse a day NSE and BSE options have no prices for, saying which kind it is.
+
+    Raises:
+        NotListed: the market was closed that day, or has not opened yet.
+    """
+    if not is_trading_day(day):
+        raise NotListed(f"The market was closed on {day:%d %b %Y}. Choose a trading day.")
+    if day > live_session(now):
+        raise NotListed(f"{day:%d %b %Y} has no prices yet. Choose an earlier day.")
+
+
+def _latest_begun(today: date) -> date:
+    """The day Historical opens on: a trading day has nothing to show before its first price."""
+    now = datetime.now(IST)
+    return live_session(now) if now.date() == today else latest_session(today)
+
+
 def calendar(underlying: str, day: date | None, today: date) -> dict[str, Any]:
     """The expiries and neighbouring trading days a page offers for an underlying."""
     on = day or today
     open_on = expiries(underlying, on, today)
     if not open_on and day is None:
         raise NotListed(f"{underlying.upper()} has no listed options.")
-    latest = latest_session(today)
+    latest = _latest_begun(today)
     following = next_trading_day(on)
     return {
         "underlying": underlying.upper(),
         "expiries": [e.isoformat() for e in open_on],
         "days_to_expiry": [(e - on).days for e in open_on],
         "prev_day": prev_trading_day(on).isoformat(),
-        "next_day": following.isoformat() if following <= today else None,
+        "next_day": following.isoformat() if following <= latest else None,
         "first_day": None,
         "last_day": latest.isoformat(),
         "latest_day": latest.isoformat(),

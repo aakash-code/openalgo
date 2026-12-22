@@ -888,6 +888,8 @@ def _build_vega_analysis(
         expiry = (expiry_date or "").strip().upper()
         quote_exchange = _get_quote_exchange(base, exchange)
         options_exchange = get_option_exchange(quote_exchange)
+        if quote_exchange == "NSE":
+            quote_exchange = fno_calendar.quote_exchange(base)
         from services.options_store_service import note_underlying
 
         note_underlying(base, quote_exchange)
@@ -898,6 +900,11 @@ def _build_vega_analysis(
                 day = datetime.strptime(date, "%Y-%m-%d").date()
             except ValueError:
                 return False, {"status": "error", "message": "Pick the date as YYYY-MM-DD."}, 400
+            if options_exchange in ("NFO", "BFO"):
+                try:
+                    fno_calendar.require_session(day, datetime.now(IST))
+                except fno_calendar.NotListed as closed:
+                    return False, {"status": "error", "message": str(closed)}, 404
             start = end = day.strftime("%Y-%m-%d")
         else:
             day = None
@@ -929,6 +936,19 @@ def _build_vega_analysis(
             )
         if day is None:
             day = df_spot.index[-1].date()
+            session_due = fno_calendar.live_session(datetime.now(IST))
+            if day < session_due < datetime.now(IST).date():
+                # Upstox has no candles of the last session for hours after midnight.
+                return (
+                    False,
+                    {
+                        "status": "error",
+                        "message": f"Your broker's prices for {session_due:%d %b %Y} are not "
+                        "available now. This can last until the morning. Choose Historical "
+                        f"to see {day:%d %b %Y}.",
+                    },
+                    503,
+                )
         df_spot = _one_day(df_spot, day)
         if df_spot is None:
             return (

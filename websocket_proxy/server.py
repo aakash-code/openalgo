@@ -137,6 +137,8 @@ class WebSocketProxy:
         self._stale_recover_seconds = int(os.getenv("WS_STALE_TICK_RECOVER_SECONDS", "60"))
         # user_id -> {"attempts": int, "next_allowed": epoch} (cleared on first live tick)
         self._recover_state: dict[str, dict] = {}
+        # user_id -> when every exchange they subscribe to was last seen closed.
+        self._last_closed: dict[str, float] = {}
 
         # MAJORITY-STALE detection (see _check_symbol_level_staleness): the
         # per-user last_tick_time check above is blind to a partial die-off —
@@ -680,11 +682,12 @@ class WebSocketProxy:
                 silent_for = current_time - started
             else:
                 silent_for = current_time - last_tick
+            silent_for, patience = self._judged_silence(user_id, silent_for, current_time)
             if silent_for < threshold:
                 continue
             # Self-heal once silence crosses the recovery threshold (with
             # per-user exponential backoff between attempts).
-            if self._stale_recover_seconds > 0 and silent_for >= self._stale_recover_seconds:
+            if self._stale_recover_seconds > 0 and silent_for >= patience:
                 state = self._recover_state.get(user_id, {"attempts": 0, "next_allowed": 0.0})
                 if current_time >= state["next_allowed"] or self._login_changed_since_failure(
                     user_id, state
@@ -746,6 +749,8 @@ class WebSocketProxy:
     LOGIN_FAILS_BEFORE_SLOWDOWN = 3
     #: Retry interval, seconds, while the stored login stays the one that failed.
     SAME_LOGIN_RETRY_SECONDS = 1800
+    # Seconds of silence that call for a rebuild while every subscribed exchange is closed.
+    CLOSED_MARKET_PATIENCE = 1800
 
     @staticmethod
     def _stored_login_fingerprint(user_id: str) -> str | None:
@@ -801,6 +806,25 @@ class WebSocketProxy:
                 seen.add(key)
                 subs.append(key)
         return subs
+
+    def _judged_silence(
+        self, user_id: str, silent_for: float, current_time: float
+    ) -> tuple[float, float]:
+        """(seconds of silence that count, seconds of it that call for a rebuild).
+
+        With every subscribed exchange closed the feed is silent because
+        nothing trades. The broker sends a snapshot on each reconnect, which
+        clears the backoff, so on 23-Dec-2026 the feed was rebuilt every 72
+        seconds all night. While closed one rebuild in CLOSED_MARKET_PATIENCE
+        is enough to find a dead login, and at the open the silence is counted
+        from the open, so a healthy feed is not dropped at the first minute.
+        """
+        subs = self._get_user_subscription_keys(user_id)
+        if subs and not any(self._session_gate.in_session(key[1]) for key in subs):
+            self._last_closed[user_id] = current_time
+            return silent_for, max(self._stale_recover_seconds, self.CLOSED_MARKET_PATIENCE)
+        since_open = current_time - self._last_closed.get(user_id, 0.0)
+        return min(silent_for, since_open), self._stale_recover_seconds
 
     def _check_symbol_level_staleness(self, user_id: str, current_time: float) -> float | None:
         """Fraction of this user's subscribed symbols that haven't ticked

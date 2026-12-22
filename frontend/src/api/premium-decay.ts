@@ -28,6 +28,8 @@ export interface PremiumDecayData {
   strikes: number[]
   instruments: number[]
   spot: number | null
+  /** OpenAlgo's own data: contracts with no price at the open, left out until they trade. */
+  unpriced?: string[]
 }
 
 export interface PremiumDecayRequest {

@@ -21,6 +21,7 @@ from datetime import date, datetime
 
 import pandas as pd
 
+from services import strict_history
 from services.option_symbol_service import upcoming_futures
 from utils.logging import get_logger
 from utils.thread_safe_cache import LockedTTLCache
@@ -160,6 +161,8 @@ def _last_closes(
         answer = stored_history(
             symbol, exchange, "1m", day.isoformat(), day.isoformat(), api_key=api_key
         )
+        if answer is None:
+            answer = strict_history.one_day(symbol, exchange, day)
         if answer is None:
             answer = get_history(
                 symbol=symbol,

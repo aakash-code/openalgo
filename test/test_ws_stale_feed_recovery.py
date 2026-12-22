@@ -58,6 +58,7 @@ def proxy():
     p._stale_check_interval = 30
     p._stale_recover_seconds = 300
     p._recover_state = {}
+    p._last_closed = {}
     p._symbol_stale_seconds = 120
     p._symbol_stale_fraction = 0.5
     p._symbol_stale_min_symbols = 10
@@ -331,3 +332,28 @@ def test_the_gate_reads_each_exchange_once_a_minute_and_maps_indices():
     assert asked == ["NSE", "MCX", "NSE"], "a new minute reads the calendar again"
     assert gate.in_session("BSE_INDEX") is False
     assert asked[-1] == "BSE"
+
+
+@pytest.mark.parametrize(("silent", "rebuilt"), [(400, False), (1900, True)])
+def test_a_feed_silent_because_the_market_is_closed_is_rebuilt_rarely(proxy, silent, rebuilt):
+    # 23-Dec-2026, 00:00 to 03:00: a rebuild every 72 seconds, each answered with a snapshot.
+    proxy._session_gate = SessionGate(is_open=lambda exchange: False)
+    adapter = wire_user(proxy)
+    proxy.last_tick_time["admin"] = time.time() - silent
+    run_stale_check(proxy)
+    assert adapter.disconnected is rebuilt
+
+
+def test_silence_before_the_open_does_not_count_at_the_open(proxy):
+    is_open = [False]
+    proxy._session_gate = SessionGate(is_open=lambda exchange: is_open[0], clock=lambda: 0)
+    adapter = wire_user(proxy)
+    proxy.last_tick_time["admin"] = time.time() - 1000
+    run_stale_check(proxy)
+    is_open[0] = True
+    proxy._session_gate = SessionGate(is_open=lambda exchange: True)
+    run_stale_check(proxy)
+    assert not adapter.disconnected
+    proxy._last_closed["admin"] = time.time() - 400  # five minutes on, still not one tick
+    run_stale_check(proxy)
+    assert adapter.disconnected

@@ -42,6 +42,8 @@ from __future__ import annotations
 
 import os
 import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
 from contextvars import ContextVar
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
@@ -51,6 +53,7 @@ import pandas as pd
 from services import strict_history
 from utils.keyed_locks import KeyedLocks
 from utils.logging import get_logger
+from utils.shutdown import register_shutdown_hook
 from utils.thread_safe_cache import LockedTTLCache
 
 logger = get_logger(__name__)
@@ -72,6 +75,19 @@ _fetch_locks = KeyedLocks(name="options-store")
 _empty_days = LockedTTLCache(maxsize=4096, ttl=6 * 3600)
 # Underlyings someone looked at today (Vega Analysis, a chart), for the nightly fill.
 _asked = LockedTTLCache(maxsize=256, ttl=20 * 3600)
+
+# Days a chart has just read, waiting to be written: {(symbol, exchange, day): candles}.
+# Upstox answers one contract in about 20 ms and writing it takes about 0.4 s, so a chart
+# of 35 contracts is answered first and written once nothing more is being read.
+_pending: dict[tuple[str, str, date], pd.DataFrame] = {}
+_pending_lock = threading.Lock()
+_pending_since = 0.0
+_draining = False
+_stopping = False
+# About 40 MB of candles. A day past this is not kept, and is asked for again when needed.
+MAX_PENDING = 2000
+QUIET_SECONDS = 2.0
+_WRITER = ThreadPoolExecutor(max_workers=1, thread_name_prefix="options-store-write")
 
 _scheduler = None
 _scheduler_lock = threading.Lock()
@@ -303,6 +319,75 @@ def _store_rows(symbol: str, exchange: str, rows: list[dict], days: list[date]) 
     )
 
 
+def _keep_later(symbol: str, exchange: str, day: date, candles: pd.DataFrame) -> None:
+    """Have a day's candles written once the charts have stopped reading."""
+    global _pending_since, _draining
+    with _pending_lock:
+        if _stopping or len(_pending) >= MAX_PENDING:
+            return
+        _pending[(symbol, exchange, day)] = candles
+        _pending_since = time.monotonic()
+        if _draining:
+            return
+        _draining = True
+    _WRITER.submit(_write_pending)
+
+
+def _write_pending() -> None:
+    """Write what waits, one contract at a time, pausing while a chart is being read."""
+    global _draining
+    while True:
+        with _pending_lock:
+            if _stopping or not _pending:
+                _draining = False
+                return
+            quiet = time.monotonic() - _pending_since >= QUIET_SECONDS
+            crowded = len(_pending) >= MAX_PENDING // 2
+            key = next(iter(_pending))
+            candles = _pending[key]
+        if not quiet and not crowded:
+            time.sleep(0.1)
+            continue
+        symbol, exchange, day = key
+        try:
+            if _store_rows(symbol, exchange, candles.to_dict("records"), [day]):
+                _mark_owned([(symbol, exchange)], [day])
+        except Exception:
+            logger.exception(f"options store: {symbol} {day} could not be kept")
+        with _pending_lock:
+            _pending.pop(key, None)
+
+
+def _stop_writing() -> None:
+    """At shutdown: what still waits is only a copy of the broker's history."""
+    global _stopping
+    with _pending_lock:
+        _stopping = True
+
+
+register_shutdown_hook(_stop_writing, name="options_store_writer", budget_s=1.0)
+
+
+def _just_read(symbol: str, exchange: str, day: date):
+    """The answer for a day that is still waiting to be written, or None."""
+    with _pending_lock:
+        candles = _pending.get((symbol, exchange, day))
+    return None if candles is None else _answer(candles)
+
+
+def _answer(candles: pd.DataFrame):
+    rows = candles.to_dict("records")
+    return True, {"status": "success", "data": rows, "source": "store"}, 200
+
+
+def _read_first(symbol: str, exchange: str, day: date, rows: list[dict]):
+    """Answer with the broker's candles of one finished day now, and write them later."""
+    candles = pd.DataFrame(rows)[["timestamp", "open", "high", "low", "close", "volume", "oi"]]
+    candles = candles[(candles[["open", "high", "low", "close"]] > 0).all(axis=1)]
+    _keep_later(symbol, exchange, day, candles)
+    return _answer(candles)
+
+
 def stored_history(
     symbol: str,
     exchange: str,
@@ -347,6 +432,10 @@ def stored_history(
         # One fetch per contract and range: a second caller waits, then reads
         # what the first one stored.
         with _fetch_locks.hold(key):
+            if iv == "1m" and start == end:
+                waiting = _just_read(sym, exch, start)
+                if waiting is not None:
+                    return waiting
             missing = wanted()
             if not missing:
                 return _from_store(sym, exch, iv, start, end)
@@ -372,6 +461,8 @@ def stored_history(
             if not ok:
                 return ok, body, status
             rows = body.get("data") or []
+            if strict and rows and iv == "1m" and start == end:
+                return _read_first(sym, exch, start, rows)
             if _store_rows(sym, exch, rows, missing):
                 _mark_owned([(sym, exch)], missing)
             held = _stored_days(sym, exch, start, end)

@@ -603,6 +603,15 @@ export default function PremiumDecay() {
                     {stamp}
                   </span>
                 )}
+                {data?.unpriced && data.unpriced.length > 0 && (
+                  <span
+                    className="text-xs text-amber-600 dark:text-amber-400"
+                    title={data.unpriced.join(', ')}
+                  >
+                    {data.unpriced.length} of {data.instruments.length} contracts had no price at
+                    the open and count only from their first trade
+                  </span>
+                )}
                 {loading && <span className="text-xs text-muted-foreground">Loading...</span>}
                 {refreshError && (
                   <span className="text-xs text-amber-600 dark:text-amber-400">

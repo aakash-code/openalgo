@@ -169,6 +169,36 @@ def test_a_stock_is_priced_on_its_future_to_the_end_of_the_option_session(sessio
     assert len(data["time"]) == len(data["ce_change"]) == 7
 
 
+@pytest.mark.parametrize(("day", "status"), [(15, 200), (16, 503)])
+def test_a_live_chart_never_passes_off_an_older_session_as_the_last_one(
+    session, monkeypatch, day, status
+):
+    # The broker's newest candles are 14-Dec's. On the night of the 15th that is
+    # the last session; a night later the 15th's are missing.
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            naive = datetime(2026, 12, day, 1, 20)
+            return naive if tz is None else vas.IST.localize(naive)
+
+    monkeypatch.setattr(vas, "datetime", Clock)
+    ok, body, got = vas._build_vega_analysis("XYZ", "NSE", "29DEC26", "1m", "k", method="stockmojo")
+    assert (ok, got) == (status == 200, status), body
+    if status == 503:
+        assert "15 Dec 2026" in body["message"] and "14 Dec 2026" in body["message"]
+
+
+def test_a_day_without_a_session_is_refused_with_the_reason(session):
+    def ask(day):
+        return vas._build_vega_analysis(
+            "XYZ", "NSE", "29DEC26", "1m", "k", date=day, method="stockmojo"
+        )
+
+    assert "closed on 13 Dec 2026" in ask("2026-12-13")[1]["message"]
+    assert ask("2026-12-13")[2] == 404
+    assert "has no prices yet" in ask("2099-12-14")[1]["message"]
+
+
 def test_a_strike_that_opens_untraded_does_not_step_the_line_up(session, monkeypatch):
     whole = build()
     symbol = "XYZ29DEC26110CE"
@@ -316,6 +346,17 @@ def test_a_past_previous_close_comes_from_the_broker_when_the_store_is_off(monke
     monkeypatch.setattr("services.history_service.get_history", history)
     assert basis.previous_closes(["A"], "NFO", DAY, date(2026, 12, 22), "k") == {"A": 4.5}
     assert asked == [("2026-12-11", "2026-12-11")]
+
+
+def test_a_refused_previous_close_is_no_missing_trade_when_the_store_is_off(monkeypatch):
+    monkeypatch.setattr(store, "stored_history", lambda *a, **k: None)
+    monkeypatch.setattr("services.strict_history.one_day", lambda *a: (False, {}, 503))
+    # The shared call answers a refused request with success and no candles.
+    monkeypatch.setattr(
+        "services.history_service.get_history", lambda **k: (True, {"data": []}, 200)
+    )
+    with pytest.raises(basis.PricesRefused, match="prices of A,"):
+        basis.previous_closes(["A"], "NFO", DAY, date(2026, 12, 22), "k")
 
 
 def test_a_refused_strike_answers_with_the_reason_and_nothing_is_drawn(session, monkeypatch):

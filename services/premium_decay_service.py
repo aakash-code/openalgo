@@ -125,8 +125,12 @@ def _legs(req: DecayRequest, pick: StrikePick) -> list[Leg]:
 
 def _totals(
     session: _Session, legs: list[Leg]
-) -> tuple[list[datetime], dict[int, list[float]], dict[int, float]]:
-    """The session's minutes, each side's total premium, and each side's total at the day's open."""
+) -> tuple[list[datetime], dict[int, list[float]], dict[int, float], list[str]]:
+    """The session's minutes, each side's total premium and its total at the day's open.
+
+    Last, the contracts that joined late: no trade at the open and no close the
+    day before, so a total leaves them out until they first trade.
+    """
     names = {leg: session.symbol(leg) for leg in legs}
     frames = {s: session.frames.get(s) for s in names.values()}
     traded = [f for f in frames.values() if f is not None]
@@ -154,7 +158,7 @@ def _totals(
             at_open += float(first if first is not None else before.get(symbol, 0.0))
         totals[side] = [round(v, 2) for v in total]
         opens[side] = round(at_open, 2)
-    return times, totals, opens
+    return times, totals, opens, [s for s in late if s not in before]
 
 
 def _future_line(
@@ -184,6 +188,7 @@ def premium_decay(req: DecayRequest, now: datetime, api_key: str) -> dict[str, A
     name = req.underlying.upper()
     today = now.date()
     day = req.day or fno_calendar.live_session(now)
+    fno_calendar.require_session(day, now)
     expiry = fno_calendar.pick_expiry(name, req.expiry, day, today)
     code = f"{expiry:%d%b%y}".upper()
     session = _Session(name, code, day, today, api_key, {})
@@ -194,7 +199,7 @@ def premium_decay(req: DecayRequest, now: datetime, api_key: str) -> dict[str, A
     legs = _legs(req, pick)
     session.read([(session.symbol(leg), session.exchange) for leg in legs])
     session.catch_up()
-    times, totals, opens = _totals(session, legs)
+    times, totals, opens, unpriced = _totals(session, legs)
     line = _future_line(session, future, pick.atm, times)
     first = [totals[side][0] for side in SIDES]
     picks = candle_picks(times, req.timeframe)
@@ -221,6 +226,7 @@ def premium_decay(req: DecayRequest, now: datetime, api_key: str) -> dict[str, A
         "strike_list": list(pick.strike_list),
         "strikes": [strike for strike, _ in legs],
         "instruments": [side for _, side in legs],
+        "unpriced": unpriced,
         "spot": session.last(name) or None if is_index else None,
         "source": "own",
     }

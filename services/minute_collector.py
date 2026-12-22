@@ -23,7 +23,7 @@ from __future__ import annotations
 import importlib
 import os
 import threading
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from datetime import date, datetime, timedelta
 from typing import Any
 
@@ -298,7 +298,21 @@ def contracts(day: date, api_key: str) -> list[str]:
         strikes = get_available_strikes(name, expiry, "CE", EXCHANGE) or []
         for strike, side in band(strikes, centre, otm, itm):
             out.append(construct_option_symbol(name, expiry, strike, side))
-    return list(dict.fromkeys(out))
+    return without_unlisted(dict.fromkeys(out))
+
+
+def without_unlisted(symbols: Iterable[str]) -> list[str]:
+    """The contracts that exist: a far strike can be listed as a call alone.
+
+    The broker never answers for the other side, so it would be asked for twice
+    in every sweep.
+    """
+    from database.token_db import get_tokens_bulk
+    from services.vega_basis import never_listed
+
+    names = list(symbols)
+    found = get_tokens_bulk([(s, EXCHANGE) for s in names])
+    return [s for s, t in zip(names, found, strict=True) if t or not never_listed(s, EXCHANGE)]
 
 
 def broker_module(name: str) -> tuple[str, Any] | None:

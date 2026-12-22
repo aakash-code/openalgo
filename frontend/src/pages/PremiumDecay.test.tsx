@@ -122,6 +122,18 @@ describe('PremiumDecay', () => {
     expect(lastData('CE')?.at(-1)?.value).toBeCloseTo(533.9)
   })
 
+  it('says how many contracts had no price at the open', async () => {
+    harness.getData.mockResolvedValue({
+      status: 'success',
+      data: { ...DATA, unpriced: ['NIFTYNXT5029DEC2672000CE'] },
+    })
+    render(<PremiumDecay />)
+    expect(await screen.findByText(/^1 of 2 contracts had no price at the open/)).toHaveAttribute(
+      'title',
+      'NIFTYNXT5029DEC2672000CE'
+    )
+  })
+
   it('switching to Day Open measures from the open without asking StockMojo again', async () => {
     render(<PremiumDecay />)
     await waitFor(() => expect(lastData('CE Change')?.at(-1)?.value).toBeCloseTo(-341))

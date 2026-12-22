@@ -201,6 +201,22 @@ def test_the_calendar_steps_over_the_weekend(listed):
     assert cal.calendar("NIFTY", None, date(2026, 12, 22))["next_day"] is None
 
 
+@pytest.mark.parametrize(
+    ("clock", "latest", "following"),
+    [((1, 37), "2026-12-22", None), ((9, 16), "2026-12-23", "2026-12-23")],
+)
+def test_historical_opens_on_a_day_that_has_begun(listed, monkeypatch, clock, latest, following):
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2026, 12, 23, *clock, tzinfo=tz)
+
+    monkeypatch.setattr(cal, "datetime", Clock)
+    today = date(2026, 12, 23)
+    assert cal.calendar("NIFTY", None, today)["latest_day"] == latest
+    assert cal.calendar("NIFTY", date(2026, 12, 22), today)["next_day"] == following
+
+
 def test_a_refused_strike_stops_the_chart_and_is_named(data, monkeypatch):
     refused = leg(110, "CE")
 
@@ -213,3 +229,27 @@ def test_a_refused_strike_stops_the_chart_and_is_named(data, monkeypatch):
     monkeypatch.setattr(vega, "_history_many", many)
     with pytest.raises(vega_basis.PricesRefused, match=refused):
         ask()
+
+
+def test_a_day_without_a_session_says_so(data):
+    with pytest.raises(cal.NotListed, match="closed on 13 Dec 2026"):
+        ask(day=date(2026, 12, 13))
+    with pytest.raises(cal.NotListed, match="has no prices yet"):
+        ask(day=NOW.date() + timedelta(days=400))
+
+
+def test_contracts_with_no_price_at_the_open_are_named(data, monkeypatch):
+    data[leg(110, "CE")] = frame([2.0, 1.0], start=1)
+    data[leg(110, "PE")] = None
+    monkeypatch.setattr(vega_basis, "previous_closes", lambda *a: {leg(110, "PE"): 8.0})
+    assert ask()["unpriced"] == [leg(110, "CE")]
+
+
+def test_an_index_nse_added_is_quoted_as_an_index(monkeypatch):
+    listed = {("NIFTYFPI", "NSE_INDEX"), ("PNB", "NSE")}
+    monkeypatch.setattr(
+        "database.token_db.get_token", lambda s, e: "t" if (s, e) in listed else None
+    )
+    assert cal.quote_exchange("niftyfpi") == "NSE_INDEX"
+    assert cal.quote_exchange("PNB") == "NSE"
+    assert cal.quote_exchange("SENSEX") == "BSE_INDEX"

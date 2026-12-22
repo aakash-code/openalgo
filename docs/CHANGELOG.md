@@ -6,6 +6,26 @@ Each release adds a stanza here summarising what changed and who contributed.
 The full notes for a release, with commit SHAs and the reasoning behind each
 fix, live in [docs/releases](releases/).
 
+## Fork changes since 2.0.4.4
+
+- **The live feed is no longer rebuilt all night.** With every market closed
+  the feed is silent, and the watchdog took that for a dead connection about
+  every 72 seconds. It now checks at most every 30 minutes while the markets
+  you subscribe to are closed, and counts silence from the open once one opens.
+- **Vega Analysis and Premium Decay open a past day several times faster.** The
+  chart is drawn first and the prices are saved on your server afterwards. The
+  saving stops if OpenAlgo is restarted, and that day is then read again.
+- **A missing day is never replaced by an older one.** When your broker has no
+  prices for the last session, live Vega Analysis says which day is missing.
+  Before the market opens, Historical starts on the last session.
+- **A closed day, or one that has not traded yet, is named as such** instead of
+  as a broker that did not answer.
+- **NIFTYFPI loads.** An index NSE adds is now looked up as an index.
+- **Premium Decay says how many contracts had no price at the open.** They
+  count only from their first trade, so a thinly traded underlying can step.
+- **The stock recorders skip contracts that do not exist**, such as the put of
+  a strike listed as a call alone.
+
 ## [2.0.4.4] - 2026-12-20
 
 ### v3 Look Release
