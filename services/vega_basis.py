@@ -77,8 +77,24 @@ class PricesRefused(ConnectionError):
         named = ", ".join(self.symbols[:3]) + (" and others" if len(self.symbols) > 3 else "")
         super().__init__(
             f"Your broker did not answer for the prices of {named}, so the chart would be "
-            "incomplete. Try again in a minute."
+            "incomplete. Try again in a minute. At night the last session's prices can be "
+            "missing until the morning."
         )
+
+
+def never_listed(symbol: str, exchange: str) -> bool:
+    """Whether only the other side of this strike is listed, so there is no such contract.
+
+    Far strikes of a stock can be listed as calls alone (PNB 108, 113 and 116
+    of 29-Dec-2026). With both sides missing it is the symbol table that is
+    incomplete, or the contract has expired, and nothing is known.
+    """
+    from database.token_db import get_token
+
+    other = {"CE": "PE", "PE": "CE"}.get(symbol[-2:])
+    if other is None or get_token(symbol, exchange):
+        return False
+    return bool(get_token(symbol[:-2] + other, exchange))
 
 
 def untraded_at_open(legs: dict[str, pd.DataFrame | None], opening: datetime) -> list[str]:
@@ -111,10 +127,10 @@ def previous_closes(
     missing = []
     for symbol in symbols:
         kept = _PREVIOUS_CLOSE.get((symbol, exchange, session))
-        if kept is None:
-            missing.append(symbol)
-        else:
+        if kept is not None:
             out[symbol] = kept
+        elif not never_listed(symbol, exchange):
+            missing.append(symbol)
     if not missing:
         return out
     found = _last_closes(missing, exchange, prev_trading_day(session), api_key, session == today)

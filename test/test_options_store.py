@@ -102,6 +102,23 @@ def test_a_contract_that_never_traded_is_not_asked_for_again(monkeypatch):
     assert len(calls) == 1
 
 
+def test_a_day_the_broker_does_not_have_now_is_asked_for_again(monkeypatch):
+    # 23-Dec-2026, 01:20: Upstox answered 22-Dec with success and no candles at all.
+    calls = []
+
+    def empty(symbol, exchange, interval, start, end, **_):
+        calls.append(symbol)
+        return True, {"status": "success", "data": []}, 200
+
+    monkeypatch.setattr(hs, "get_history", empty)
+    monkeypatch.setattr("services.strict_history.published", lambda day: False)
+    for _ in range(2):
+        store.stored_history(
+            "NIFTY01DEC2630000CE", "NFO", "1m", "2026-11-27", "2026-11-27", background=True
+        )
+    assert len(calls) == 2
+
+
 def test_two_callers_at_once_make_one_broker_request(monkeypatch):
     # Both callers start before either can finish: the broker stand-in holds
     # each request until a second one arrives or a second has passed. Without

@@ -468,7 +468,8 @@ def _record_frames(requests, interval, start, end):
             if closes_at is None
             else min(now - timedelta(minutes=1), closes_at)
         )
-        due = pd.date_range(opens, end_at, freq="1min", inclusive="left")
+        # The calendar's close has another time zone object, which pandas refuses to mix.
+        due = pd.date_range(opens, end_at.astimezone(IST), freq="1min", inclusive="left")
         rows = [r for r in rows if r[1] and r[1] > 0 and r[4] == "feed"]
         if not rows or not len(due):
             continue
@@ -618,6 +619,8 @@ def _fetch_history(symbol, exchange, interval, start, end, api_key):
     if stored is not None:
         ok, resp, _ = stored
         if not ok:
+            if vega_basis.never_listed(symbol, exchange):
+                return None
             raise vega_basis.PricesRefused([symbol])
         df = pd.DataFrame(resp.get("data", []))
         return None if df.empty else _convert_timestamp_to_ist(df)
@@ -634,6 +637,8 @@ def _fetch_history(symbol, exchange, interval, start, end, api_key):
         api_key=api_key,
     )
     if not ok:
+        if vega_basis.never_listed(symbol, exchange):
+            return None
         raise vega_basis.PricesRefused([symbol])
     df = pd.DataFrame(resp.get("data", []))
     if df.empty:

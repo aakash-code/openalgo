@@ -247,6 +247,49 @@ def test_a_refused_price_is_never_read_as_no_trade(broker):
     assert broker(["REFUSED"], False) == {"REFUSED": None}
 
 
+@pytest.fixture
+def symbol_table(monkeypatch):
+    listed = {"PNB29DEC26108CE", "PNB29DEC26139CE", "PNB29DEC26139PE"}
+    monkeypatch.setattr(
+        "database.token_db.get_token", lambda symbol, exchange: "1" if symbol in listed else None
+    )
+
+
+@pytest.mark.parametrize(
+    ("symbol", "expected"),
+    [
+        ("PNB29DEC26108PE", True),  # listed as a call alone
+        ("PNB29DEC26139PE", False),
+        ("PNB24NOV26139PE", False),  # expired: neither side is known now
+        ("PNB29DEC26FUT", False),
+    ],
+)
+def test_only_a_missing_side_of_a_listed_strike_never_existed(symbol_table, symbol, expected):
+    assert basis.never_listed(symbol, "NFO") is expected
+
+
+def test_a_side_never_listed_is_no_contract_and_not_a_refusal(symbol_table, monkeypatch):
+    refuse = (False, {"message": "Symbol not found"}, 400)
+    monkeypatch.setattr(store, "stored_history", lambda *a, **k: refuse)
+    day = ("1m", "2026-12-21", "2026-12-21", "k")
+    assert vas._fetch_history("PNB29DEC26108PE", "NFO", *day) is None
+    with pytest.raises(basis.PricesRefused):
+        vas._fetch_history("PNB29DEC26139PE", "NFO", *day)
+    # The same with the store off, where the shared call answers.
+    monkeypatch.setattr(store, "stored_history", lambda *a, **k: None)
+    monkeypatch.setattr("services.strict_history.one_day", lambda *a: None)
+    monkeypatch.setattr(vas, "get_history", lambda **k: refuse)
+    assert vas._fetch_history("PNB29DEC26108PE", "NFO", *day) is None
+    with pytest.raises(basis.PricesRefused):
+        vas._fetch_history("PNB29DEC26139PE", "NFO", *day)
+
+
+def test_no_previous_close_is_asked_for_a_side_never_listed(symbol_table, monkeypatch):
+    monkeypatch.setattr(store, "stored_history", lambda *a, **k: (False, {}, 400))
+    got = basis.previous_closes(["PNB29DEC26108PE"], "NFO", DAY, date(2026, 12, 22), "k")
+    assert got == {}
+
+
 def test_a_previous_close_the_broker_refused_stops_the_chart(monkeypatch):
     monkeypatch.setattr(basis, "_last_closes", lambda *a: {})
     monkeypatch.setattr("services.quotes_service.get_multiquotes", lambda *a, **k: (False, {}, 429))

@@ -1,6 +1,7 @@
 """A chart gets every minute of every contract or a refusal, never a hole: no broker, no network."""
 
 from datetime import date, datetime, timedelta
+from zoneinfo import ZoneInfo
 
 import pandas as pd
 import pytest
@@ -308,6 +309,79 @@ def test_whatever_stops_the_request_is_a_refused_answer(upstox, monkeypatch, err
     monkeypatch.setattr(vas, "get_history", lambda **k: (True, {"data": []}, 200))
     with pytest.raises(basis.PricesRefused):
         vas._fetch_history(PNB, "NFO", "1m", str(DAY), str(DAY), "k")
+
+
+# ---- a day the broker does not have now --------------------------------------
+
+YESTERDAY = date(2026, 12, 21)
+
+
+@pytest.fixture
+def history_of_the_day(monkeypatch):
+    """A broker's history by symbol, counting what it is asked."""
+    held, asked = {}, []
+
+    class Module:
+        @staticmethod
+        def day_candles(_auth, symbol, _exchange, _day, _today):
+            asked.append(symbol)
+            if isinstance(held.get(symbol), Exception):
+                raise held[symbol]
+            return held.get(symbol, [])
+
+    Clock.minute_now = 60
+    monkeypatch.setattr(strict_history, "datetime", Clock)
+    monkeypatch.setattr(mc, "broker_module", lambda name: ("t", Module))
+    strict_history._PUBLISHED.clear()
+    yield held, asked
+    strict_history._PUBLISHED.clear()
+
+
+def test_a_day_missing_for_the_index_too_is_not_a_day_without_trades(history_of_the_day):
+    held, asked = history_of_the_day
+    ok, body, status = strict_history.one_day(PNB, "NFO", YESTERDAY)
+    assert (ok, status) == (False, 503)
+    assert "not available now" in body["message"]
+    strict_history.one_day("PNB29DEC26140CE", "NFO", YESTERDAY)
+    assert asked.count("NIFTY") == 1  # one look serves every contract of a chart
+
+
+def test_an_empty_answer_of_a_day_the_index_has_is_a_day_without_trades(history_of_the_day):
+    held, _ = history_of_the_day
+    held["NIFTY"] = [{"close": 1.0}]
+    assert strict_history.one_day(PNB, "NFO", YESTERDAY) == (
+        True,
+        {"status": "success", "data": []},
+        200,
+    )
+
+
+def test_an_empty_answer_of_today_is_not_questioned(history_of_the_day):
+    held, asked = history_of_the_day
+    assert strict_history.one_day(PNB, "NFO", DAY)[0] is True
+    assert asked == [PNB]
+
+
+def test_an_index_the_broker_refuses_proves_nothing_and_is_asked_again(history_of_the_day):
+    held, asked = history_of_the_day
+    held["NIFTY"] = ConnectionError("no")
+    assert strict_history.published(YESTERDAY) is False
+    held["NIFTY"] = [{"close": 1.0}]
+    assert strict_history.published(YESTERDAY) is True
+
+
+def test_a_broker_that_cannot_tell_is_believed(monkeypatch):
+    monkeypatch.setattr(mc, "broker_module", lambda name: None)
+    assert strict_history.published(YESTERDAY) is True
+
+
+def test_after_the_close_the_calendars_own_time_zone_is_no_error(desk, monkeypatch):
+    # 22-Dec-2026, 17:00: every index chart failed once the session was over.
+    zone = ZoneInfo("Asia/Kolkata")
+    monkeypatch.setattr(vas, "session_close", lambda *a: CLOSES.astimezone(zone))
+    recorded(monkeypatch, range(390))
+    assert len(many(465)) == 390
+    assert desk["asked"] == []
 
 
 def test_background_history_keeps_to_the_paced_call(monkeypatch, tmp_path):

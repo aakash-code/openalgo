@@ -376,7 +376,7 @@ def stored_history(
                 _mark_owned([(sym, exch)], missing)
             held = _stored_days(sym, exch, start, end)
             for d in missing:
-                if d not in held:
+                if d not in held and strict_history.published(d):
                     _empty_days[(sym, exch, d)] = True
             return _from_store(sym, exch, iv, start, end)
     except Exception:
