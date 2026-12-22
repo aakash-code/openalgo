@@ -23,7 +23,9 @@ import numpy as np
 import pandas as pd
 
 from database.stock_oi_lake import lake
+from services import broker_allowance
 from services import minute_collector as minutes
+from utils.broker_backpressure import BrokerBusyError
 from utils.db_sessions import releases_scoped_sessions
 from utils.logging import get_logger
 from utils.thread_safe_cache import LockedTTLCache
@@ -211,8 +213,14 @@ def collect(board: Board, ask: minutes.Ask, size: int, clock: Callable[[], datet
             # A later reading is the next minute's: kept as this one, it would be wrong.
             if board.minute_of(clock()) - 1 != finished:
                 return kept
+            if not broker_allowance.spare(broker_allowance.KEEP_FROM_OPEN_INTEREST):
+                logger.warning("stock open interest: the broker's allowance is low; reading left")
+                return kept
             try:
                 answer = ask(left[i : i + size])
+            except BrokerBusyError as busy:
+                logger.warning(f"stock open interest: {busy}")
+                return kept
             except Exception:
                 logger.exception("stock open interest: one request failed")
                 continue

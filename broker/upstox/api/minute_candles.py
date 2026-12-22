@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import urllib.parse
 from collections.abc import Sequence
+from datetime import date, datetime
 from typing import Any, NamedTuple
 
 from broker.upstox.api.data import FULL_QUOTE_BATCH_SIZE, get_api_response
@@ -78,3 +79,38 @@ def latest_minutes(
             both = (_candle(row.get("prev_ohlc")), _candle(row.get("live_ohlc")))
             out[symbol] = [c for c in both if c is not None]
     return out
+
+
+def day_candles(
+    auth_token: str, symbol: str, exchange: str, day: date, today: date
+) -> list[dict[str, Any]] | None:
+    """One contract's one-minute candles of a day, oldest first; empty when it had no trade.
+
+    The history call the charts use answers a refused request with no candles
+    at all, which reads as a contract that never traded. This one raises.
+
+    Returns:
+        The candles, or None when Upstox no longer lists the contract.
+
+    Raises:
+        ConnectionError: Upstox refused the request.
+        BrokerBusyError: the allowance is used up, so it was not sent.
+    """
+    (instrument,) = get_tokens_bulk([(symbol, exchange)])
+    if not instrument:
+        return None
+    key = urllib.parse.quote(instrument)
+    path = f"{key}/minutes/1/{day}/{day}" if day != today else f"intraday/{key}/minutes/1"
+    answer = get_api_response(f"/historical-candle/{path}", auth_token)
+    if not isinstance(answer, dict) or answer.get("status") != "success":
+        errors = (answer or {}).get("errors") or [{}]
+        raise ConnectionError(f"Upstox refused {symbol}'s candles: {errors[0].get('message')}")
+    rows = []
+    for stamp, *prices, volume, oi in (answer.get("data") or {}).get("candles") or []:
+        when = datetime.fromisoformat(stamp)
+        # Before the open, the intraday request answers with the session before.
+        if when.date() != day:
+            continue
+        values = dict(zip(("open", "high", "low", "close"), map(float, prices), strict=True))
+        rows.append({"timestamp": int(when.timestamp()), **values, "volume": volume, "oi": oi})
+    return sorted(rows, key=lambda row: row["timestamp"])

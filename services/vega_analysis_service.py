@@ -39,7 +39,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date as date_type
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import pandas as pd
 import pytz
@@ -64,7 +64,7 @@ from services.option_symbol_service import (
     get_available_strikes,
     get_option_exchange,
 )
-from services import fno_calendar, stockmojo_service, vega_basis
+from services import fno_calendar, stockmojo_service, strict_history, vega_basis
 from services.quotes_service import get_multiquotes
 from services.strategy_chart_service import _resolve_trading_window
 from utils import broker_call_stats
@@ -91,6 +91,10 @@ LIVE_HISTORY_TTL = 300
 # waits on the paced broker queue. Before, every frame expired after five
 # minutes and any open after a quiet spell paid the full 12-20 s again.
 _LIVE_HISTORY = LockedTTLCache(maxsize=1024, ttl=18 * 3600)
+STEPS = {"1m": 1, "3m": 3, "5m": 5, "15m": 15}
+CANDLE_OF = {"open": "first", "high": "max", "low": "min", "close": "last", "oi": "last"}
+# The longest step between two known minutes of a kept frame still joined by quotes.
+LONGEST_QUIET = timedelta(minutes=3)
 _REFRESHING: set = set()
 _REFRESHING_LOCK = threading.Lock()
 # Minutes taken from live quotes since the last full pull, per symbol, so the
@@ -344,22 +348,57 @@ def _read_history(symbol, exchange, interval, start, end, api_key):
         return None
 
     hit = _LIVE_HISTORY.get(key)
-    if hit is not None:
-        fetched_at, frame = hit
-        if time.monotonic() - fetched_at >= LIVE_HISTORY_TTL:
+    if hit is not None and _unbroken(symbol, exchange, interval, hit[0]):
+        if time.monotonic() - hit[0] >= LIVE_HISTORY_TTL:
             _refresh_live_later(key, api_key)
-        return frame.copy()
+        return None if hit[1] is None else hit[1].copy()
     return _pull_live(key, api_key)
+
+
+def _asked_at(fetched_at):
+    """The time of day a frame kept with a monotonic stamp was asked for."""
+    return datetime.now(IST) - timedelta(seconds=time.monotonic() - fetched_at)
+
+
+def _unbroken(symbol, exchange, interval, fetched_at):
+    """Whether quotes carry a kept frame from when it was asked for up to now.
+
+    Reopened after a quiet spell, a kept frame ends where it was left and only
+    the newest minute is added to it: the minutes between would be missing, and
+    the strikes chosen from it old. Such a frame is asked for again instead.
+    """
+    now = datetime.now(IST)
+    asked = _asked_at(fetched_at)
+    closes_at = session_close(exchange, now.date())
+    if closes_at is not None:
+        # Two minutes on, the last candle is in: nothing after that is missing.
+        now = min(now, closes_at + timedelta(minutes=2))
+    quiet = LONGEST_QUIET + timedelta(minutes=int(interval.rstrip("m")) - 1)
+    quoted = _LIVE_MINUTES.get((symbol, exchange, interval, now.date().isoformat())) or {}
+    last = asked
+    for when in sorted(quoted):
+        if when > last:
+            if when - last > quiet:
+                return False
+            last = when
+    return now - last <= quiet
 
 
 def _pull_live(key, api_key):
     """Fetch one of today's frames now and keep it; None when the broker has none."""
     symbol, exchange, interval, start, end = key
+    from services import broker_allowance, minute_collector
+
+    if not broker_allowance.spare(broker_allowance.KEEP_FROM_PAGES):
+        raise vega_basis.PricesRefused([symbol])
+    # Stamped before the request waits its turn: it may hold no more than this.
+    asked = time.monotonic()
     df = _fetch_history(symbol, exchange, interval, start, end, api_key)
-    if df is None:
-        return None
-    _LIVE_HISTORY[key] = (time.monotonic(), df)
-    return df.copy()
+    if interval == "1m" and start == end:
+        minute_collector.heal(symbol, exchange, df, _asked_at(asked))
+    # None is kept too: a contract with no trade yet is not asked for every refresh.
+    _LIVE_HISTORY[key] = (asked, df)
+    return None if df is None else df.copy()
 
 
 def _refresh_live_later(key, api_key):
@@ -388,13 +427,13 @@ def _refresh_live_later(key, api_key):
             _REFRESHING.discard(key)
 
 
-# A record frame is used only when it holds at least this share of the
-# session's minutes so far; otherwise the broker's candles are asked for.
+# Below this share of the session's minutes so far a record is not worth filling:
+# the broker's candles are used instead.
 RECORD_COMPLETE_SHARE = 0.95
 
 
 def _record_frames(requests, interval, start, end):
-    """{key: frame} for today's legs the OI Flow record holds whole (fork).
+    """{key: (frame, missing minutes)} for today's legs the OI Flow record holds (fork).
 
     The recorder already reads every contract of the nearest expiry each
     minute, so today's minutes need not be asked of the broker again, one
@@ -403,50 +442,83 @@ def _record_frames(requests, interval, start, end):
     the minute boundary (source "feed") are that candle's close: the chain
     call's own reading comes a few seconds later and, measured on 1-Dec-2026
     against the broker's candles over 56 contracts, was 1.2% off at the
-    median and 12% at the 99th percentile. So a leg is read from the record
-    only when every one of its minutes came from the feed. Coarser
-    intervals are the last minute of each bucket from the session open, as
-    the broker builds its candles. Only with the live option book on
-    (OI_BOOK_ENABLED); anything not held whole goes to the broker as before.
+    median and 12% at the 99th percentile. So a minute from anywhere else
+    counts as missing, as one lost to a restart does, and the caller fills it.
+    One-minute candles whatever the interval asked for. Only with the live option book on
+    (OI_BOOK_ENABLED); a leg with too little recorded goes to the broker.
     """
     from services.live_option_book import enabled
 
     today = datetime.now(IST).date()
-    if not enabled() or start != end or start != today.isoformat():
-        return {}
-    step = {"1m": 1, "3m": 3, "5m": 5, "15m": 15}.get(interval)
-    if step is None:
+    if not enabled() or start != end or start != today.isoformat() or interval not in STEPS:
         return {}
     from database.oi_flow_db import contracts_minutes
 
-    wanted = {sym: key for key, sym, exch in requests if exch in ("NFO", "BFO", "MCX")}
+    wanted = {sym: (key, exch) for key, sym, exch in requests if exch in ("NFO", "BFO", "MCX")}
     held = contracts_minutes(list(wanted), today)
-    now = datetime.now(IST).replace(second=0, microsecond=0, tzinfo=None)
+    now = datetime.now(IST).replace(second=0, microsecond=0)
     out = {}
     for sym, rows in held.items():
-        rows = [r for r in rows if r[1] and r[1] > 0]
-        if not rows or any(r[4] != "feed" for r in rows):
-            continue
-        first = rows[0][0]
-        # Minutes the record could have by now: from its first to the last finished one.
-        expected = max(1, int((now - first).total_seconds() // 60))
-        if len(rows) < RECORD_COMPLETE_SHARE * expected:
+        key, exch = wanted[sym]
+        opens = now.replace(hour=9, minute=0 if exch == "MCX" else 15)
+        closes_at = session_close(exch, today)
+        # The minute just finished may not be recorded yet, so it is not required.
+        end_at = (
+            now - timedelta(minutes=1)
+            if closes_at is None
+            else min(now - timedelta(minutes=1), closes_at)
+        )
+        due = pd.date_range(opens, end_at, freq="1min", inclusive="left")
+        rows = [r for r in rows if r[1] and r[1] > 0 and r[4] == "feed"]
+        if not rows or not len(due):
             continue
         frame = pd.DataFrame(
             {"close": [r[1] for r in rows], "oi": [r[2] or 0 for r in rows]},
             index=pd.DatetimeIndex([IST.localize(r[0]) for r in rows]) - pd.Timedelta(minutes=1),
         )
         frame.index.name = "datetime"
-        if step > 1:
-            open_t = frame.index[0].normalize() + pd.Timedelta(hours=9, minutes=15)
-            frame = (
-                frame.resample(f"{step}min", origin=open_t, label="left", closed="left")
-                .last()
-                .dropna()
-            )
         frame["open"] = frame["high"] = frame["low"] = frame["close"]
-        out[wanted[sym]] = frame
+        missing = due.difference(frame.index)
+        if len(missing) <= (1 - RECORD_COMPLETE_SHARE) * len(due):
+            out[key] = (frame, missing)
     return out
+
+
+def _folded(frame, interval):
+    """One-minute closes as candles of `interval`: the last minute of each, from 09:15."""
+    if STEPS[interval] == 1:
+        return frame
+    open_t = frame.index[0].normalize() + pd.Timedelta(hours=9, minutes=15)
+    rule = {c: how for c, how in CANDLE_OF.items() if c in frame}
+    return (
+        frame.resample(f"{STEPS[interval]}min", origin=open_t, label="left", closed="left")
+        .agg(rule)
+        .dropna(subset=["close"])
+    )
+
+
+def _filled(record, symbol, exchange, start, end, api_key):
+    """A recorded frame with its missing minutes taken from the broker's candles."""
+    frame, missing = record
+    key = (symbol, exchange, "1m", start, end)
+    hit = _LIVE_HISTORY.get(key)
+    # A pull from after the last gap has it for good: a finished candle never
+    # changes. Newer gaps wait for the next pull, one every LIVE_HISTORY_TTL.
+    if hit is not None and (
+        _asked_at(hit[0]) - missing[-1] >= timedelta(minutes=2)
+        or time.monotonic() - hit[0] < LIVE_HISTORY_TTL
+    ):
+        pulled = hit[1]
+    else:
+        try:
+            pulled = _pull_live(key, api_key)
+        except vega_basis.PricesRefused as refused:
+            # A few minutes read on at the last price, and the next refresh asks again.
+            logger.warning(f"Vega analysis: {refused}")
+            return frame
+    if pulled is None:
+        return frame
+    return pd.concat([frame, pulled[pulled.index.isin(missing)]]).sort_index()
 
 
 def _history_many(requests, interval, start, end, api_key, strict=False):
@@ -456,12 +528,14 @@ def _history_many(requests, interval, start, end, api_key, strict=False):
     naming them, instead of reading as contracts that never traded.
     """
     from_record = _record_frames(requests, interval, start, end)
+    out = {key: frame for key, (frame, missing) in from_record.items() if not len(missing)}
     futures = {
-        key: _FETCH_POOL.submit(_history_df, sym, exch, interval, start, end, api_key, strict)
+        key: _FETCH_POOL.submit(_filled, from_record[key], sym, exch, start, end, api_key)
+        if key in from_record
+        else _FETCH_POOL.submit(_history_df, sym, exch, interval, start, end, api_key, strict)
         for key, sym, exch in requests
-        if key not in from_record
+        if key not in out
     }
-    out = dict(from_record)
     refused = []
     for key, fut in futures.items():
         try:
@@ -475,7 +549,7 @@ def _history_many(requests, interval, start, end, api_key, strict=False):
             out[key] = None
     if refused:
         raise vega_basis.PricesRefused(refused)
-    return out
+    return {k: _folded(df, interval) if k in from_record else df for k, df in out.items()}
 
 
 def _live_quotes(symbols, api_key):
@@ -548,7 +622,10 @@ def _fetch_history(symbol, exchange, interval, start, end, api_key):
         df = pd.DataFrame(resp.get("data", []))
         return None if df.empty else _convert_timestamp_to_ist(df)
     broker_call_stats.note("vega_analysis", "history")
-    ok, resp, _ = get_history(
+    strict = None
+    if interval == "1m" and start == end:
+        strict = strict_history.one_day(symbol, exchange, date_type.fromisoformat(start))
+    ok, resp, _ = strict or get_history(
         symbol=symbol,
         exchange=exchange,
         interval=interval,
@@ -835,7 +912,7 @@ def _build_vega_analysis(
                 404,
             )
 
-        df_spot = _history_df(spot_symbol, spot_exchange, interval, start, end, api_key)
+        df_spot = _history_df(spot_symbol, spot_exchange, interval, start, end, api_key, True)
         if df_spot is None:
             return (
                 False,

@@ -48,6 +48,7 @@ from zoneinfo import ZoneInfo
 
 import pandas as pd
 
+from services import strict_history
 from utils.keyed_locks import KeyedLocks
 from utils.logging import get_logger
 from utils.thread_safe_cache import LockedTTLCache
@@ -353,7 +354,11 @@ def stored_history(
 
             token = _bypass.set(True)
             try:
-                ok, body, status = get_history(
+                # Background work keeps to the paced call and its own share.
+                strict = None
+                if len(missing) == 1 and not background:
+                    strict = strict_history.one_day(sym, exch, missing[0])
+                ok, body, status = strict or get_history(
                     sym,
                     exch,
                     "1m",

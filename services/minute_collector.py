@@ -11,7 +11,9 @@ cover every stock, and the candles are the broker's own.
   recorded indices and commodities are left out: the OI Flow record and
   Historify hold their minutes already.
 * A contract's day is served from here only when no minute of it is missing.
-  Anything else is asked of the broker exactly as before.
+  One history request fills what was missed, once for the rest of the day.
+* It stops while the broker's allowance is low (services/broker_allowance.py):
+  its minutes can be filled later, a strategy's price lookup cannot.
 * Off unless MINUTE_CANDLES_ENABLED=true, and meant for one instance per broker
   account: the allowance is shared by all of them.
 """
@@ -30,6 +32,8 @@ import pandas as pd
 import pytz
 
 from database import candle_lake
+from services import broker_allowance
+from utils.broker_backpressure import BrokerBusyError
 from utils.db_sessions import releases_scoped_sessions
 from utils.logging import get_logger
 from utils.shutdown import register_shutdown_hook
@@ -121,6 +125,30 @@ class Board:
             [self.opens + timedelta(minutes=int(m)) for m in traded], prices, volume
         )
 
+    def heal(self, symbol: str, candles: pd.DataFrame | None, through: int) -> None:
+        """Fill the minutes up to `through` that were not collected, from the broker's history.
+
+        `through` is the last minute that history was complete for. A minute it
+        has no candle for is one the contract did not trade in.
+        """
+        row = self._row.get(symbol)
+        end = min(through + 1, self.minutes)
+        if row is None or end < 1:
+            return
+        found = {}
+        if candles is not None:
+            for when, candle in candles.iterrows():
+                found[self.minute_of(when)] = candle
+        with self._lock:
+            for at in np.flatnonzero(self._state[row, :end] == NOT_ASKED):
+                candle = found.get(int(at))
+                if candle is None:
+                    self._state[row, at] = NO_TRADE
+                    continue
+                self._paise[row, at] = [round(float(candle[p]) * 100) for p in _PRICES]
+                self._volume[row, at] = int(candle.get("volume") or 0)
+                self._state[row, at] = TRADED
+
     def _rows(self, start: int, end: int) -> pd.DataFrame:
         with self._lock:
             rows, at = np.nonzero(self._state[:, start:end])
@@ -142,6 +170,11 @@ class Board:
             return
         candle_lake.write_part(self.day, self._rows(self._flushed, end))
         self._flushed = end
+
+    def flush_whole(self) -> None:
+        """Write the whole day again, with the minutes history filled after they were missed."""
+        candle_lake.write_part(self.day, self._rows(0, self.minutes))
+        self._flushed = self.minutes
 
     def restore(self, rows: pd.DataFrame) -> None:
         """Take back what was on disk, after a restart during the session."""
@@ -327,8 +360,14 @@ def collect(board: Board, ask: Ask, size: int, clock: Callable[[], datetime]) ->
         for i in range(0, len(left), size):
             if board.minute_of(clock()) - 1 != finished:
                 return kept
+            if not broker_allowance.spare(broker_allowance.KEEP_FROM_CANDLES):
+                logger.info("minute candles: the broker's allowance is low; this minute waits")
+                return kept
             try:
                 answer = ask(left[i : i + size])
+            except BrokerBusyError as busy:
+                logger.warning(f"minute candles: {busy}")
+                return kept
             except Exception:
                 logger.exception("minute candles: one request failed")
                 continue
@@ -369,7 +408,7 @@ def finish(day: date | None = None) -> None:
         with _board_lock:
             board = _board
             if board is not None and (day is None or board.day == day):
-                board.flush(board.minutes)
+                board.flush_whole()
         today = datetime.now(IST).date()
         for unfinished in [*candle_lake.unfinished_days(today), day or today]:
             rows = candle_lake.finish_day(unfinished)
@@ -378,6 +417,15 @@ def finish(day: date | None = None) -> None:
         candle_lake.prune(keep_days())
     except Exception:
         logger.exception("minute candles: the day could not be finished")
+
+
+def heal(symbol: str, exchange: str, candles: pd.DataFrame | None, asked: datetime) -> None:
+    """Fill a followed contract's missed minutes from history the broker was `asked` for."""
+    board = _board
+    if board is None or exchange.upper() != EXCHANGE or board.day != asked.date():
+        return
+    # The minute before the one it was asked in may not have been in the answer yet.
+    board.heal(symbol, candles, board.minute_of(asked) - 2)
 
 
 def session_candles(symbol: str, exchange: str, day: date) -> tuple[bool, pd.DataFrame | None]:
