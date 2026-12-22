@@ -47,7 +47,12 @@ def past_chain():
 def oi_answer(live=True, span=(0, 0)):
     first = "2026-12-18 15:45:00" if live else "2026-12-18 09:15:00"
     return {
-        "c": [[221, 11, 0], [first, "2026-12-21 15:45:00", "2026-12-21 15:45:00"], [25500, 1, 3], list(span)],
+        "c": [
+            [221, 11, 0],
+            [first, "2026-12-21 15:45:00", "2026-12-21 15:45:00"],
+            [25500, 1, 3],
+            list(span),
+        ],
         "t": [first, "2026-12-21 09:15:00", "2026-12-21 09:16:00"],
         "co": [100, 130, "bad"],
         "po": [200, 190, 210],
@@ -90,7 +95,13 @@ def stockmojo(tmp_path, monkeypatch):
     monkeypatch.setattr(
         sm, "_state", {"next_request_at": 0.0, "refused_until": 0.0, "refused_login_at": 0.0}
     )
-    for cache in (sm._catalogue_cache, pd._chain_cache, pd._past_cache, so._live_cache, so._past_cache):
+    for cache in (
+        sm._catalogue_cache,
+        pd._chain_cache,
+        pd._past_cache,
+        so._live_cache,
+        so._past_cache,
+    ):
         cache.clear()
     fake = FakeStockMojo()
     monkeypatch.setattr(sm, "get_httpx_client", lambda: fake)
@@ -134,7 +145,10 @@ def test_a_live_answer_names_atm_its_range_and_whether_the_plan_cut_it_short():
 
 def test_a_fixed_strike_sends_its_calls_and_puts_and_a_range_of_none_sends_one_strike():
     legs = sm.parse_catalogue(SYMBOLS, INSTRUMENTS)["legs"][(1, 221)]
-    assert so.fixed_legs(legs, 25500.0, 1) == ([503, 504, 505, 506, 507, 508], [25450.0, 25500.0, 25550.0])
+    assert so.fixed_legs(legs, 25500.0, 1) == (
+        [503, 504, 505, 506, 507, 508],
+        [25450.0, 25500.0, 25550.0],
+    )
     assert so.fixed_legs(legs, 25500.0, 0) == ([505, 506], [25500.0])
     assert so.fixed_legs(legs, 25400.0, 1) == ([501, 502, 503, 504], [25400.0, 25450.0])
     assert so.fixed_legs(legs, 12345.0, 1) == ([], [])
@@ -211,6 +225,8 @@ def record_payload(anchor="official close"):
         "from": "2026-12-18",
         "anchor": anchor,
         "strikes": [25450.0, 25500.0, 25550.0],
+        "all_strikes": [25400.0, 25450.0, 25500.0, 25550.0, 25600.0],
+        "atm": 25500.0,
         "epochs": [epoch("09:14"), epoch("09:15"), epoch("09:16")],
         "call_oi": [90, 120, 130],
         "put_oi": [210, 230, 250],
@@ -246,6 +262,8 @@ def test_the_record_s_answer_starts_from_the_previous_close_and_skips_the_pre_op
     # Live asks the record for its latest session, not for today's date.
     assert record["view"].strikes == 2 and record["view"].day is None
     assert got["atm"] == 25500.0
+    # Every strike can be chosen as the centre, not only the ones counted now.
+    assert got["strike_list"] == [25400.0, 25450.0, 25500.0, 25550.0, 25600.0]
 
 
 def test_measured_from_the_open_the_record_s_answer_has_no_close_point(record):
@@ -259,7 +277,17 @@ def test_the_record_refuses_an_expiry_it_does_not_hold(record):
         so.from_record(so.SmartOiRequest("NIFTY", date(2026, 12, 29), None), None)
 
 
+def test_by_default_stockmojo_is_never_asked(monkeypatch, record):
+    monkeypatch.delenv("VEGA_SOURCE", raising=False)
+    monkeypatch.setattr(so, "from_stockmojo", lambda *a: pytest.fail("asked StockMojo"))
+    got = so.smart_oi(so.SmartOiRequest("NIFTY", None, None), TODAY, None)
+    assert got["source"] == "openalgo"
+    assert "fallback_reason" not in got
+
+
 def test_stockmojo_refusing_falls_back_to_the_record_and_says_why(monkeypatch, record):
+    monkeypatch.setenv("VEGA_SOURCE", "stockmojo_first")
+
     def refuse(req, today):
         raise sm.StockMojoUnavailable("StockMojo refused the saved login.")
 
@@ -270,6 +298,8 @@ def test_stockmojo_refusing_falls_back_to_the_record_and_says_why(monkeypatch, r
 
 
 def test_when_neither_answers_both_reasons_are_given(monkeypatch, record):
+    monkeypatch.setenv("VEGA_SOURCE", "stockmojo_first")
+
     def refuse(req, today):
         raise sm.StockMojoUnavailable("StockMojo refused the saved login.")
 
@@ -281,8 +311,11 @@ def test_when_neither_answers_both_reasons_are_given(monkeypatch, record):
 
 
 def test_stockmojo_answering_is_never_replaced_by_the_record(monkeypatch, record):
+    monkeypatch.setenv("VEGA_SOURCE", "stockmojo_first")
     monkeypatch.setattr(so, "from_stockmojo", lambda req, today: {"source": "stockmojo"})
-    assert so.smart_oi(so.SmartOiRequest("NIFTY", None, None), TODAY, None) == {"source": "stockmojo"}
+    assert so.smart_oi(so.SmartOiRequest("NIFTY", None, None), TODAY, None) == {
+        "source": "stockmojo"
+    }
     assert "view" not in record
 
 
@@ -312,7 +345,13 @@ def test_route_refuses_a_field_the_page_never_sends(body, message):
 
 def test_route_reads_a_full_request():
     got = route.parse_request(
-        {"underlying": " pnb ", "date": "2026-12-18", "expiry": "2026-12-29", "range": 20, "centre_strike": 141}
+        {
+            "underlying": " pnb ",
+            "date": "2026-12-18",
+            "expiry": "2026-12-29",
+            "range": 20,
+            "centre_strike": 141,
+        }
     )
     assert got == so.SmartOiRequest("PNB", date(2026, 12, 29), date(2026, 12, 18), 20, 141.0)
     assert route.parse_request({"underlying": "NIFTY"}).width == 0
@@ -325,7 +364,9 @@ def test_route_answers_unavailable_with_both_reasons(monkeypatch):
     app.register_blueprint(route.smartoi_bp)
 
     def refuse(req, today, api_key):
-        raise so.SmartOiUnavailable("StockMojo refused the saved login. Nothing recorded for PNB yet.")
+        raise so.SmartOiUnavailable(
+            "StockMojo refused the saved login. Nothing recorded for PNB yet."
+        )
 
     monkeypatch.setattr(so, "smart_oi", refuse)
     view = route.smart_oi_data.__wrapped__  # past the session check

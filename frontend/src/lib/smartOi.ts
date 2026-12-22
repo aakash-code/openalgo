@@ -75,12 +75,14 @@ function candlePoints(times: string[], n: number, timeframe: number, baseline: b
   }
   const first = baseline ? 1 : 0
   if (baseline) points.push({ value: 0, label: 0 })
-  const origin = times[first] ? epochOf(times[first]) * 1000 : 0
+  // Counted from the open, where every session starts, so a record that began
+  // late still draws its candles on the usual minutes.
+  const origin = times[first] ? epochOf(`${times[first].slice(0, 10)} 09:15:00`) * 1000 : 0
   const starts: number[] = []
   if (origin) {
     for (let i = first; i < n; i++) {
       const at = times[i] ? epochOf(times[i]) * 1000 : 0
-      if (Math.floor((at - origin) / 60000) % timeframe === 0) starts.push(i)
+      if (i === first || Math.floor((at - origin) / 60000) % timeframe === 0) starts.push(i)
     }
   }
   for (let j = 0; j < starts.length; j++) {

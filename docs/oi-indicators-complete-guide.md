@@ -1334,12 +1334,28 @@ The rest of this section is what the page draws, from either source.
 - **Not copied:** StockMojo's Drawing mode (its drawing tools) and Custom
   Strikes.
 
-## Smart OI (StockMojo, with OpenAlgo's record behind it)
+## Smart OI
 
-`/smartoi` shows StockMojo's Smart OI page inside OpenAlgo, read with the
-same StockMojo login. When StockMojo cannot answer, it reads the same totals
-from OpenAlgo's own option record (the Smart OI pane above) and says so in a
-banner with StockMojo's reason.
+`/smartoi` works like StockMojo's Smart OI page, from the open interest
+OpenAlgo records itself. `VEGA_SOURCE=stockmojo_first` reads StockMojo with the
+StockMojo login instead, and falls back to the record with StockMojo's reason
+in a banner.
+
+- **Indices:** the OI Flow record (`OI_FLOW_UNDERLYINGS`), every minute.
+- **Stocks:** `services/stock_oi.py`, on with `MINUTE_CANDLES_ENABLED=true`.
+  Every strike of each stock's nearest expiry (about 15,000 contracts, 30
+  requests a reading) is read at the close of each 3m and 5m candle, so 3m, 5m
+  and 15m are exact. A stock somebody has open is read every minute from then
+  on; before that some 1m candles are empty, and the page says so. About 420
+  of Upstox's 2,000 requests in 30 minutes, on top of the candles' 600.
+- **Nothing partial.** A minute in which any strike of the stock was not
+  answered is left out, and the page says how many readings failed.
+- **Kept** in `db/stock_oi/date=<day>/day.parquet` (`STOCK_OI_DIR`), as many
+  days as `MINUTE_CANDLES_KEEP_DAYS`. A past day can be shown from the day
+  recording began, for the nearest expiry of that day only.
+- **A stock's ATM** is the strike nearest the future of that expiry.
+- **Not compared with StockMojo for stocks:** its login was refused before a
+  stock's Smart OI was saved. The arithmetic is the indices', checked below.
 
 - **What it draws.** StockMojo adds up the call OI and the put OI of the
   chosen strikes, minute by minute, with the call and put volume traded

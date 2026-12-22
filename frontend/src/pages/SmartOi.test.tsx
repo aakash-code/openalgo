@@ -187,6 +187,31 @@ describe('SmartOi', () => {
     expect(note.parentElement).toHaveTextContent("measured from today's open")
   })
 
+  it("shows OpenAlgo's own record without a notice when there is nothing to know", async () => {
+    harness.getData.mockResolvedValue({
+      status: 'success',
+      data: { ...DATA, source: 'openalgo', anchor: 'official close', sparse: true, missed: 0 },
+    })
+    render(<SmartOi />)
+    await waitFor(() => expect(smartCandles()?.length).toBeGreaterThan(0))
+    expect(screen.queryByText(/not StockMojo/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/Stocks are read/)).not.toBeInTheDocument()
+  })
+
+  it('says why some 1 minute candles of a stock are empty, and how many readings failed', async () => {
+    harness.getData.mockResolvedValue({
+      status: 'success',
+      data: { ...DATA, source: 'openalgo', anchor: 'official close', sparse: true, missed: 2 },
+    })
+    render(<SmartOi />)
+    expect(await screen.findByText(/2 readings of the day failed/)).toBeInTheDocument()
+    expect(screen.queryByText(/Stocks are read/)).not.toBeInTheDocument()
+    const minute = screen.getByRole('tab', { name: '1m' })
+    fireEvent.mouseDown(minute)
+    fireEvent.click(minute)
+    expect(await screen.findByText(/Stocks are read at the close/)).toBeInTheDocument()
+  })
+
   it('asks the record for its own expiry when StockMojo sends no expiry list', async () => {
     harness.getCalendar.mockRejectedValue({
       response: { status: 503, data: { message: 'StockMojo is not connected.' } },

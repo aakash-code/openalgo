@@ -33,6 +33,7 @@ def candle(minute, close, volume=10):
 def lake(tmp_path, monkeypatch):
     monkeypatch.setenv("CANDLE_LAKE_DIR", str(tmp_path / "lake"))
     monkeypatch.setattr(mc, "_board", None)
+    mc._futures.clear()
 
 
 @pytest.fixture
@@ -184,13 +185,15 @@ def test_upstox_answers_are_matched_by_token_and_bad_candles_left_out(monkeypatc
     def lookup(symbol, exchange):
         return {A: "NSE_FO|1", B: "NSE_FO|2"}.get(symbol)
 
-    monkeypatch.setattr(minute_candles, "get_token", lookup)
+    monkeypatch.setattr(
+        minute_candles, "get_tokens_bulk", lambda pairs: [lookup(*pair) for pair in pairs]
+    )
     got = minute_candles.latest_minutes("t", [A, B, "GONE"], "NFO")
     assert got == {A: [Candle(1797916500, 5.0, 6.0, 4.0, 5.5, 7)], B: []}
 
 
 def test_an_upstox_refusal_is_an_error_not_an_empty_answer(monkeypatch):
-    monkeypatch.setattr(minute_candles, "get_token", lambda s, e: "NSE_FO|1")
+    monkeypatch.setattr(minute_candles, "get_tokens_bulk", lambda pairs: ["NSE_FO|1"])
     refused = {"status": "error", "errors": [{"message": "Invalid token"}]}
     monkeypatch.setattr(minute_candles, "get_api_response", lambda *a: refused)
     with pytest.raises(ConnectionError, match="Invalid token"):

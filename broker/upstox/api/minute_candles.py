@@ -15,7 +15,7 @@ from collections.abc import Sequence
 from typing import Any, NamedTuple
 
 from broker.upstox.api.data import FULL_QUOTE_BATCH_SIZE, get_api_response
-from database.token_db import get_token
+from database.token_db import get_tokens_bulk
 
 MAX_CONTRACTS = FULL_QUOTE_BATCH_SIZE
 
@@ -62,7 +62,8 @@ def latest_minutes(
     """
     if len(symbols) > MAX_CONTRACTS:
         raise ValueError(f"at most {MAX_CONTRACTS} contracts a request, not {len(symbols)}")
-    by_key = {key: s for s in symbols if (key := get_token(s, exchange))}
+    found = get_tokens_bulk([(s, exchange) for s in symbols])
+    by_key = {key: s for key, s in zip(found, symbols, strict=True) if key}
     if not by_key:
         return {}
     keys = urllib.parse.quote(",".join(by_key))

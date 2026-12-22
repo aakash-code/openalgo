@@ -11,16 +11,20 @@ export interface SmartOiSpot {
 
 /**
  * One session of call and put open interest totals, minute by minute. Live,
- * StockMojo's first point is the session before's close, which every change is
+ * the first point is the session before's close, which every change is
  * measured from; a past day starts at the open.
  */
 export interface SmartOiData {
-  /** "stockmojo", or "openalgo" when StockMojo could not answer and the page reads OpenAlgo's own record. */
+  /** "openalgo": OpenAlgo's own record; "stockmojo" with VEGA_SOURCE=stockmojo_first. */
   source: 'stockmojo' | 'openalgo'
   /** Why StockMojo could not answer, when the record answered instead. */
   fallback_reason?: string
   /** The record's: "official close", "last reading" or "open", what its changes are measured from. */
   anchor?: string | null
+  /** The record's: some minutes were not read and carry the reading before them. */
+  sparse?: boolean
+  /** The record's: readings due at a candle's close that failed. */
+  missed?: number
   underlying: string
   live: boolean
   /** "YYYY-MM-DD", the session shown. */

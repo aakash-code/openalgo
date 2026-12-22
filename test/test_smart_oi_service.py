@@ -200,7 +200,7 @@ def test_the_last_reading_close_covers_every_strike_not_only_the_near_money_ones
     monkeypatch.setattr(
         db,
         "available_sessions",
-        lambda: [
+        lambda days=10: [
             {"underlying": "NIFTY", "expiry": "22DEC26", "trade_date": today},
             {"underlying": "NIFTY", "expiry": "22DEC26", "trade_date": before},
         ],

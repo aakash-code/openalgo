@@ -33,6 +33,7 @@ from database import candle_lake
 from utils.db_sessions import releases_scoped_sessions
 from utils.logging import get_logger
 from utils.shutdown import register_shutdown_hook
+from utils.thread_safe_cache import LockedTTLCache
 
 logger = get_logger(__name__)
 
@@ -174,6 +175,9 @@ _board: Board | None = None
 _board_lock = threading.Lock()
 _scheduler: Any = None
 _scheduler_lock = threading.Lock()
+# The walk through 219 names takes about 20 seconds, and two boards are made from it.
+_futures: LockedTTLCache = LockedTTLCache(maxsize=2, ttl=12 * 3600)
+_futures_lock = threading.Lock()
 
 
 def enabled() -> bool:
@@ -201,8 +205,18 @@ def band(strikes: Sequence[float], centre: float, otm: int, itm: int) -> list[tu
     return [(k, "CE") for k in calls] + [(k, "PE") for k in puts]
 
 
+def futures_of_the_expiry(day: date) -> dict[str, tuple[str, str]]:
+    """{stock: (nearest expiry, the future of that expiry)}, worked out once a day."""
+    with _futures_lock:
+        found = _futures.get(day)
+        if not found:
+            found = _futures_of_the_expiry(day)
+            _futures[day] = found
+        return dict(found)
+
+
 def _futures_of_the_expiry(day: date) -> dict[str, tuple[str, str]]:
-    """{stock: (nearest expiry, the future of that expiry)}, the recorded names left out."""
+    """The same, from the symbol table, the recorded names left out."""
     from database.symbol import get_distinct_underlyings
     from services.expiry_service import get_expiry_dates
     from services.oi_flow_recorder_service import configured_underlyings
@@ -229,7 +243,7 @@ def contracts(day: date, api_key: str) -> list[str]:
 
     otm = _count("MINUTE_CANDLES_OTM", 18, 1, 60)
     itm = _count("MINUTE_CANDLES_ITM", 5, 0, 60)
-    futures = _futures_of_the_expiry(day)
+    futures = futures_of_the_expiry(day)
     wanted = [{"symbol": f, "exchange": EXCHANGE} for _, f in futures.values()]
     ok, answer, _ = get_multiquotes(wanted, api_key=api_key) if wanted else (False, {}, 0)
     if not ok:
@@ -253,17 +267,31 @@ def contracts(day: date, api_key: str) -> list[str]:
     return list(dict.fromkeys(out))
 
 
-def _asker(api_key: str) -> tuple[Ask, int] | None:
-    """The logged-in broker's bulk candle request and its size, or None when it has none."""
-    from database.auth_db import get_auth_token_broker
+def broker_module(name: str) -> tuple[str, Any] | None:
+    """The broker's token and its ``broker/<broker>/api/<name>.py``, or None without either."""
+    from database.auth_db import get_auth_token_broker, get_first_available_api_key
 
-    token, broker = get_auth_token_broker(api_key)[:2]
+    api_key = get_first_available_api_key()
+    token, broker = get_auth_token_broker(api_key)[:2] if api_key else (None, None)
     if not token or not broker:
         return None
     try:
-        module = importlib.import_module(f"broker.{broker}.api.minute_candles")
+        return token, importlib.import_module(f"broker.{broker}.api.{name}")
     except ModuleNotFoundError:
         return None
+
+
+def keep_days() -> int:
+    """How many finished days the two lakes keep (MINUTE_CANDLES_KEEP_DAYS)."""
+    return _count("MINUTE_CANDLES_KEEP_DAYS", 1000, 1, 100_000)
+
+
+def _asker() -> tuple[Ask, int] | None:
+    """The logged-in broker's bulk candle request and its size, or None when it has none."""
+    found = broker_module("minute_candles")
+    if found is None:
+        return None
+    token, module = found
     return (lambda symbols: module.latest_minutes(token, symbols, EXCHANGE)), module.MAX_CONTRACTS
 
 
@@ -321,7 +349,7 @@ def sweep() -> None:
         return
     try:
         api_key = get_first_available_api_key()
-        asker = _asker(api_key) if api_key else None
+        asker = _asker() if api_key else None
         board = _today_board(now, api_key) if asker else None
         if asker is None or board is None:
             return
@@ -347,7 +375,7 @@ def finish(day: date | None = None) -> None:
             rows = candle_lake.finish_day(unfinished)
             if rows:
                 logger.info(f"minute candles: {unfinished} kept, {rows} rows")
-        candle_lake.prune(_count("MINUTE_CANDLES_KEEP_DAYS", 1000, 1, 100_000))
+        candle_lake.prune(keep_days())
     except Exception:
         logger.exception("minute candles: the day could not be finished")
 
@@ -392,17 +420,26 @@ def init_minute_collector() -> None:
     from apscheduler.schedulers.background import BackgroundScheduler
     from apscheduler.triggers.cron import CronTrigger
 
+    from services import stock_oi
+
     with _scheduler_lock:
         if _scheduler is not None:
             return
         scheduler = BackgroundScheduler(timezone=IST)
-        every_minute = CronTrigger(
-            day_of_week="mon-fri", hour="9-15", second=SWEEP_SECOND, timezone=IST
-        )
-        after_close = CronTrigger(day_of_week="mon-fri", hour=15, minute=52, timezone=IST)
-        for job, trigger in ((sweep, every_minute), (finish, after_close)):
+        jobs: list[tuple[Callable[[], None], dict[str, Any]]] = [
+            (stock_oi.read_open_interest, {"hour": "9-15", "second": stock_oi.SWEEP_SECOND}),
+            (sweep, {"hour": "9-15", "second": SWEEP_SECOND}),
+            (finish, {"hour": 15, "minute": 52}),
+            (stock_oi.finish_open_interest, {"hour": 15, "minute": 53}),
+        ]
+        for job, when in jobs:
             scheduler.add_job(
-                job, trigger, id=job.__name__, max_instances=1, coalesce=True, misfire_grace_time=30
+                job,
+                CronTrigger(day_of_week="mon-fri", timezone=IST, **when),
+                id=job.__name__,
+                max_instances=1,
+                coalesce=True,
+                misfire_grace_time=30,
             )
         scheduler.start()
         _scheduler = scheduler
@@ -416,12 +453,15 @@ def stop_minute_collector() -> None:
     if scheduler is None:
         return
     scheduler.shutdown(wait=False)
+    from services import stock_oi
+
     board = _board
-    if board is not None:
-        try:
+    try:
+        if board is not None:
             board.flush(max(0, board.minute_of(datetime.now(IST))))
-        except OSError:
-            logger.exception("minute candles: the last minutes could not be kept")
+        stock_oi.keep_unsaved()
+    except OSError:
+        logger.exception("minute candles: the last minutes could not be kept")
 
 
 register_shutdown_hook(stop_minute_collector, name="minute_collector", budget_s=5.0)

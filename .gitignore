@@ -39,6 +39,7 @@ tmp/
 db/vega_results/
 db/vega_store/
 db/candles_1m/
+db/stock_oi/
 *.sqlite
 *.log
 *.jsonl

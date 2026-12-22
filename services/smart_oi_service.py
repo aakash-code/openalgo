@@ -127,6 +127,23 @@ def minute_totals(
     return {"rows": rows, "contracts": 2 * len(strikes), "base": base, "vol": vol}
 
 
+def every_minute(rows: list[dict]) -> list[dict]:
+    """The rows with each minute between two readings filled from the earlier one.
+
+    Longer candles are counted by their first minute, which may not be one that
+    was read. Nothing traded in a filled minute: its volume is in the next reading.
+    """
+    out: list[dict] = []
+    for row in rows:
+        while out and out[-1]["time"] + LABEL_SHIFT < row["time"]:
+            before = out[-1]
+            out.append(
+                {**before, "time": before["time"] + LABEL_SHIFT, "call_vol": 0, "put_vol": 0}
+            )
+        out.append(row)
+    return out
+
+
 @dataclass(frozen=True)
 class SmartOiView:
     """underlying and day; `strikes` either side of the strike nearest `centre`
@@ -151,15 +168,25 @@ def smart_oi_payload(view: SmartOiView) -> dict:
     import pytz
 
     from database.oi_flow_db import available_sessions, load_day
+    from services import stock_oi
 
-    held = [s for s in available_sessions() if s["underlying"] == view.underlying]
+    # A past day is looked for as far back as it is.
+    back = max(10, (_today() - view.day).days + 10) if view.day else 10
+    held = [s for s in available_sessions(back) if s["underlying"] == view.underlying]
     today = [s for s in held if not view.day or s["trade_date"] == view.day]
-    if not today:
-        return {"status": "empty", "message": f"Nothing recorded for {view.underlying} yet."}
-    chosen = today[0]
+    # The recorder holds the indices and commodities; the stocks are read apart.
+    stock = None if held else stock_oi.session(view.underlying, view.day)
+    if stock is not None:
+        chosen = {"expiry": stock.expiry, "trade_date": stock.day}
+        samples = stock.samples
+    elif today:
+        chosen = today[0]
+        # The whole record: a fixed window needs every strike, not each minute's own ATM +-15.
+        samples = load_day(view.underlying, chosen["expiry"], chosen["trade_date"], full_chain=True)
+    else:
+        when = f" on {view.day:%d %b %Y}" if view.day else " yet"
+        return {"status": "empty", "message": f"Nothing recorded for {view.underlying}{when}."}
     day = chosen["trade_date"]
-    # The whole record: a fixed window needs every strike, not each minute's own ATM +-15.
-    samples = load_day(view.underlying, chosen["expiry"], day, full_chain=True)
     before = [s for s in held if s["expiry"] == chosen["expiry"] and s["trade_date"] < day]
     previous = None
     prev_date = None
@@ -183,9 +210,9 @@ def smart_oi_payload(view: SmartOiView) -> dict:
         window(every, price, min(view.strikes, MAX_STRIKES)) if price and view.strikes else every
     )
     live = minute_totals(samples, strikes, previous)
-    rows = live["rows"]
+    rows = every_minute(live["rows"]) if stock is not None else live["rows"]
     ist = pytz.timezone("Asia/Kolkata")
-    if day == _today():
+    if day == _today() and stock is None:
         symbols = {
             (float(s["strike"]), s["side"]): (s["symbol"], s.get("exchange") or "")
             for s in samples
@@ -211,6 +238,13 @@ def smart_oi_payload(view: SmartOiView) -> dict:
         # when the file cannot be had) or "open" (today's first reading).
         "anchor": anchor,
         "strikes": strikes,
+        "all_strikes": every,
+        "atm": min(every, key=lambda k: abs(k - price)) if price else None,
+        # A stock is read at the 3 and 5 minute candles' closes, and every
+        # minute once somebody has it open: `sparse` when any minute is
+        # carried from the reading before, `missed` the readings that failed.
+        "sparse": stock.sparse if stock is not None else False,
+        "missed": stock.missed if stock is not None else 0,
         "gap": _gap(strikes),
         "contracts": live["contracts"],
         "oi_unit": "lots" if str(samples[0].get("exchange", "")).upper() == "MCX" else "quantity",

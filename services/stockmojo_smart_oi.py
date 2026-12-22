@@ -1,4 +1,8 @@
-"""StockMojo's Smart OI, read with the trader's StockMojo login, with OpenAlgo's own record behind it (fork).
+"""Smart OI from OpenAlgo's own record, or from StockMojo with OpenAlgo's record behind it (fork).
+
+With VEGA_SOURCE=own (the default) the totals come from OpenAlgo's record
+alone: the OI Flow recorder's for the indices, services/stock_oi.py's for the
+stocks. VEGA_SOURCE=stockmojo_first asks StockMojo with the trader's login:
 
 StockMojo's Smart OI page adds up the call open interest and the put open
 interest of one expiry's strikes, minute by minute, with the call and put
@@ -305,23 +309,19 @@ def _broker_spot(underlying: str, day: str, api_key: str | None) -> dict[str, li
     }
 
 
-def _record_atm(req: SmartOiRequest, strikes: list[float]) -> float | None:
-    """The fixed strike, else the middle of a window the record centred on the price."""
-    if req.centre_strike is not None:
-        return req.centre_strike
-    return strikes[len(strikes) // 2] if req.width and strikes else None
-
-
 def from_record(req: SmartOiRequest, api_key: str | None) -> dict[str, Any]:
     """The same totals from OpenAlgo's own option record.
 
     Raises:
         SmartOiUnavailable: the record holds nothing for that day or that expiry.
     """
+    from services import stock_oi
     from services.smart_oi_service import MAX_STRIKES, SmartOiView, smart_oi_payload
 
     name = req.underlying.upper()
     width = min(req.width, MAX_STRIKES)
+    if req.day is None:
+        stock_oi.watch(name)
     # Live asks for the latest session recorded, as StockMojo shows the last one out of hours.
     payload = smart_oi_payload(SmartOiView(name, width, req.day, req.centre_strike))
     if payload.get("status") != "success" or not payload.get("epochs"):
@@ -343,9 +343,11 @@ def from_record(req: SmartOiRequest, api_key: str | None) -> dict[str, Any]:
         "live": req.day is None,
         "date": payload["date"],
         "expiry": held.isoformat() if held else None,
-        "atm": _record_atm(req, strikes),
+        "atm": req.centre_strike if req.centre_strike is not None else payload.get("atm"),
+        "sparse": bool(payload.get("sparse")),
+        "missed": int(payload.get("missed") or 0),
         "range": _ends(strikes),
-        "strike_list": strikes,
+        "strike_list": [float(k) for k in payload.get("all_strikes") or strikes],
         "data_time": totals["time"][-1] if totals["time"] else None,
         "limited": False,
         "spot": _broker_spot(name, payload["date"], api_key),
@@ -353,11 +355,13 @@ def from_record(req: SmartOiRequest, api_key: str | None) -> dict[str, Any]:
 
 
 def smart_oi(req: SmartOiRequest, today: date, api_key: str | None) -> dict[str, Any]:
-    """StockMojo's Smart OI, or OpenAlgo's record of it when StockMojo cannot answer.
+    """Smart OI from the source VEGA_SOURCE names, StockMojo's with the record behind it.
 
     Raises:
-        SmartOiUnavailable: neither could answer; the message gives both reasons.
+        SmartOiUnavailable: nothing could answer; the message gives every reason.
     """
+    if sm.vega_source() == "own":
+        return from_record(req, api_key)
     try:
         return from_stockmojo(req, today)
     except sm.StockMojoUnavailable as refused:

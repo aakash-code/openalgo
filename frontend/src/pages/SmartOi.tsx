@@ -1,9 +1,9 @@
 /**
  * Smart OI (fork): StockMojo's Smart OI page inside OpenAlgo. The change in put
  * OI less the change in call OI for every candle, under the underlying's
- * candles, with the day's OI changes and put-call ratios beside them. Read from
- * StockMojo with the trader's StockMojo login; when StockMojo cannot answer,
- * from OpenAlgo's own option record, and the page says so.
+ * candles, with the day's OI changes and put-call ratios beside them. From
+ * OpenAlgo's own option record; with VEGA_SOURCE=stockmojo_first, from StockMojo
+ * with the record behind it, and the page says when the record answered.
  */
 
 import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
@@ -46,7 +46,7 @@ import {
 import { dataTimeLabel, expiryLabel, tooltipTime } from '@/lib/stockmojoVega'
 
 const DESCRIPTION =
-  "Each candle's change in put open interest less its change in call open interest, under the underlying's candles: a green candle is puts building faster than calls. Read from StockMojo with your StockMojo login, exactly as StockMojo's Smart OI page shows it."
+  "Each candle's change in put open interest less its change in call open interest, under the underlying's candles: a green candle is puts building faster than calls. From the open interest OpenAlgo records through the day, worked out as StockMojo's Smart OI page works it out."
 const TITLE = 'Smart OI: Net Put vs Call OI Change, Candle by Candle'
 // Compact controls, so the settings take one row on a wide screen and the charts the rest.
 const CONTROL = 'h-7 px-2 text-xs'
@@ -89,6 +89,20 @@ function anchorNote(anchor: string | null | undefined): string {
   return ''
 }
 
+/** What a trader should know about the record's own readings; empty when there is nothing. */
+function recordNotes(data: SmartOiData, timeframe: number): string[] {
+  const notes = [anchorNote(data.anchor)]
+  if (data.sparse && timeframe === 1)
+    notes.push(
+      'Stocks are read at the close of each 3 minute and 5 minute candle, and every minute once you open one, so some 1 minute candles are empty and the next one holds their change.'
+    )
+  if (data.missed)
+    notes.push(
+      `${data.missed === 1 ? 'One reading' : `${data.missed} readings`} of the day failed; the candle after each holds its change.`
+    )
+  return notes.filter(Boolean)
+}
+
 export default function SmartOi() {
   const [symbols, setSymbols] = useState<string[]>([])
   const [symbolsError, setSymbolsError] = useState<string | null>(null)
@@ -124,11 +138,10 @@ export default function SmartOi() {
       .then((res) => {
         if (cancelled) return
         if (res.status === 'success' && res.data) setSymbols(res.data)
-        else setSymbolsError(res.message ?? "StockMojo's symbol list could not be read.")
+        else setSymbolsError(res.message ?? 'The symbol list could not be read.')
       })
       .catch((failure: unknown) => {
-        if (!cancelled)
-          setSymbolsError(reasonOf(failure) ?? "StockMojo's symbol list could not be read.")
+        if (!cancelled) setSymbolsError(reasonOf(failure) ?? 'The symbol list could not be read.')
       })
     return () => {
       cancelled = true
@@ -153,7 +166,7 @@ export default function SmartOi() {
         setCal({
           key,
           calendar: null,
-          error: reasonOf(failure) ?? "StockMojo's expiry list could not be read.",
+          error: reasonOf(failure) ?? 'The expiry list could not be read.',
         })
       })
     return () => {
@@ -170,7 +183,7 @@ export default function SmartOi() {
 
   const load = useCallback(
     async (quiet = false) => {
-      // Without StockMojo's expiry list the record can still answer for its own expiry.
+      // Without the expiry list the record can still answer for its own expiry.
       if (!underlying || (!expiry && !calendarError)) return
       if (quiet && busyRef.current) return
       const seq = ++seqRef.current
@@ -291,8 +304,9 @@ export default function SmartOi() {
     [series]
   )
 
+  const notes = data ? recordNotes(data, timeframe) : []
   const stamp = live ? dataTimeLabel(data?.data_time) : null
-  // A list StockMojo could not send hides nothing the record could still draw.
+  // A list that could not be read hides nothing the record could still draw.
   const message = error ?? (data ? null : (symbolsError ?? calendarError))
   const [low, high] = data?.range ?? [null, null]
   const strikeChoices = data?.strike_list ?? []
@@ -551,10 +565,13 @@ export default function SmartOi() {
         </div>
       </section>
 
-      {data?.source === 'openalgo' && (
+      {data?.source === 'openalgo' && !data.fallback_reason && notes.length > 0 && (
+        <output className="block shrink-0 text-xs text-muted-foreground">{notes.join(' ')}</output>
+      )}
+      {data?.source === 'openalgo' && data.fallback_reason && (
         <output className="block shrink-0 rounded border border-amber-500/40 bg-amber-500/10 px-2 py-1 text-xs text-amber-700 dark:text-amber-300">
           <b>OpenAlgo's own option record, not StockMojo:</b> {data.fallback_reason} Its totals
-          agree with StockMojo's to about 0.01%, not exactly. {anchorNote(data.anchor)}
+          agree with StockMojo's to about 0.01%, not exactly. {notes.join(' ')}
         </output>
       )}
       {data?.limited && (
