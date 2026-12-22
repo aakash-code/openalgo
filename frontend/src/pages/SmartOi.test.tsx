@@ -198,13 +198,13 @@ describe('SmartOi', () => {
     expect(screen.queryByText(/Stocks are read/)).not.toBeInTheDocument()
   })
 
-  it('says why some 1 minute candles of a stock are empty, and how many readings failed', async () => {
+  it('says why some 1 minute candles of a stock are empty, and how many readings were missed', async () => {
     harness.getData.mockResolvedValue({
       status: 'success',
       data: { ...DATA, source: 'openalgo', anchor: 'official close', sparse: true, missed: 2 },
     })
     render(<SmartOi />)
-    expect(await screen.findByText(/2 readings of the day failed/)).toBeInTheDocument()
+    expect(await screen.findByText(/2 readings of the day were missed/)).toBeInTheDocument()
     expect(screen.queryByText(/Stocks are read/)).not.toBeInTheDocument()
     const minute = screen.getByRole('tab', { name: '1m' })
     fireEvent.mouseDown(minute)

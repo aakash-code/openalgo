@@ -33,6 +33,7 @@ import pytz
 
 from database import candle_lake
 from services import broker_allowance
+from utils import broker_call_stats
 from utils.broker_backpressure import BrokerBusyError
 from utils.db_sessions import releases_scoped_sessions
 from utils.logging import get_logger
@@ -364,6 +365,7 @@ def collect(board: Board, ask: Ask, size: int, clock: Callable[[], datetime]) ->
                 logger.info("minute candles: the broker's allowance is low; this minute waits")
                 return kept
             try:
+                broker_call_stats.note("minute_candles", "ohlc", len(left[i : i + size]))
                 answer = ask(left[i : i + size])
             except BrokerBusyError as busy:
                 logger.warning(f"minute candles: {busy}")

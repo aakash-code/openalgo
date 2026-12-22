@@ -25,6 +25,7 @@ import pandas as pd
 from database.stock_oi_lake import lake
 from services import broker_allowance
 from services import minute_collector as minutes
+from utils import broker_call_stats
 from utils.broker_backpressure import BrokerBusyError
 from utils.db_sessions import releases_scoped_sessions
 from utils.logging import get_logger
@@ -217,6 +218,7 @@ def collect(board: Board, ask: minutes.Ask, size: int, clock: Callable[[], datet
                 logger.warning("stock open interest: the broker's allowance is low; reading left")
                 return kept
             try:
+                broker_call_stats.note("stock_oi", "quotes", len(left[i : i + size]))
                 answer = ask(left[i : i + size])
             except BrokerBusyError as busy:
                 logger.warning(f"stock open interest: {busy}")

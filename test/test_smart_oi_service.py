@@ -211,3 +211,34 @@ def test_the_last_reading_close_covers_every_strike_not_only_the_near_money_ones
     assert got["anchor"] == "last reading"
     # Each of three calls rose from 100 to 110: a change of 30, not 230.
     assert got["call_chg"] == [30] and got["put_chg"] == [30]
+
+
+def test_an_index_minute_the_recorder_lost_keeps_the_reading_before_and_is_counted(monkeypatch):
+    # 22-Dec-2026: NIFTY had no 09:44, 09:45, 11:59, 12:00 or 13:06 after three
+    # restarts, and the page said nothing was missed.
+    from datetime import date
+
+    import database.oi_flow_db as db
+    import services.smart_oi_service as soi
+
+    day = date(2026, 12, 21)
+    read = [("09:16", 100, 5), ("09:17", 110, 9), ("09:20", 150, 30)]
+    samples = [
+        {**_sample(day, at, 25500.0, side, oi), "volume": volume}
+        for at, oi, volume in read
+        for side in ("CE", "PE")
+    ]
+    monkeypatch.setattr(db, "load_day", lambda *_a, **_k: samples)
+    monkeypatch.setattr(
+        db,
+        "available_sessions",
+        lambda _days=10: [{"underlying": "NIFTY", "expiry": "22DEC26", "trade_date": day}],
+    )
+    monkeypatch.setattr(soi, "_official_close", lambda *_a: None)
+    monkeypatch.setattr(soi, "_today", lambda: date(2026, 12, 22))
+    got = soi.smart_oi_payload(soi.SmartOiView("NIFTY", strikes=0, day=day))
+    assert got["missed"] == 2 and got["sparse"] is False
+    assert [b - a for a, b in zip(got["epochs"], got["epochs"][1:], strict=False)] == [60] * 4
+    assert got["call_oi"] == [100, 110, 110, 110, 150]
+    # What traded meanwhile is in the reading after the gap, never lost or doubled.
+    assert got["call_vol"] == [5, 4, 0, 0, 21]

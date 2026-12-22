@@ -98,7 +98,7 @@ function recordNotes(data: SmartOiData, timeframe: number): string[] {
     )
   if (data.missed)
     notes.push(
-      `${data.missed === 1 ? 'One reading' : `${data.missed} readings`} of the day failed; the candle after each holds its change.`
+      `${data.missed === 1 ? 'One reading' : `${data.missed} readings`} of the day ${data.missed === 1 ? 'was' : 'were'} missed; the candle after each holds its change.`
     )
   return notes.filter(Boolean)
 }

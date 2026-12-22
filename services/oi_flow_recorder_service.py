@@ -2,20 +2,22 @@
 OI Flow recorder: the per-minute record Writer Flow reads.
 
 Every minute its options market is open (from the market calendar), for each configured
-underlying, one option-chain call (the same one /api/v1/optionchain serves)
-records the open interest, premium and volume of every contract within
-OI_FLOW_STRIKES_AROUND_ATM strikes of ATM into db/oi_flow.duckdb. That is one
-broker call per underlying per minute: about 4% of Upstox's half-hour
-allowance for three underlyings.
+underlying, one option-chain call (the same one /api/v1/optionchain serves), or
+with OI_FLOW_RECORD_FULL_CHAIN one list of quotes for all of them together
+(services/oi_flow_bulk.py), records the open interest, premium and volume of every contract within
+OI_FLOW_STRIKES_AROUND_ATM strikes of ATM into db/oi_flow.duckdb. A chain is
+two broker calls, the underlying's price and its contracts: about 9% of
+Upstox's half-hour allowance for three underlyings.
 
 Opt-in (OI_FLOW_RECORDER_ENABLED=true, wired in app.py) and fully separate
 from the OI Profile: its own scheduler, its own database, no shared state.
 
 Minutes it did not catch are filled from one-minute history, which carries OI
 per candle on NFO, BFO and MCX (checked 16-Oct-2026): the morning, once, when
-it is started mid-day, and any minute it missed after that, every five
-minutes. A minute is missed when the process is starved: on 16-Oct-2026 a
-machine at a load average of 103 held the live beat back for six minutes, and
+it is started mid-day, and any longer gap after that, every five minutes. A
+gap of a few minutes waits for the close: it costs a call per contract, and the
+readers carry the reading before over it anyway. A minute is missed when the
+process is starved: on 16-Oct-2026 a machine at a load average of 103 held the live beat back for six minutes, and
 nothing ever went back for them. The history service paces those calls behind
 its shared gate, and rows the live recorder already holds are left alone.
 
@@ -55,6 +57,7 @@ from database.oi_flow_db import (
     release_writer,
     spot_between,
 )
+from services import broker_allowance
 from utils import broker_call_stats, stream_registry
 from utils.logging import get_logger
 from utils.thread_safe_cache import LockedTTLCache
@@ -75,6 +78,10 @@ GAP_SETTLE_MINUTES = 2
 # History either has a minute or it does not; asking a third time costs a call
 # per contract for nothing. A holiday or a broker outage stops after two.
 GAP_MAX_TRIES = 2
+# During the session a gap of fewer minutes waits for the close. One lost to a
+# restart cost some 60 calls for each of seven underlyings, from the allowance
+# strategies share, for minutes load_day leaves out between live readings.
+GAP_NOW_MINUTES = 5
 # Contracts recorded this close to a gap are the window it is filled for.
 GAP_MARGIN_MINUTES = 5
 # History calls share one queue of about three a second with the chart's own
@@ -608,6 +615,7 @@ def record_once(now_ist: datetime | None = None, only: str | None = None) -> int
     # comes back after the next one could no longer reach its own minute.
     fed = {u: _feed_minute(u, sample_time) for u, _ in active}
     written = 0
+    bulk = _bulk_chains(active, api_key, sample_time.date()) if record_full_chain() else None
     for underlying, quote_exchange in active:
         if stream_registry.should_stop():
             break  # this runs on a scheduler thread, which Python waits for at exit
@@ -618,10 +626,14 @@ def record_once(now_ist: datetime | None = None, only: str | None = None) -> int
                     f"oi_flow: no option expiry found for {underlying}, skipping it this minute"
                 )
                 continue
-            ok, chain, _ = get_option_chain(
-                underlying, quote_exchange, expiry, recorded_strikes(), api_key
-            )
-            broker_call_stats.note("oi_flow_recorder", "option_chain")
+            if bulk is not None:
+                chain = bulk.get(underlying)
+                ok = chain is not None
+            else:
+                ok, chain, _ = get_option_chain(
+                    underlying, quote_exchange, expiry, recorded_strikes(), api_key
+                )
+                broker_call_stats.note("oi_flow_recorder", "option_chain")
             # A chain that came back after its minute ended holds a later
             # minute's open interest. Stored under this one it drew a jump that
             # never happened (19-Oct-2026, NIFTY 09:59 and 10:00, when Upstox
@@ -645,6 +657,26 @@ def record_once(now_ist: datetime | None = None, only: str | None = None) -> int
         # behind the beat on 19-Oct-2026 while four other underlyings recorded.
         _rebuild_watched({underlying})
     return written
+
+
+def _bulk_chains(
+    active: list[tuple[str, str]], api_key: str, today: date
+) -> dict[str, dict] | None:
+    """Every active underlying's chain from one list of quotes; empty when it failed."""
+    from services.oi_flow_bulk import Wanted, read_chains
+
+    wanted = []
+    try:
+        for underlying, quote_exchange in active:
+            expiry = nearest_expiry(underlying, quote_exchange, api_key, today)
+            if expiry:
+                exchange = options_exchange(quote_exchange)
+                wanted.append(Wanted(underlying, quote_exchange, exchange, expiry))
+        return read_chains(wanted, api_key)
+    except Exception:
+        # Each underlying then stores what the live feed held at the minute.
+        logger.exception("oi_flow: the minute's chains could not be read")
+        return {}
 
 
 def _feed_minute(underlying: str, sample_time: datetime) -> tuple[dict[str, dict], float | None]:
@@ -971,6 +1003,18 @@ def gap_starts(missing: list[datetime]) -> list[datetime]:
     ]
 
 
+def longest_gap(missing: list[datetime]) -> int:
+    """Minutes in the longest unbroken run of missing minutes."""
+    held = set(missing)
+    longest = 0
+    for start in gap_starts(missing):
+        length = 1
+        while start + timedelta(minutes=length) in held:
+            length += 1
+        longest = max(longest, length)
+    return longest
+
+
 def fill_anchors(
     underlying: str, expiry: str, day: date, missing: list[datetime]
 ) -> dict[str, list[tuple]]:
@@ -1058,6 +1102,10 @@ def _fill_underlying(
             for m in missing_minutes(held, today, now, session)
             if _gap_tries.get((underlying, m), 0) < GAP_MAX_TRIES
         ]
+        if now.time() <= session[1] and longest_gap(missing) < GAP_NOW_MINUTES:
+            return 0
+        if not broker_allowance.spare(broker_allowance.KEEP_FROM_FILLS):
+            return 0  # before the tries are counted: it was not tried
         for m in missing:
             _gap_tries[(underlying, m)] = _gap_tries.get((underlying, m), 0) + 1
     else:
@@ -1128,6 +1176,8 @@ def _fill_underlying(
         # Hundreds of legs, each waiting its turn for history: a fill that
         # ignored the stop signal kept OpenAlgo alive for minutes after it.
         if stream_registry.should_stop():
+            break
+        if not broker_allowance.spare(broker_allowance.KEEP_FROM_FILLS):
             break
         base = {
             "underlying": underlying,

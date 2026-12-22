@@ -41,6 +41,7 @@ import threading
 import time
 from datetime import date, datetime
 
+from services import broker_allowance
 from utils import broker_call_stats
 from utils.keyed_locks import KeyedLocks
 from utils.logging import get_logger
@@ -797,7 +798,8 @@ class LiveOptionBook:
         snap = broker_call_stats.snapshot()
         logger.info(
             f"Broker calls by our option tools in the last {snap['seconds']}s: "
-            f"{snap['requests']} ({snap['by_caller']})"
+            f"{snap['requests']} ({snap['by_caller']}); the broker would take "
+            f"{broker_allowance.room()} more now"
         )
         lag, worst = self._lag_s, self._lag_worst_s
         self._lag_worst_s = 0.0

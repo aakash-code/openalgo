@@ -5,7 +5,7 @@ call never stops the beat, a minute stored twice stays one row, and a backfill
 fills gaps without overwriting what the live recorder caught.
 """
 
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -50,6 +50,9 @@ def isolated(tmp_path, monkeypatch):
     monkeypatch.setattr(rec, "FILL_REST_SECONDS", 0)
     db.init_oi_flow_database()
     yield
+
+
+AFTER_CLOSE = datetime(2026, 10, 16, 15, 50, 35, tzinfo=IST)
 
 
 def chain(oi_ce=1_000_000, oi_pe=800_000, ltp=100.0):
@@ -274,14 +277,14 @@ def _stored_sources(minute):
     return [source for (source,) in rows]
 
 
-def test_a_gap_mid_session_is_filled_for_the_contracts_recorded_around_it(fake_broker):
+def test_a_short_gap_is_filled_after_the_close_for_the_contracts_recorded_around_it(fake_broker):
     # The beat caught 09:15 and 09:18, then missed 09:16 and 09:17.
     for m in (15, 18):
         db.insert_samples(
             rec.chain_samples(chain(), "NIFTY", "NSE_INDEX", "19OCT26", _minute(9, m), "live")
         )
     rec.nearest_expiry("NIFTY", "NSE_INDEX", "k", date(2026, 10, 16))
-    rec.fill_gaps(datetime(2026, 10, 16, 9, 20, 35, tzinfo=IST))
+    rec.fill_gaps(AFTER_CLOSE)
 
     held = db.recorded_minutes("NIFTY", "19OCT26", date(2026, 10, 16))
     assert {_minute(9, 16), _minute(9, 17)} <= held
@@ -296,6 +299,53 @@ def test_a_gap_mid_session_is_filled_for_the_contracts_recorded_around_it(fake_b
     # The contracts came from the record; nobody asked for today's chain.
     assert fake_broker["chain"] == 0
     assert all(bg for _, bg in fake_broker["history"])
+
+
+def test_a_gap_of_a_few_minutes_costs_no_request_during_the_session(fake_broker):
+    # 22-Dec-2026: two minutes lost to each restart cost some 60 history calls
+    # for each of seven underlyings, while a strategy's price lookups were refused.
+    lost = (16, 17, 20, 21, 24, 25)  # six minutes, never more than two together
+    for m in range(15, 29):
+        if m not in lost:
+            db.insert_samples(
+                rec.chain_samples(chain(), "NIFTY", "NSE_INDEX", "19OCT26", _minute(9, m), "live")
+            )
+    assert rec.fill_gaps(datetime(2026, 10, 16, 9, 30, 35, tzinfo=IST)) == 0
+    assert fake_broker["history"] == [] and rec._gap_tries == {}
+
+
+def test_a_short_gap_alone_is_filled_once_the_session_is_over(fake_broker):
+    whole = [_minute(9, 15) + timedelta(minutes=i) for i in range(391)]  # to 15:45
+    rows = []
+    for t in whole:
+        if t not in (_minute(9, 16), _minute(9, 17)):
+            rows += rec.chain_samples(chain(), "NIFTY", "NSE_INDEX", "19OCT26", t, "live")
+    db.insert_samples(rows)
+    rec.fill_gaps(datetime(2026, 10, 16, 15, 45, 0, tzinfo=IST))
+    assert fake_broker["history"] == []
+    rec.fill_gaps(AFTER_CLOSE)
+    assert len(_stored_sources(_minute(9, 16))) == 6
+
+
+def test_a_gap_of_five_minutes_is_filled_at_once(fake_broker):
+    for m in (15, 21):
+        db.insert_samples(
+            rec.chain_samples(chain(), "NIFTY", "NSE_INDEX", "19OCT26", _minute(9, m), "live")
+        )
+    rec.fill_gaps(datetime(2026, 10, 16, 9, 23, 35, tzinfo=IST))
+    assert len(_stored_sources(_minute(9, 16))) == 6
+
+
+def test_a_fill_leaves_the_allowance_to_strategies_and_is_not_counted_as_tried(
+    fake_broker, monkeypatch
+):
+    keep = rec.broker_allowance.KEEP_FROM_FILLS
+    monkeypatch.setattr(rec.broker_allowance, "room", lambda: keep)
+    rec.fill_gaps(AFTER_CLOSE)
+    assert fake_broker["history"] == [] and rec._gap_tries == {}
+    monkeypatch.setattr(rec.broker_allowance, "room", lambda: keep + 1)
+    rec.fill_gaps(AFTER_CLOSE)
+    assert fake_broker["history"]
 
 
 def test_with_nothing_missing_the_broker_is_not_asked(fake_broker):
@@ -554,7 +604,7 @@ def test_a_minute_holding_only_some_strikes_is_filled_again(fake_broker):
     db.insert_samples(partial)  # 2 of the 6 contracts
     assert _minute(9, 16) not in db.recorded_minutes("NIFTY", "19OCT26", date(2026, 10, 16))
     rec.nearest_expiry("NIFTY", "NSE_INDEX", "k", date(2026, 10, 16))
-    rec.fill_gaps(datetime(2026, 10, 16, 9, 20, 35, tzinfo=IST))
+    rec.fill_gaps(AFTER_CLOSE)
     assert len(_stored_sources(_minute(9, 16))) == 6
 
 

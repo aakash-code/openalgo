@@ -210,7 +210,9 @@ def smart_oi_payload(view: SmartOiView) -> dict:
         window(every, price, min(view.strikes, MAX_STRIKES)) if price and view.strikes else every
     )
     live = minute_totals(samples, strikes, previous)
-    rows = every_minute(live["rows"]) if stock is not None else live["rows"]
+    # A minute the recorder lost keeps the reading before it, and is counted for
+    # the page to say so: history's open interest is another series (above).
+    rows = every_minute(live["rows"])
     ist = pytz.timezone("Asia/Kolkata")
     if day == _today() and stock is None:
         symbols = {
@@ -242,9 +244,9 @@ def smart_oi_payload(view: SmartOiView) -> dict:
         "atm": min(every, key=lambda k: abs(k - price)) if price else None,
         # A stock is read at the 3 and 5 minute candles' closes, and every
         # minute once somebody has it open: `sparse` when any minute is
-        # carried from the reading before, `missed` the readings that failed.
+        # carried from the reading before, `missed` the readings that were lost.
         "sparse": stock.sparse if stock is not None else False,
-        "missed": stock.missed if stock is not None else 0,
+        "missed": stock.missed if stock is not None else len(rows) - len(live["rows"]),
         "gap": _gap(strikes),
         "contracts": live["contracts"],
         "oi_unit": "lots" if str(samples[0].get("exchange", "")).upper() == "MCX" else "quantity",
