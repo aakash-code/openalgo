@@ -266,6 +266,11 @@ def _stored_days(symbol: str, exchange: str, start: date, end: date) -> set[date
     return get_existing_dates(symbol, exchange, "1m", lo, hi)
 
 
+def holds_day(symbol: str, exchange: str, day: date) -> bool:
+    """Whether the local history has that contract's candles for the day."""
+    return day in _stored_days(symbol.upper(), exchange.upper(), day, day)
+
+
 def _from_store(symbol: str, exchange: str, interval: str, start: date, end: date):
     from database.historify_db import get_ohlcv
 

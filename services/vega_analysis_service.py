@@ -38,6 +38,7 @@ import os
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from datetime import date as date_type
 from datetime import datetime
 
 import pandas as pd
@@ -50,7 +51,11 @@ from services.iv_chart_service import (
     _get_quote_exchange,
     calculate_time_to_expiry_at,
 )
-from services.option_greeks_service import DEFAULT_INTEREST_RATES, parse_option_symbol
+from services.option_greeks_service import (
+    DEFAULT_INTEREST_RATES,
+    parse_option_symbol,
+    session_close,
+)
 from services.option_symbol_service import (
     NO_SPOT_EXCHANGES,
     construct_option_symbol,
@@ -59,7 +64,7 @@ from services.option_symbol_service import (
     get_available_strikes,
     get_option_exchange,
 )
-from services import stockmojo_service
+from services import fno_calendar, stockmojo_service, vega_basis
 from services.quotes_service import get_multiquotes
 from services.strategy_chart_service import _resolve_trading_window
 from utils import broker_call_stats
@@ -200,6 +205,9 @@ def compute_vega_series(times, forward, legs, strikes, expiry_dt, rate):
 #: own output on four series (two expiries x Auto/Fixed): the day averages
 #: agree to 0.1 and the minute lines to under one point.
 STOCKMOJO_OTM_STRIKES = 15
+# Raise when the method's rules change: a past day kept under the earlier ones
+# is then worked out again instead of being served.
+STOCKMOJO_RULES = 2
 
 
 def compute_total_vega_lines(times, forward, legs, call_strikes, put_strikes, expiry_dt, rate=0.0):
@@ -300,8 +308,28 @@ def nearest_expiry(listed, day):
     return best.strftime("%d%b%y").upper() if best else None
 
 
-def _history_df(symbol, exchange, interval, start, end, api_key):
-    """One symbol's candles as an IST-indexed frame, from the cache when it can."""
+def _history_df(symbol, exchange, interval, start, end, api_key, strict=False):
+    """One symbol's candles as an IST-indexed frame, from the cache when it can.
+
+    None when it has no candles, and when the broker refused, unless `strict`,
+    which raises vega_basis.PricesRefused for a refusal.
+    """
+    try:
+        return _read_history(symbol, exchange, interval, start, end, api_key)
+    except vega_basis.PricesRefused:
+        if strict:
+            raise
+        return None
+
+
+def _read_history(symbol, exchange, interval, start, end, api_key):
+    if interval == "1m" and start == end:
+        # Every F&O stock's contracts are collected each minute where that is on.
+        from services.minute_collector import session_candles
+
+        known, kept = session_candles(symbol, exchange, date_type.fromisoformat(start))
+        if known:
+            return kept
     today = datetime.now(IST).strftime("%Y-%m-%d")
     live = end >= today
     key = (symbol, exchange, interval, start, end)
@@ -344,6 +372,9 @@ def _refresh_live_later(key, api_key):
     def run():
         try:
             _pull_live(key, api_key)
+        except vega_basis.PricesRefused as refused:
+            # The frame already held stays, and the next refresh asks again.
+            logger.warning(f"Vega analysis: {refused}")
         except Exception:
             logger.exception("Vega analysis: a background history refresh failed")
         finally:
@@ -418,21 +449,32 @@ def _record_frames(requests, interval, start, end):
     return out
 
 
-def _history_many(requests, interval, start, end, api_key):
-    """{key: frame or None} for [(key, symbol, exchange)], fetched side by side."""
+def _history_many(requests, interval, start, end, api_key, strict=False):
+    """{key: frame or None} for [(key, symbol, exchange)], fetched side by side.
+
+    With `strict`, prices the broker refused raise vega_basis.PricesRefused
+    naming them, instead of reading as contracts that never traded.
+    """
     from_record = _record_frames(requests, interval, start, end)
     futures = {
-        key: _FETCH_POOL.submit(_history_df, sym, exch, interval, start, end, api_key)
+        key: _FETCH_POOL.submit(_history_df, sym, exch, interval, start, end, api_key, strict)
         for key, sym, exch in requests
         if key not in from_record
     }
     out = dict(from_record)
+    refused = []
     for key, fut in futures.items():
         try:
             out[key] = fut.result()
+        except vega_basis.PricesRefused as unanswered:
+            refused.extend(unanswered.symbols)
         except Exception:
             logger.exception("Vega analysis: a price history request failed")
+            if strict:
+                raise
             out[key] = None
+    if refused:
+        raise vega_basis.PricesRefused(refused)
     return out
 
 
@@ -461,6 +503,38 @@ def _live_quotes(symbols, api_key):
     return out
 
 
+def with_live_minute(frames, interval, day, exchange, api_key):
+    """Today's frames, {(symbol, exchange): candles}, with the minute in progress added.
+
+    Quotes taken on earlier refreshes stay, so a frame the broker answered
+    minutes ago keeps up with one collected just now. A real candle wins over a
+    quote taken for the same minute. Outside the session the frames come back
+    as they are.
+    """
+    now = datetime.now(IST)
+    closes_at = session_close(exchange, day)
+    open_t = now.replace(hour=9, minute=15, second=0, microsecond=0)
+    if day != now.date() or now < open_t or (closes_at is not None and now >= closes_at):
+        return frames
+    step = {"1m": 1, "3m": 3, "5m": 5, "15m": 15}[interval]
+    bucket = open_t + pd.Timedelta(minutes=((now - open_t).seconds // 60 // step) * step)
+    quoted = _live_quotes(list(frames), api_key)
+    out = {}
+    for (symbol, exch), df in frames.items():
+        key = (symbol, exch, interval, day.isoformat())
+        seen = dict(_LIVE_MINUTES.get(key) or {})
+        price = quoted.get((symbol, exch))
+        if price is not None:
+            seen[bucket] = price
+            _LIVE_MINUTES[key] = seen
+        extra = {t: p for t, p in seen.items() if df is None or t not in df.index}
+        if extra:
+            add = pd.DataFrame({"close": list(extra.values())}, index=pd.DatetimeIndex(list(extra)))
+            df = add if df is None else pd.concat([df, add]).sort_index()
+        out[(symbol, exch)] = df
+    return out
+
+
 def _fetch_history(symbol, exchange, interval, start, end, api_key):
     # Past days from the local options store when it has them (and kept there
     # when it does not); today, and anything the store does not serve, from the broker.
@@ -470,7 +544,7 @@ def _fetch_history(symbol, exchange, interval, start, end, api_key):
     if stored is not None:
         ok, resp, _ = stored
         if not ok:
-            return None
+            raise vega_basis.PricesRefused([symbol])
         df = pd.DataFrame(resp.get("data", []))
         return None if df.empty else _convert_timestamp_to_ist(df)
     broker_call_stats.note("vega_analysis", "history")
@@ -483,7 +557,7 @@ def _fetch_history(symbol, exchange, interval, start, end, api_key):
         api_key=api_key,
     )
     if not ok:
-        return None
+        raise vega_basis.PricesRefused([symbol])
     df = pd.DataFrame(resp.get("data", []))
     if df.empty:
         return None
@@ -585,7 +659,10 @@ def get_vega_analysis(
         if answer is not None:
             return True, answer, 200
         return False, {"status": "error", "message": why}, 503
-    path = _result_path(args) if past else None
+    own_key = args
+    if str(method).lower() == "stockmojo":
+        own_key = {**args, "rules": STOCKMOJO_RULES}
+    path = _result_path(own_key) if past else None
     if path:
         kept = _load_result(path)
         if kept is not None:
@@ -681,8 +758,9 @@ def _build_vega_analysis(
             (ATM strike + ATM call - ATM put, which makes call and put IV equal).
         method: "impact" (vega x IV change and vega level over ATM +- window) or
             "stockmojo" (total vega of ATM and the 15 strikes above for calls and
-            below for puts, minus the open, priced on the synthetic future of the
-            latest-ATM pair at rate 0; window and price_on are not used).
+            below for puts, minus the open, priced at rate 0 on the future of the
+            same expiry, or a weekly's synthetic one; the rules are in
+            services/vega_basis.py; window and price_on are not used).
 
     Returns:
         (success, response_dict, status_code)
@@ -720,6 +798,11 @@ def _build_vega_analysis(
         method = "stockmojo" if str(method).lower() == "stockmojo" else "impact"
 
         base = underlying.upper()
+        asked_interval = interval
+        if method == "stockmojo":
+            # The lines are changes since the first minute, so a longer candle is
+            # its last minute's value: a 5m chart starts from the same base as a 1m one.
+            interval = "1m"
         expiry = (expiry_date or "").strip().upper()
         quote_exchange = _get_quote_exchange(base, exchange)
         options_exchange = get_option_exchange(quote_exchange)
@@ -793,6 +876,9 @@ def _build_vega_analysis(
                 )
 
         available = get_available_strikes(base, expiry, "CE", options_exchange)
+        if not available and method == "stockmojo":
+            expires = datetime.strptime(expiry, vega_basis.EXPIRY_FORMAT).date()
+            available = fno_calendar.strikes(base, expires, day)
         if not available:
             return (
                 False,
@@ -803,9 +889,27 @@ def _build_vega_analysis(
                 404,
             )
 
-        ref_price = float(
-            df_spot["close"].iloc[-1] if strike_mode == "auto" else df_spot["open"].iloc[0]
-        )
+        now = datetime.now(IST)
+        df_fut = None
+        if method == "stockmojo":
+            fut_symbol = vega_basis.same_expiry_future(base, options_exchange, expiry, now.date())
+            if fut_symbol:
+                df_fut = _one_day(
+                    _history_df(
+                        fut_symbol, options_exchange, interval, day_str, day_str, api_key, True
+                    ),
+                    day,
+                )
+            ref_price = vega_basis.atm_price(
+                df_spot["close"],
+                None if df_fut is None else df_fut["close"],
+                vega_basis.is_index(quote_exchange),
+                strike_mode,
+            )
+        else:
+            ref_price = float(
+                df_spot["close"].iloc[-1] if strike_mode == "auto" else df_spot["open"].iloc[0]
+            )
         atm = find_atm_strike_from_actual(ref_price, available)
         # The latest candle's ATM: the strike pair the synthetic future comes from.
         latest_atm = find_atm_strike_from_actual(float(df_spot["close"].iloc[-1]), available)
@@ -827,8 +931,11 @@ def _build_vega_analysis(
         ]
         if want_future:
             requests.append((("FUT", ""), fut_symbol, options_exchange))
-        fetched = _history_many(requests, interval, day_str, day_str, api_key)
-        df_fut = _one_day(fetched.get(("FUT", "")), day) if want_future else None
+        fetched = _history_many(
+            requests, interval, day_str, day_str, api_key, method == "stockmojo"
+        )
+        if want_future:
+            df_fut = _one_day(fetched.get(("FUT", "")), day)
         legs_df = {
             key: (sym, _one_day(fetched.get(key), day))
             for key, sym, _ in requests
@@ -837,40 +944,15 @@ def _build_vega_analysis(
 
         # Live: the minute in progress comes from one multi-symbol quote, so the
         # chart moves every refresh without pulling every history again.
-        now = datetime.now(IST)
-        if day == now.date() and now.strftime("%H:%M") <= "15:30":
-            step = {"1m": 1, "3m": 3, "5m": 5, "15m": 15}[interval]
-            open_t = now.replace(hour=9, minute=15, second=0, microsecond=0)
-            bucket = open_t + pd.Timedelta(minutes=((now - open_t).seconds // 60 // step) * step)
-            if bucket >= df_spot.index[-1] and now >= open_t:
-                want = [(spot_symbol, spot_exchange)] + [
-                    (sym, options_exchange) for sym, _ in legs_df.values()
-                ]
-                ltp = _live_quotes(want, api_key)
-
-                def overlay(df, sym, exch):
-                    mkey = (sym, exch, interval, day_str)
-                    seen = dict(_LIVE_MINUTES.get(mkey) or {})
-                    price = ltp.get((sym, exch))
-                    if price is not None:
-                        seen[bucket] = price
-                        _LIVE_MINUTES[mkey] = seen
-                    if not seen:
-                        return df
-                    # A real candle wins over a quote taken for the same minute.
-                    extra = {t: p for t, p in seen.items() if df is None or t not in df.index}
-                    if not extra:
-                        return df
-                    add = pd.DataFrame(
-                        {"close": list(extra.values())}, index=pd.DatetimeIndex(list(extra))
-                    )
-                    return add if df is None else pd.concat([df, add]).sort_index()
-
-                df_spot = overlay(df_spot, spot_symbol, spot_exchange)
-                legs_df = {
-                    key: (sym, overlay(d, sym, options_exchange))
-                    for key, (sym, d) in legs_df.items()
-                }
+        frames = {(sym, options_exchange): d for sym, d in legs_df.values()}
+        frames[(spot_symbol, spot_exchange)] = df_spot
+        if df_fut is not None:
+            frames[(fut_symbol, options_exchange)] = df_fut
+        frames = with_live_minute(frames, interval, day, options_exchange, api_key)
+        df_spot = frames[(spot_symbol, spot_exchange)]
+        if df_fut is not None:
+            df_fut = frames[(fut_symbol, options_exchange)]
+        legs_df = {key: (sym, frames[(sym, options_exchange)]) for key, (sym, _) in legs_df.items()}
         if all(d is None for _, d in legs_df.values()):
             return (
                 False,
@@ -885,6 +967,19 @@ def _build_vega_analysis(
         rate = DEFAULT_INTEREST_RATES.get(options_exchange, 0) / 100.0
 
         times = list(df_spot.index)
+        if method == "stockmojo":
+            # The option session runs past the cash close, where an index has no candle.
+            traded = [d.index for d in (df_fut, *(d for _, d in legs_df.values())) if d is not None]
+            times = sorted(set(times).union(*traded))
+            opening = times[0]
+            unpriced = vega_basis.untraded_at_open(dict(legs_df.values()), opening)
+            before = vega_basis.previous_closes(
+                unpriced, options_exchange, day, now.date(), api_key
+            )
+            legs_df = {
+                key: (sym, vega_basis.with_opening(d, opening, before.get(sym)))
+                for key, (sym, d) in legs_df.items()
+            }
 
         def aligned(df):
             if df is None:
@@ -896,8 +991,8 @@ def _build_vega_analysis(
         spot_px = aligned(df_spot)
         legs = {key: aligned(d) for key, (_, d) in legs_df.items()}
 
-        # The synthetic future, carried forward. The StockMojo method takes the
-        # latest candle's ATM pair in both strike modes; the impact method the window's.
+        # The synthetic future, carried forward. The StockMojo method takes the pair
+        # nearest the latest spot in both strike modes; the impact method the window's.
         pair = latest_atm if method == "stockmojo" else atm
         ce_atm, pe_atm = legs.get((pair, "CE")), legs.get((pair, "PE"))
         synth, last_c, last_p = [], None, None
@@ -918,8 +1013,9 @@ def _build_vega_analysis(
             return out
 
         if method == "stockmojo":
-            price_on, rate = "synthetic", 0.0
-            forward = carried(synth)
+            rate = 0.0
+            price_on = "future" if df_fut is not None else "synthetic"
+            forward = carried(fut_px if df_fut is not None else synth)
         elif price_on == "future" and df_fut is not None:
             forward = carried(fut_px)
         elif price_on == "synthetic":
@@ -937,6 +1033,17 @@ def _build_vega_analysis(
             series["ce_impact"], series["pe_impact"] = series["ce_change"], series["pe_change"]
         else:
             series = compute_vega_series(times, forward, legs, strikes, expiry_dt, rate)
+
+        averages = {side: series[f"{side}_level"] for side in ("ce", "pe")}
+        if asked_interval != interval:
+            picks = stockmojo_service.candle_picks(times, int(asked_interval.rstrip("m")))
+            at = [value for _, value in picks]
+            times = [times[label] for label, _ in picks]
+            spot_px, fut_px, synth, forward = (
+                [xs[i] for i in at] for xs in (spot_px, fut_px, synth, forward)
+            )
+            series = {k: v if k == "strikes" else [v[i] for i in at] for k, v in series.items()}
+            interval = asked_interval
 
         def avg(xs):
             vals = [x for x in xs if x is not None]
@@ -960,25 +1067,30 @@ def _build_vega_analysis(
                     "strikes": strikes,
                     "future_symbol": fut_symbol if df_fut is not None else None,
                     "priced_on": price_on,
+                    "price_label": "Future" if price_on == "future" else "Synth Future",
                     "rate": rate,
                     "time": [int(t.timestamp()) for t in times],
                     "spot": spot_px,
                     "future": fut_px,
-                    "synthetic_future": synth,
+                    # The price line the page draws: what the vegas were solved against.
+                    "synthetic_future": forward if method == "stockmojo" else synth,
                     "ce_impact": series["ce_impact"],
                     "pe_impact": series["pe_impact"],
                     "ce_change": series.get("ce_change"),
                     "pe_change": series.get("pe_change"),
                     "ce_level": series["ce_level"],
                     "pe_level": series["pe_level"],
-                    "avg_ce_vega": avg(series["ce_level"]),
-                    "avg_pe_vega": avg(series["pe_level"]),
+                    "avg_ce_vega": avg(averages["ce"]),
+                    "avg_pe_vega": avg(averages["pe"]),
                     "strike_table": series["strikes"],
                     "missing_legs": [sym for (sym, d) in legs_df.values() if d is None],
                 },
             },
             200,
         )
+    except vega_basis.PricesRefused as refused:
+        logger.warning(f"Vega analysis: {refused}")
+        return False, {"status": "error", "message": str(refused)}, 503
     except Exception:
         logger.exception("Error building vega analysis")
         return (

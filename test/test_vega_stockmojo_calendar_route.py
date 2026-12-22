@@ -26,6 +26,7 @@ def client(monkeypatch, seen):
             raise answer
         return {"underlying": underlying.upper(), "expiries": ["2026-12-29"]}
 
+    monkeypatch.setenv("VEGA_SOURCE", "stockmojo_first")
     monkeypatch.setattr(sm, "calendar", calendar)
     app = Flask(__name__)
     app.secret_key = "test"

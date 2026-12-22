@@ -1,0 +1,290 @@
+"""The rules that make OpenAlgo's vega lines the same as StockMojo's: no broker, no database."""
+
+from datetime import date, datetime, timedelta
+
+import pandas as pd
+import pytest
+
+pytest.importorskip("opengreeks")
+
+from services import options_store_service as store
+from services import vega_analysis_service as vas
+from services import vega_basis as basis
+
+DAY = date(2026, 12, 14)
+BEFORE = date(2026, 12, 11)
+OPEN = vas.IST.localize(datetime(2026, 12, 14, 9, 15))
+STRIKES = [float(k) for k in range(60, 145, 5)]
+
+
+def frame(prices, start=OPEN):
+    index = pd.DatetimeIndex([start + timedelta(minutes=i) for i in range(len(prices))])
+    return pd.DataFrame({"open": prices, "close": prices}, index=index).astype(float)
+
+
+@pytest.fixture(autouse=True)
+def _fresh_closes():
+    basis._PREVIOUS_CLOSE.clear()
+    yield
+    basis._PREVIOUS_CLOSE.clear()
+
+
+def listed(*expiries):
+    return lambda base, exchange, today: [
+        {"symbol": f"{base}{e:%d%b%y}FUT".upper(), "expiry_date": e} for e in expiries
+    ]
+
+
+def test_a_monthly_expiry_is_priced_on_its_own_future(monkeypatch):
+    monkeypatch.setattr(basis, "upcoming_futures", listed(date(2026, 12, 29), date(2027, 1, 25)))
+    assert basis.same_expiry_future("PNB", "NFO", "25JAN27", DAY) == "PNB25JAN27FUT"
+    assert basis.same_expiry_future("NIFTY", "NFO", "22DEC26", DAY) is None
+
+
+def test_an_expired_future_is_named_only_when_the_history_holds_it(monkeypatch):
+    asked = []
+
+    def holds(symbol, exchange, day):
+        asked.append((symbol, exchange, day))
+        return symbol == "PNB24NOV26FUT"
+
+    monkeypatch.setattr(store, "holds_day", holds)
+    assert basis.same_expiry_future("PNB", "NFO", "24NOV26", DAY) == "PNB24NOV26FUT"
+    assert basis.same_expiry_future("NIFTY", "NFO", "08DEC26", DAY) is None
+    assert asked[0] == ("PNB24NOV26FUT", "NFO", date(2026, 11, 23))
+
+
+@pytest.mark.parametrize(
+    ("index", "mode", "expected"),
+    [
+        (True, "auto", 102.0),
+        (True, "fixed", 100.0),
+        (False, "auto", 109.0),
+        (False, "fixed", 107.0),
+    ],
+)
+def test_atm_follows_the_index_spot_and_the_stock_future(index, mode, expected):
+    spot, future = pd.Series([100.0, 101.0, 102.0]), pd.Series([107.0, 108.0, 109.0])
+    assert basis.atm_price(spot, future, index, mode) == expected
+
+
+def test_a_stock_with_no_future_falls_back_to_its_share_price():
+    assert basis.atm_price(pd.Series([100.0, 102.0]), None, False, "auto") == 102.0
+
+
+def test_only_a_contract_untraded_at_the_open_starts_from_the_previous_close():
+    traded, late = frame([5.0, 6.0]), frame([7.0], OPEN + timedelta(minutes=1))
+
+    def prices(df):
+        filled = basis.with_opening(df, OPEN, 9.0)
+        assert filled is not None
+        return list(filled["close"])
+
+    assert basis.untraded_at_open({"A": traded, "B": late, "C": None}, OPEN) == ["B", "C"]
+    assert prices(traded) == [5.0, 6.0]
+    assert prices(late) == [9.0, 7.0]
+    assert prices(None) == [9.0]
+    assert basis.with_opening(None, OPEN, None) is None
+
+
+def test_todays_previous_closes_read_the_history_then_one_quote_and_are_kept(monkeypatch):
+    quoted = []
+
+    def quotes(symbols, api_key):
+        quoted.append([s["symbol"] for s in symbols])
+        closes = {"B": 4.5, "C": 0}
+        results = [
+            {"symbol": s["symbol"], "data": {"prev_close": closes[s["symbol"]]}} for s in symbols
+        ]
+        return True, {"results": results}, 200
+
+    rows = [{"timestamp": 2, "close": 3.0}, {"timestamp": 1, "close": 2.0}]
+    monkeypatch.setattr(store, "holds_day", lambda s, e, d: s == "A" and d == BEFORE)
+    monkeypatch.setattr(store, "stored_history", lambda *a, **k: (True, {"data": rows}, 200))
+    monkeypatch.setattr("services.quotes_service.get_multiquotes", quotes)
+    ask = lambda names: basis.previous_closes(names, "NFO", DAY, DAY, "k")  # noqa: E731
+    assert ask(["A", "B", "C"]) == {"A": 3.0, "B": 4.5}
+    assert quoted == [["B", "C"]]
+    assert ask(["A", "B"]) == {"A": 3.0, "B": 4.5}
+    assert quoted == [["B", "C"]]
+
+
+def test_a_past_session_never_takes_todays_quote_for_its_previous_close(monkeypatch):
+    monkeypatch.setattr(store, "stored_history", lambda *a, **k: (True, {"data": []}, 200))
+    monkeypatch.setattr(
+        "services.quotes_service.get_multiquotes", lambda *a, **k: pytest.fail("asked for a quote")
+    )
+    assert basis.previous_closes(["A"], "NFO", DAY, date(2026, 12, 22), "k") == {}
+
+
+# --------------------------------------------- the rules together, in the service
+
+
+def price(strike, side, future):
+    """A price with time value left, so every strike's IV can be solved."""
+    inside = max(future - strike, 0) if side == "CE" else max(strike - future, 0)
+    # Puts carry 0.4 more, so strike + call - put is not the future itself.
+    return inside + 3.0 * 0.97 ** abs(strike - future) + (0.4 if side == "PE" else 0)
+
+
+@pytest.fixture
+def session(monkeypatch):
+    """Seven minutes of a stock whose future is a strike above its share price."""
+    futures = [105.0, 105.5, 106.0, 104.5, 105.5, 106.0, 105.0]
+    data = {"XYZ": frame([100.0] * 5), "XYZ29DEC26FUT": frame(futures)}
+    for k in STRIKES:
+        for side in ("CE", "PE"):
+            data[f"XYZ29DEC26{k:g}{side}"] = frame([price(k, side, f) for f in futures])
+
+    monkeypatch.setattr(vas, "_history_df", lambda s, *a: data.get(s))
+    monkeypatch.setattr(vas, "get_available_strikes", lambda *a: STRIKES)
+    monkeypatch.setattr(vas, "find_near_month_futures", lambda *a: None)
+    monkeypatch.setattr(basis, "upcoming_futures", listed(date(2026, 12, 29)))
+    monkeypatch.setattr(store, "holds_day", lambda *a: False)
+    monkeypatch.setattr(store, "stored_history", lambda *a, **k: (True, {"data": []}, 200))
+    return data
+
+
+def build(interval="1m", mode="auto"):
+    ok, body, status = vas._build_vega_analysis(
+        "XYZ",
+        "NSE",
+        "29DEC26",
+        interval,
+        "k",
+        date="2026-12-14",
+        strike_mode=mode,
+        method="stockmojo",
+    )
+    assert (ok, status) == (True, 200), body
+    return body["data"]
+
+
+def test_a_stock_is_priced_on_its_future_to_the_end_of_the_option_session(session):
+    data = build()
+    assert data["atm"] == 105.0
+    assert (data["priced_on"], data["price_label"]) == ("future", "Future")
+    assert data["synthetic_future"] == [105.0, 105.5, 106.0, 104.5, 105.5, 106.0, 105.0]
+    # The share stopped after five minutes; the options went on for two more.
+    assert len(data["time"]) == len(data["ce_change"]) == 7
+
+
+def test_a_strike_that_opens_untraded_does_not_step_the_line_up(session, monkeypatch):
+    whole = build()
+    symbol = "XYZ29DEC26110CE"
+    opened = float(session[symbol]["close"].iloc[0])
+    session[symbol] = session[symbol].iloc[2:]
+    stepped = build()
+    monkeypatch.setattr(
+        basis, "_last_closes", lambda symbols, *a: {s: opened for s in symbols if s == symbol}
+    )
+    filled = build()
+    assert filled["ce_level"][0] == whole["ce_level"][0]
+    assert filled["ce_change"][-1] == whole["ce_change"][-1]
+    # One strike of a 100-rupee stock two weeks from expiry is worth about 0.08.
+    assert 0.05 < stepped["ce_change"][-1] - whole["ce_change"][-1] < 0.1
+
+
+def test_a_longer_candle_is_the_one_minute_line_at_its_last_minute(session):
+    one, five = build("1m"), build("5m")
+    assert five["interval"] == "5m"
+    assert five["time"] == [one["time"][0], one["time"][5]]
+    assert five["ce_change"] == [one["ce_change"][4], one["ce_change"][6]]
+    assert five["synthetic_future"] == [105.5, 105.0]
+    assert five["avg_ce_vega"] == one["avg_ce_vega"]
+
+
+def test_a_past_day_kept_under_the_old_rules_is_worked_out_again(tmp_path, monkeypatch):
+    monkeypatch.setattr(vas, "RESULTS_DIR", str(tmp_path))
+    monkeypatch.setattr(vas.stockmojo_service, "vega_source", lambda: "own")
+    built = []
+
+    def fresh(**kw):
+        built.append(kw["date"])
+        return True, {"status": "success", "data": {}}, 200
+
+    monkeypatch.setattr(vas, "_build_vega_analysis", fresh)
+    ask = lambda: vas.get_vega_analysis(  # noqa: E731
+        "XYZ", "NSE", "29DEC26", "1m", "k", date="2026-12-14", method="stockmojo"
+    )
+    monkeypatch.setattr(vas, "STOCKMOJO_RULES", 1)
+    ask()
+    ask()
+    assert len(built) == 1
+    monkeypatch.setattr(vas, "STOCKMOJO_RULES", 2)
+    ask()
+    assert len(built) == 2
+
+
+@pytest.fixture
+def broker(monkeypatch):
+    """History answers by symbol: rows, or None for a refusal."""
+    answers = {"TRADED": [{"timestamp": 1797219900, "close": 5.0}], "QUIET": [], "REFUSED": None}
+
+    def history(symbol, **kwargs):
+        rows = answers[symbol]
+        return (True, {"data": rows}, 200) if rows is not None else (False, {}, 429)
+
+    monkeypatch.setattr(vas, "get_history", history)
+    monkeypatch.setattr("services.options_store_service.stored_history", lambda *a, **k: None)
+    monkeypatch.setattr(vas, "_record_frames", lambda *a: {})
+    vas._PAST_HISTORY.clear()
+    return lambda names, strict: vas._history_many(
+        [(n, n, "NFO") for n in names], "1m", "2026-12-14", "2026-12-14", "k", strict
+    )
+
+
+def test_a_quiet_contract_is_not_a_refusal(broker):
+    got = broker(["TRADED", "QUIET"], True)
+    assert got["QUIET"] is None
+    assert list(got["TRADED"]["close"]) == [5.0]
+
+
+def test_a_refused_price_is_never_read_as_no_trade(broker):
+    with pytest.raises(basis.PricesRefused) as refused:
+        broker(["TRADED", "QUIET", "REFUSED"], True)
+    assert refused.value.symbols == ("REFUSED",)
+    assert broker(["REFUSED"], False) == {"REFUSED": None}
+
+
+def test_a_previous_close_the_broker_refused_stops_the_chart(monkeypatch):
+    monkeypatch.setattr(basis, "_last_closes", lambda *a: {})
+    monkeypatch.setattr("services.quotes_service.get_multiquotes", lambda *a, **k: (False, {}, 429))
+    day = date(2026, 12, 22)
+    with pytest.raises(basis.PricesRefused, match="A, B, C and others"):
+        basis.previous_closes(["A", "B", "C", "D"], "NFO", day, day, "k")
+
+
+def test_a_past_previous_close_the_broker_refused_stops_the_chart(monkeypatch):
+    monkeypatch.setattr(store, "stored_history", lambda *a, **k: (False, {}, 429))
+    with pytest.raises(basis.PricesRefused, match="prices of A,"):
+        basis.previous_closes(["A"], "NFO", DAY, date(2026, 12, 22), "k")
+
+
+def test_a_past_previous_close_comes_from_the_broker_when_the_store_is_off(monkeypatch):
+    rows = [{"timestamp": 1, "close": 4.0}, {"timestamp": 2, "close": 4.5}]
+    asked = []
+
+    def history(**request):
+        asked.append((request["start_date"], request["end_date"]))
+        return True, {"data": rows}, 200
+
+    monkeypatch.setattr(store, "stored_history", lambda *a, **k: None)
+    monkeypatch.setattr("services.history_service.get_history", history)
+    assert basis.previous_closes(["A"], "NFO", DAY, date(2026, 12, 22), "k") == {"A": 4.5}
+    assert asked == [("2026-12-11", "2026-12-11")]
+
+
+def test_a_refused_strike_answers_with_the_reason_and_nothing_is_drawn(session, monkeypatch):
+    def refuse(symbol, *rest):
+        if symbol == "XYZ29DEC26110CE" and rest[-1] is True:
+            raise basis.PricesRefused([symbol])
+        return session.get(symbol)
+
+    monkeypatch.setattr(vas, "_history_df", refuse)
+    ok, body, status = vas._build_vega_analysis(
+        "XYZ", "NSE", "29DEC26", "1m", "k", date="2026-12-14", method="stockmojo"
+    )
+    assert (ok, status) == (False, 503)
+    assert "XYZ29DEC26110CE" in body["message"]
+    assert "data" not in body

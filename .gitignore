@@ -37,6 +37,8 @@ tmp/
 # The Writer Flow recorder's single-writer lock, held while OpenAlgo runs.
 *.duckdb.writer
 db/vega_results/
+db/vega_store/
+db/candles_1m/
 *.sqlite
 *.log
 *.jsonl

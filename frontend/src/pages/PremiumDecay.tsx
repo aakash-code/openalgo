@@ -1,8 +1,9 @@
 /**
  * Premium Decay (fork): StockMojo's Premium Decay page inside OpenAlgo. The
  * call and put premium totals of the strikes around ATM, minute by minute, and
- * how far each has moved since the day began, read with the trader's StockMojo
- * login and drawn as StockMojo's page draws them.
+ * how far each has moved since the day began, worked out from the broker's own
+ * candles (or read from StockMojo with VEGA_SOURCE=stockmojo_first) and drawn as
+ * StockMojo's page draws them.
  */
 
 import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
@@ -35,7 +36,7 @@ import { type Baseline, decayLines, decayNumber, runningAverage } from '@/lib/pr
 import { dataTimeLabel, expiryLabel } from '@/lib/stockmojoVega'
 
 const DESCRIPTION =
-  "The call and put premiums of the strikes around ATM added up, minute by minute, and how far each total has moved since the day began. A falling line is premium decaying. Read from StockMojo with your StockMojo login, exactly as StockMojo's Premium Decay page shows it."
+  "The call and put premiums of the strikes around ATM added up, minute by minute, and how far each total has moved since the day began. A falling line is premium decaying. Worked out from your broker's one-minute prices, with the strikes chosen as StockMojo's Premium Decay page chooses them."
 // The page around the two charts: app header, title, settings bar, chart headers and gaps.
 const PAGE_AROUND_CHARTS = 380
 
@@ -111,11 +112,10 @@ export default function PremiumDecay() {
       .then((res) => {
         if (cancelled) return
         if (res.status === 'success' && res.data) setSymbols(res.data)
-        else setSymbolsError(res.message ?? "StockMojo's symbol list could not be read.")
+        else setSymbolsError(res.message ?? 'The symbol list could not be read.')
       })
       .catch((failure: unknown) => {
-        if (!cancelled)
-          setSymbolsError(reasonOf(failure) ?? "StockMojo's symbol list could not be read.")
+        if (!cancelled) setSymbolsError(reasonOf(failure) ?? 'The symbol list could not be read.')
       })
     return () => {
       cancelled = true
@@ -140,7 +140,7 @@ export default function PremiumDecay() {
         setCal({
           key,
           calendar: null,
-          error: reasonOf(failure) ?? "StockMojo's expiry list could not be read.",
+          error: reasonOf(failure) ?? 'The expiry list could not be read.',
         })
       })
     return () => {

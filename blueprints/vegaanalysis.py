@@ -11,7 +11,7 @@ from flask import Blueprint, jsonify, request, session
 from flask_cors import cross_origin
 
 from database.auth_db import get_api_key_for_tradingview, get_auth_token
-from services import stockmojo_service
+from services import fno_calendar, stockmojo_service
 from services.vega_analysis_service import get_vega_analysis
 from utils.logging import get_logger
 from utils.session import check_session_validity
@@ -75,7 +75,7 @@ def vega_data():
 @vegaanalysis_bp.route("/vegaanalysis/api/stockmojo/calendar", methods=["GET"])
 @check_session_validity
 def stockmojo_calendar():
-    """StockMojo's expiries for an underlying (Live, or open on a day) and its trading days."""
+    """The expiries of an underlying (Live, or open on a day) and its trading days."""
     underlying = (request.args.get("underlying") or "").strip()
     raw_day = (request.args.get("date") or "").strip()
     if not underlying:
@@ -88,15 +88,18 @@ def stockmojo_calendar():
             return jsonify({"status": "error", "message": "Choose a valid date."}), 400
     try:
         today = datetime.now(pytz.timezone("Asia/Kolkata")).date()
-        data = stockmojo_service.calendar(underlying, day, today)
+        own = stockmojo_service.vega_source() == "own"
+        data = (fno_calendar if own else stockmojo_service).calendar(underlying, day, today)
+    except fno_calendar.NotListed as unlisted:
+        return jsonify({"status": "error", "message": str(unlisted)}), 404
     except stockmojo_service.StockMojoUnavailable as unavailable:
         return jsonify({"status": "error", "message": str(unavailable)}), 503
     except Exception:
-        logger.exception("Error reading StockMojo's calendar")
+        logger.exception("Error reading the expiry calendar")
         return jsonify(
             {
                 "status": "error",
-                "message": "StockMojo's expiry list could not be read. The details are in the error log.",
+                "message": "The expiry list could not be read. The details are in the error log.",
             }
         ), 500
     return jsonify({"status": "success", "data": data}), 200

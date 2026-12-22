@@ -1,4 +1,8 @@
-"""Premium Decay (fork): StockMojo's call and put premium totals around ATM, for /premiumdecay."""
+"""Premium Decay (fork): call and put premium totals around ATM, for /premiumdecay.
+
+OpenAlgo's own calculation from the broker's candles, or, with
+VEGA_SOURCE=stockmojo_first, StockMojo's totals read with the trader's login.
+"""
 
 from __future__ import annotations
 
@@ -7,10 +11,11 @@ from datetime import date, datetime
 from typing import Any
 
 import pytz
-from flask import Blueprint, Response, jsonify, request
+from flask import Blueprint, Response, jsonify, request, session
 
+from database.auth_db import get_api_key_for_tradingview
+from services import fno_calendar, premium_decay_service, stockmojo_service, vega_basis
 from services import stockmojo_premium_decay as decay
-from services import stockmojo_service
 from utils.logging import get_logger
 from utils.session import check_session_validity
 
@@ -82,6 +87,19 @@ def _keep(value: Any) -> tuple[tuple[float, ...], tuple[int, ...]] | None:
     )
 
 
+def _own() -> bool:
+    """Whether the pages use OpenAlgo's own data (VEGA_SOURCE=own, the default)."""
+    return stockmojo_service.vega_source() == "own"
+
+
+def _own_decay(req: decay.DecayRequest) -> dict[str, Any]:
+    user = session.get("user")
+    api_key = get_api_key_for_tradingview(user) if user else None
+    if not api_key:
+        raise fno_calendar.NotListed("Create an OpenAlgo API key on the API Key page first.")
+    return premium_decay_service.premium_decay(req, datetime.now(IST), api_key)
+
+
 def parse_request(body: Any) -> decay.DecayRequest:
     """The validated Premium Decay request.
 
@@ -109,17 +127,21 @@ def parse_request(body: Any) -> decay.DecayRequest:
 @premiumdecay_bp.route("/premiumdecay/api/data", methods=["POST"])
 @check_session_validity
 def premium_decay_data() -> tuple[Response, int]:
-    """StockMojo's call and put premium totals for one session, with the strikes behind them."""
+    """The call and put premium totals of one session, with the strikes behind them."""
     try:
         req = parse_request(request.get_json(silent=True))
     except BadRequest as bad:
         return _error(str(bad), 400)
     try:
-        data = decay.fetch_premium_decay(req, _today())
+        data = _own_decay(req) if _own() else decay.fetch_premium_decay(req, _today())
+    except vega_basis.PricesRefused as refused:
+        return _error(str(refused), 503)
+    except fno_calendar.NotListed as unlisted:
+        return _error(str(unlisted), 404)
     except stockmojo_service.StockMojoUnavailable as unavailable:
         return _error(str(unavailable), 503)
     except Exception:
-        logger.exception("Error reading StockMojo's premium decay")
+        logger.exception("Error loading premium decay")
         return _error("Premium Decay could not be loaded. The details are in the error log.", 500)
     return jsonify({"status": "success", "data": data}), 200
 
@@ -127,23 +149,21 @@ def premium_decay_data() -> tuple[Response, int]:
 @premiumdecay_bp.route("/premiumdecay/api/symbols", methods=["GET"])
 @check_session_validity
 def premium_decay_symbols() -> tuple[Response, int]:
-    """The underlyings StockMojo lists with option expiries, in its own order."""
+    """The underlyings with option expiries, indices first."""
     try:
-        names = decay.symbols()
+        names = fno_calendar.symbols() if _own() else decay.symbols()
     except stockmojo_service.StockMojoUnavailable as unavailable:
         return _error(str(unavailable), 503)
     except Exception:
-        logger.exception("Error reading StockMojo's symbol list")
-        return _error(
-            "StockMojo's symbol list could not be read. The details are in the error log.", 500
-        )
+        logger.exception("Error reading the premium decay symbol list")
+        return _error("The symbol list could not be read. The details are in the error log.", 500)
     return jsonify({"status": "success", "data": names}), 200
 
 
 @premiumdecay_bp.route("/premiumdecay/api/calendar", methods=["GET"])
 @check_session_validity
 def premium_decay_calendar() -> tuple[Response, int]:
-    """StockMojo's expiries for an underlying (Live, or open on a day) and its trading days."""
+    """The expiries of an underlying (Live, or open on a day) and its trading days."""
     underlying = (request.args.get("underlying") or "").strip()
     if not underlying:
         return _error("Choose an underlying.", 400)
@@ -152,12 +172,13 @@ def premium_decay_calendar() -> tuple[Response, int]:
     except BadRequest as bad:
         return _error(str(bad), 400)
     try:
-        data = stockmojo_service.calendar(underlying, day, _today())
+        source = fno_calendar if _own() else stockmojo_service
+        data = source.calendar(underlying, day, _today())
+    except fno_calendar.NotListed as unlisted:
+        return _error(str(unlisted), 404)
     except stockmojo_service.StockMojoUnavailable as unavailable:
         return _error(str(unavailable), 503)
     except Exception:
-        logger.exception("Error reading StockMojo's calendar")
-        return _error(
-            "StockMojo's expiry list could not be read. The details are in the error log.", 500
-        )
+        logger.exception("Error reading the premium decay calendar")
+        return _error("The expiry list could not be read. The details are in the error log.", 500)
     return jsonify({"status": "success", "data": data}), 200

@@ -1076,6 +1076,15 @@ def setup_environment(app):
                 logger.exception("Failed to initialize the Vega Analysis warm-up")
 
             try:
+                # Every F&O stock's one-minute candles, for Vega Analysis and
+                # Premium Decay. Off unless MINUTE_CANDLES_ENABLED=true.
+                from services.minute_collector import init_minute_collector
+
+                init_minute_collector()
+            except Exception:
+                logger.exception("Failed to initialize the minute candle collector")
+
+            try:
                 # Picks the morning delta spreads at 09:15 (and 09:20) on trading days.
                 from services.delta_spread_service import init_delta_spread_scheduler
 

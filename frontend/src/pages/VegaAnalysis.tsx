@@ -127,7 +127,7 @@ function sideStyle(color: string, base: number) {
 }
 
 const VEGA_DESCRIPTION =
-  "Call and put vega of the strikes around ATM through the session. StockMojo shows StockMojo's own lines, exactly as its page does; Vega impact is the premium move caused by implied volatility alone since the open; Vega level is the window's total vega. A widening gap between the lines is the market pricing calls and puts differently."
+  "Call and put vega of the strikes around ATM through the session. StockMojo is the total vega of 16 calls and 16 puts from ATM outwards since the open, by the method of StockMojo's page; Vega impact is the premium move caused by implied volatility alone since the open; Vega level is the window's total vega. A widening gap between the lines is the market pricing calls and puts differently."
 
 export default function VegaAnalysis() {
   const mode = useThemeStore((s) => s.mode)
@@ -564,7 +564,10 @@ export default function VegaAnalysis() {
 
             <Tabs value={metric} onValueChange={(v) => setMetric(v as Metric)}>
               <TabsList>
-                <TabsTrigger value="stockmojo" title="StockMojo's own call and put vega lines">
+                <TabsTrigger
+                  value="stockmojo"
+                  title="Total call and put vega since the open, by StockMojo's method"
+                >
                   StockMojo
                 </TabsTrigger>
                 <TabsTrigger value="impact">Vega impact</TabsTrigger>

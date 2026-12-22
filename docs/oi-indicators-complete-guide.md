@@ -1008,6 +1008,39 @@ every number on it comes from the server endpoint `/vegaanalysis/api/data`.
     never recompute.
   - A warm-up at 09:16:30 preloads the day.
 - **Missing prices:** a leg's missing candle carries its last traded price.
+- **The StockMojo reading without StockMojo (the default):** OpenAlgo works the
+  same lines out from the broker's own candles (`services/vega_basis.py`). The
+  rules were read off StockMojo's lines of 11, 14 and 15 December 2026.
+  - The vegas are solved on the future of the option's own expiry. A weekly
+    has none, and takes strike + call - put of the latest ATM strike.
+  - A stock's ATM is the strike nearest that future, an index's the one
+    nearest its spot. Auto takes the latest price, Fixed the close of 09:15.
+  - A strike not traded at 09:15 starts from the previous session's close.
+  - When the broker refuses any price the lines need, the page says which and
+    draws nothing: a refusal is never shown as a strike that did not trade.
+  - A longer candle is the 1m line at its last minute, and the day runs to the
+    end of the option session (15:44).
+  - How close it is, on those days: the day's average vega within 0.06% for
+    every index and stock with complete candles; SENSEX's line within 0.01% of
+    the day's range at every minute, NIFTY's within 1%. What stays different:
+    StockMojo's own 09:15 reading is sometimes seconds old, most often in a
+    thinly traded stock (MARUTI, ABB), and that moves its whole line up or down
+    by a fixed amount.
+- **Every F&O stock's minutes, collected (`MINUTE_CANDLES_ENABLED=true`):**
+  12 seconds into each minute, OpenAlgo asks the broker for the minute just
+  finished of about 9,150 contracts: every F&O stock's future and the calls and
+  puts of its nearest expiry, 18 strikes out of the money and 5 in. That is
+  about 20 requests a minute (500 contracts each), about 600 of Upstox's 2,000
+  in 30 minutes, so run it on one server per broker account. Any stock then
+  opens from memory instead of 33 history requests.
+  - The candles are the broker's own. A contract with any minute missing is
+    asked of the broker as before, never drawn with a hole.
+  - After the close the day becomes one file,
+    `db/candles_1m/date=<day>/day.parquet`, about 30 MB. The recorded indices
+    and commodities are not in it: the OI Flow record and Historify have them.
+  - Settings: `MINUTE_CANDLES_OTM` (18), `MINUTE_CANDLES_ITM` (5),
+    `MINUTE_CANDLES_KEEP_DAYS` (1000), `CANDLE_LAKE_DIR`. Needs a broker with
+    `broker/<name>/api/minute_candles.py`; today that is Upstox.
 - **StockMojo data (optional):** with `VEGA_SOURCE=stockmojo_first` and a
   StockMojo login saved on the server (`db/stockmojo_auth.json`), the
   StockMojo reading is read from StockMojo itself for every F&O stock and NSE
@@ -1257,12 +1290,22 @@ so its numbers on this day would differ a little. The formula is the same.
 
 ---
 
-## Premium Decay (StockMojo)
+## Premium Decay
 
-`/premiumdecay` shows StockMojo's Premium Decay page inside OpenAlgo, read
-with the same StockMojo login as the StockMojo method above
-(`db/stockmojo_auth.json`; it does not need `VEGA_SOURCE`). Every F&O stock
-and index StockMojo lists can be chosen.
+`/premiumdecay` works like StockMojo's Premium Decay page. By default OpenAlgo
+works the totals out itself from the broker's one-minute candles
+(`services/premium_decay_service.py`), with the strikes chosen by the rule
+below; every F&O stock and index can be chosen. With
+`VEGA_SOURCE=stockmojo_first` it reads StockMojo's totals with the StockMojo
+login instead. On OpenAlgo's own data:
+
+- a strike keeps its last price through minutes it does not trade in, and one
+  not traded yet counts from the previous session's close;
+- 5m, 15m and 1h show the chosen session only;
+- the totals have not been compared with StockMojo's, which refused the login
+  before a day of them was kept.
+
+The rest of this section is what the page draws, from either source.
 
 - **What it draws.** StockMojo adds up the call premiums and the put premiums
   of the chosen strikes, minute by minute. The first chart (Premium Decay)
@@ -1375,7 +1418,8 @@ and the weakening 26,000 wall was the obvious test.
 | Option Levels core | `services/oi_levels/core.py`, `services/oi_levels_service.py` |
 | OI Profile | `services/oi_profile_service.py`, `services/nse_oi_bhavcopy.py`, `blueprints/oiprofile.py` |
 | Vega Analysis | `services/vega_analysis_service.py`, `services/vega_warmup_service.py`, `blueprints/vegaanalysis.py` |
-| Premium Decay (StockMojo) | `services/stockmojo_premium_decay.py`, `blueprints/premiumdecay.py`, `frontend/src/pages/PremiumDecay.tsx`, `frontend/src/lib/premiumDecay.ts` |
+| Minute candles of every F&O stock | `services/minute_collector.py`, `database/candle_lake.py`, `broker/upstox/api/minute_candles.py` |
+| Premium Decay | `services/premium_decay_service.py`, `services/fno_calendar.py`, `services/stockmojo_premium_decay.py`, `blueprints/premiumdecay.py`, `frontend/src/pages/PremiumDecay.tsx`, `frontend/src/lib/premiumDecay.ts` |
 | Smart OI (StockMojo, record fallback) | `services/stockmojo_smart_oi.py`, `services/smart_oi_service.py`, `blueprints/smartoi.py`, `frontend/src/pages/SmartOi.tsx`, `frontend/src/lib/smartOi.ts` |
 | Options store | `services/options_store_service.py`, `database/historify_db.py` |
 | Worked examples (this guide's pictures and numbers) | `scripts/oi_guide_examples.py`, output in `docs/images/oi-guide/` |

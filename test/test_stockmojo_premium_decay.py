@@ -325,6 +325,7 @@ def test_route_answers_unavailable_with_the_reason(monkeypatch):
     def refuse(req, today):
         raise sm.StockMojoUnavailable("StockMojo refused the saved login.")
 
+    monkeypatch.setenv("VEGA_SOURCE", "stockmojo_first")
     monkeypatch.setattr(pd, "fetch_premium_decay", refuse)
     view = route.premium_decay_data.__wrapped__  # past the session check
     with app.test_request_context(
