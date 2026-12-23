@@ -375,7 +375,7 @@ def collect(board: Board, ask: Ask, size: int, clock: Callable[[], datetime]) ->
         for i in range(0, len(left), size):
             if board.minute_of(clock()) - 1 != finished:
                 return kept
-            if not broker_allowance.spare(broker_allowance.KEEP_FROM_CANDLES):
+            if not broker_allowance.spare(broker_allowance.KEEP_FROM_CANDLES, "candles"):
                 logger.info("minute candles: the broker's allowance is low; this minute waits")
                 return kept
             try:

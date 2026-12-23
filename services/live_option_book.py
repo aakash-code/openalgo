@@ -815,7 +815,8 @@ class LiveOptionBook:
         logger.info(
             f"Broker calls by our option tools in the last {snap['seconds']}s: "
             f"{snap['requests']} ({snap['by_caller']}); the broker would take "
-            f"{broker_allowance.room()} more now"
+            f"{broker_allowance.room()} more now, {broker_allowance.room('candles')} for "
+            f"minute candles and {broker_allowance.room('history')} for history"
         )
         lag, worst = self._lag_s, self._lag_worst_s
         self._lag_worst_s = 0.0

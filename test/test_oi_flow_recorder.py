@@ -340,10 +340,10 @@ def test_a_fill_leaves_the_allowance_to_strategies_and_is_not_counted_as_tried(
     fake_broker, monkeypatch
 ):
     keep = rec.broker_allowance.KEEP_FROM_FILLS
-    monkeypatch.setattr(rec.broker_allowance, "room", lambda: keep)
+    monkeypatch.setattr(rec.broker_allowance, "room", lambda *_: keep)
     rec.fill_gaps(AFTER_CLOSE)
     assert fake_broker["history"] == [] and rec._gap_tries == {}
-    monkeypatch.setattr(rec.broker_allowance, "room", lambda: keep + 1)
+    monkeypatch.setattr(rec.broker_allowance, "room", lambda *_: keep + 1)
     rec.fill_gaps(AFTER_CLOSE)
     assert fake_broker["history"]
 

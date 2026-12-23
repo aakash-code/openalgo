@@ -8,8 +8,12 @@ record's fills from history, then most rounds of the open interest recorder
 (services/stock_oi.py), then the candle recorder, whose missed minutes
 history fills later, then the open interest recorder, then a page's own history. What is left below that is for strategies.
 
-A broker says what it has left with ``standard_room()`` in its
-``api/rate_limiter.py``. One without it is not limited here.
+Upstox counts each kind of request apart (``broker/upstox/api/fork_budgets.py``),
+so with that switched on a recorder of minute candles no longer competes with a
+chart's history. The shares below then apply within each kind.
+
+A broker says what it has left with ``room(api)`` in its ``api/fork_budgets.py``.
+One without it is not limited here.
 """
 
 from utils.logging import get_logger
@@ -23,16 +27,19 @@ KEEP_FROM_OPEN_INTEREST = 350
 KEEP_FROM_PAGES = 200
 
 
-def room() -> int | None:
-    """Requests the broker would still take now, or None when it does not say."""
+def room(api: str = "standard") -> int | None:
+    """Requests the broker would still take now, or None when it does not say.
+
+    `api` is "candles" (minute candles), "history", or "standard" for the rest.
+    """
     from services.minute_collector import broker_module
 
-    found = broker_module("rate_limiter")
-    count = getattr(found[1], "standard_room", None) if found else None
-    return None if count is None else int(count())
+    found = broker_module("fork_budgets")
+    count = getattr(found[1], "room", None) if found else None
+    return None if count is None else int(count(api))
 
 
-def spare(keep: int) -> bool:
+def spare(keep: int, api: str = "standard") -> bool:
     """Whether a request can be sent and still leave `keep` for the others."""
-    left = room()
+    left = room(api)
     return left is None or left > keep

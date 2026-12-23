@@ -8,6 +8,18 @@ fix, live in [docs/releases](releases/).
 
 ## Fork changes since 2.0.4.4
 
+- **Charts and recorders can each use Upstox's full request limit.** Upstox says
+  the limit counts for each kind of request apart; OpenAlgo kept one count for
+  all. With `UPSTOX_SPLIT_LIMITS=true`, minute candles and price history each
+  have their own. If Upstox still refuses a request for its limit, everything
+  shares one count again until the next day. Off by default, Upstox only, and
+  orders are not affected.
+- **The fork is easier to update.** Its pages and background jobs start from one
+  file, and it edits 116 of OpenAlgo's own files instead of 176. What it edits,
+  and why, is in `docs/fork/README.md`; `scripts/fork_check.py` checks that list
+  and tries the next OpenAlgo update out without changing anything.
+- **Expired F&O downloads name their error again.** Four error handlers failed
+  themselves and hid it.
 - **The live feed is no longer rebuilt all night.** With every market closed
   the feed is silent, and the watchdog took that for a dead connection about
   every 72 seconds. It now checks at most every 30 minutes while the markets

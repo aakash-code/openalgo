@@ -65,7 +65,7 @@ def broker(monkeypatch):
     monkeypatch.setattr(
         oss, "resolve_underlying_quote", lambda *_a, **_k: ("CRUDEOIL18JAN27FUT", "MCX")
     )
-    monkeypatch.setattr(broker_allowance, "room", lambda: 1900)
+    monkeypatch.setattr(broker_allowance, "room", lambda *_: 1900)
     return fake
 
 
@@ -103,7 +103,7 @@ def test_a_refused_list_gives_no_chain(broker):
 
 
 def test_the_last_of_the_allowance_is_left_to_strategies(broker, monkeypatch):
-    monkeypatch.setattr(broker_allowance, "room", lambda: broker_allowance.KEEP_FROM_PAGES)
+    monkeypatch.setattr(broker_allowance, "room", lambda *_: broker_allowance.KEEP_FROM_PAGES)
     assert bulk.read_chains([NIFTY], "k") == {}
     assert broker.asked == []
 

@@ -29,9 +29,8 @@ applies, and what the next update would meet. It changes nothing.
 | `blueprints/python_strategy.py` | A strategy's process limit on a shared server |  |
 | `blueprints/sandbox.py` | 10 Crore starting capital |  |
 | `broker/*/streaming/*` | Open interest carried in live ticks | `test_stream_oi.py` |
-| `broker/upstox/api/data.py` | Retry on a dropped connection, month limits in history, previous close | `test_upstox_*` |
+| `broker/upstox/api/data.py` | Hooks for a budget per Upstox API; retry on a dropped connection, month limits in history, previous close | `test_upstox_*` |
 | `broker/upstox/api/order_api.py` | Retry on a dropped connection |  |
-| `broker/upstox/api/rate_limiter.py` | How many requests are left | `test_whole_session.py` |
 | `broker/upstox/database/master_contract_db.py` | Equity symbols that share a token with debt |  |
 | `database/auth_db.py` | Adds missing login columns to an old database; a failure reason that is not text |  |
 | `database/historify_db.py` | Expired F&O tables, tick bars, week and month candles. LARGE: move out later |  |

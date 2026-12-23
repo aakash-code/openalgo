@@ -24,7 +24,9 @@ def app():
 
 
 def test_every_page_answers_at_its_address(app):
-    rules = {r.rule.lstrip("/") for r in app.url_map.iter_rules() if r.endpoint == "fork_pages.page"}
+    rules = {
+        r.rule.lstrip("/") for r in app.url_map.iter_rules() if r.endpoint == "fork_pages.page"
+    }
     assert rules == PAGES
 
 

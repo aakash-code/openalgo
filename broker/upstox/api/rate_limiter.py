@@ -246,12 +246,6 @@ class SlidingWindowLimiter:
             )
             time.sleep(sleep_time)
 
-    def room(self) -> int:
-        """Requests left in the longest window, counting only what is still inside it."""
-        with self._lock:
-            since = time.time() - LONGEST_WINDOW
-            return self.max_per_30min - sum(1 for slot in self._reserved if slot > since)
-
     def depth(self) -> int:
         """Number of reservations currently tracked. Diagnostics and tests."""
         with self._lock:
@@ -305,11 +299,6 @@ def apply_rate_limit(category: str = "standard") -> None:
         logger.warning(f"Unknown Upstox rate-limit category {category!r}; using standard")
         limiter = STANDARD_LIMITER
     limiter.acquire()
-
-
-def standard_room() -> int:
-    """Standard requests left in the current 30 minutes (services/broker_allowance.py)."""
-    return STANDARD_LIMITER.room()
 
 
 MAX_RETRIES = 3

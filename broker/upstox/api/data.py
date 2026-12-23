@@ -10,6 +10,7 @@ import httpx
 import numpy as np
 import pandas as pd
 
+from broker.upstox.api import fork_budgets
 from broker.upstox.api.rate_limiter import (
     MAX_RETRIES,
     apply_rate_limit,
@@ -155,8 +156,7 @@ def get_api_response(endpoint, auth, method="GET", payload="", retry_count=0):
     """
     AUTH_TOKEN = auth
 
-    # Pace against the shared, process-wide standard budget before the request.
-    apply_rate_limit("standard")
+    fork_budgets.take_turn(endpoint)  # fork: the standard budget, or this API's own
 
     # Get the shared httpx client with connection pooling
     client = get_httpx_client()
@@ -196,6 +196,7 @@ def get_api_response(endpoint, auth, method="GET", payload="", retry_count=0):
     # Reactive handling: the proactive pacer is an estimate, Upstox's clock is
     # the truth. These are all read-only endpoints, so retrying is safe.
     if is_rate_limited(response.status_code, body):
+        fork_budgets.refused(endpoint)  # fork
         # Under gthread a delay past the data ceiling is not slept out.
         delay = (
             cap_server_delay(retry_delay_from_headers(response.headers, retry_count), "data")

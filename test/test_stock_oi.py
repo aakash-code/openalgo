@@ -71,7 +71,7 @@ def test_every_3_minute_close_is_due_with_the_first_and_the_last():
 
 @pytest.mark.parametrize(("left", "read"), [(701, [0, 2, 5, 8, 11, 14, 15]), (700, [0, 14, 15])])
 def test_a_low_allowance_reads_every_stock_only_at_15_minute_closes(board, monkeypatch, left, read):
-    monkeypatch.setattr(so.broker_allowance, "room", lambda: left)
+    monkeypatch.setattr(so.broker_allowance, "room", lambda *_: left)
     got = []
 
     def ask(symbols):
@@ -84,7 +84,7 @@ def test_a_low_allowance_reads_every_stock_only_at_15_minute_closes(board, monke
 
 
 def test_an_open_stock_is_read_every_minute_on_a_low_allowance(board, monkeypatch):
-    monkeypatch.setattr(so.broker_allowance, "room", lambda: 700)
+    monkeypatch.setattr(so.broker_allowance, "room", lambda *_: 700)
     so.watch("PNB")
     assert so.collect(board, lambda s: answer(["PNB"], 100), 500, lambda: at(3)) == 5
 

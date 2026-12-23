@@ -9,6 +9,7 @@ import pytest
 pytest.importorskip("opengreeks")
 
 from broker.upstox.api import minute_candles
+from broker.upstox.api import fork_budgets
 from broker.upstox.api.rate_limiter import SlidingWindowLimiter
 from services import broker_allowance, live_option_book, stock_oi, strict_history
 from services import minute_collector as mc
@@ -65,7 +66,7 @@ def desk(monkeypatch):
     monkeypatch.setattr(vas, "session_close", lambda *a: CLOSES)
     monkeypatch.setattr(vas, "_refresh_live_later", lambda key, api_key: asked.append("later"))
     monkeypatch.setattr(vas, "_live_quotes", lambda symbols, api_key: dict.fromkeys(symbols, 6.0))
-    monkeypatch.setattr(broker_allowance, "room", lambda: 1900)
+    monkeypatch.setattr(broker_allowance, "room", lambda *_: 1900)
     monkeypatch.setattr(mc, "datetime", Clock)
     monkeypatch.setattr(mc, "_board", None)
     vas._LIVE_HISTORY.clear()
@@ -132,7 +133,7 @@ def test_a_reopened_stock_the_broker_refuses_is_a_refusal_not_an_old_chart(desk)
 
 
 def test_a_page_leaves_the_last_requests_to_the_strategies(desk, monkeypatch):
-    monkeypatch.setattr(broker_allowance, "room", lambda: broker_allowance.KEEP_FROM_PAGES)
+    monkeypatch.setattr(broker_allowance, "room", lambda *_: broker_allowance.KEEP_FROM_PAGES)
     with pytest.raises(basis.PricesRefused, match="request limit is nearly used up"):
         desk["read"](170)
     assert desk["asked"] == []
@@ -148,7 +149,7 @@ def test_a_chart_says_whether_the_limit_or_the_broker_kept_its_prices(desk, monk
     desk["refuse"] = True
     with pytest.raises(basis.PricesRefused, match="did not answer") as broker:
         ask()
-    monkeypatch.setattr(broker_allowance, "room", lambda: broker_allowance.KEEP_FROM_PAGES)
+    monkeypatch.setattr(broker_allowance, "room", lambda *_: broker_allowance.KEEP_FROM_PAGES)
     with pytest.raises(basis.PricesRefused, match="request limit is nearly used up") as limit:
         ask()
     assert "did not answer" not in str(limit.value)
@@ -476,11 +477,12 @@ def test_room_counts_only_the_last_half_hour(monkeypatch):
     now = [1000.0]
     monkeypatch.setattr("broker.upstox.api.rate_limiter.time.time", lambda: now[0])
     limiter = SlidingWindowLimiter("t", 100, 100, 10)
+    monkeypatch.setattr(fork_budgets, "STANDARD_LIMITER", limiter)
     for _ in range(4):
         limiter.reserve()
-    assert limiter.room() == 6
+    assert fork_budgets.room() == 6
     now[0] += 1801
-    assert limiter.room() == 10
+    assert fork_budgets.room() == 10
 
 
 def test_a_broker_that_does_not_count_is_not_held_back(monkeypatch):
@@ -506,10 +508,10 @@ def test_a_recorder_stops_before_the_strategies_share(monkeypatch, collect, boar
         asked.append(symbols)
         raise BrokerBusyError("later")
 
-    monkeypatch.setattr(broker_allowance, "room", lambda: keep)
+    monkeypatch.setattr(broker_allowance, "room", lambda *_: keep)
     collect(made, ask, 500, lambda: at(15))
     assert asked == []
     # With room again it asks, and a broker that is busy is not asked twice.
-    monkeypatch.setattr(broker_allowance, "room", lambda: keep + 1)
+    monkeypatch.setattr(broker_allowance, "room", lambda *_: keep + 1)
     collect(made, ask, 500, lambda: at(15))
     assert len(asked) == 1

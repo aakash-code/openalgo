@@ -28,7 +28,7 @@ def broker(monkeypatch):
 
     monkeypatch.setattr(ep.strict_history, "one_day", one_day)
     monkeypatch.setattr(mc, "session_candles", lambda *a: (False, None))
-    monkeypatch.setattr(ep.broker_allowance, "spare", lambda keep: True)
+    monkeypatch.setattr(ep.broker_allowance, "spare", lambda *_: True)
     monkeypatch.setattr(ep.store, "holds_day", lambda s, e, d: s in disk)
     monkeypatch.setattr(ep.store, "traded_nothing", lambda s, e, d: s in empty)
     monkeypatch.setattr(ep.store, "mark_traded_nothing", lambda s, e, d: empty.add(s))
@@ -113,7 +113,7 @@ def test_the_save_waits_for_the_allowance_and_gives_up_late(broker, monkeypatch)
 
     monkeypatch.setattr(ep, "datetime", Clock)
     monkeypatch.setattr(ep.stream_registry, "wait_stop", pause)
-    monkeypatch.setattr(ep.broker_allowance, "spare", lambda keep: False)
+    monkeypatch.setattr(ep.broker_allowance, "spare", lambda *_: False)
     monkeypatch.setattr(ep.fno_calendar, "symbols", lambda: ["PNB", "SBIN"])
     assert ep.save_evening() == {}
     assert waited == [ep.PAUSE_SECONDS]

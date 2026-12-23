@@ -70,7 +70,7 @@ def _held(symbol: str, exchange: str, day: date) -> bool:
 
 def _wait_for_room() -> None:
     while not stream_registry.should_stop():
-        if broker_allowance.spare(broker_allowance.KEEP_FROM_FILLS):
+        if broker_allowance.spare(broker_allowance.KEEP_FROM_FILLS, "history"):
             return
         now = datetime.now(IST)
         if (now.hour, now.minute) >= LAST_MINUTE:

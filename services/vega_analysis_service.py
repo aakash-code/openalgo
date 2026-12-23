@@ -389,7 +389,7 @@ def _pull_live(key, api_key):
     symbol, exchange, interval, start, end = key
     from services import broker_allowance, minute_collector
 
-    if not broker_allowance.spare(broker_allowance.KEEP_FROM_PAGES):
+    if not broker_allowance.spare(broker_allowance.KEEP_FROM_PAGES, "history"):
         raise vega_basis.PricesRefused([symbol], held_back=True)
     # Stamped before the request waits its turn: it may hold no more than this.
     asked = time.monotonic()

@@ -1104,7 +1104,7 @@ def _fill_underlying(
         ]
         if now.time() <= session[1] and longest_gap(missing) < GAP_NOW_MINUTES:
             return 0
-        if not broker_allowance.spare(broker_allowance.KEEP_FROM_FILLS):
+        if not broker_allowance.spare(broker_allowance.KEEP_FROM_FILLS, "history"):
             return 0  # before the tries are counted: it was not tried
         for m in missing:
             _gap_tries[(underlying, m)] = _gap_tries.get((underlying, m), 0) + 1
@@ -1177,7 +1177,7 @@ def _fill_underlying(
         # ignored the stop signal kept OpenAlgo alive for minutes after it.
         if stream_registry.should_stop():
             break
-        if not broker_allowance.spare(broker_allowance.KEEP_FROM_FILLS):
+        if not broker_allowance.spare(broker_allowance.KEEP_FROM_FILLS, "history"):
             break
         base = {
             "underlying": underlying,
