@@ -28,6 +28,10 @@ fix, live in [docs/releases](releases/).
   5.6% low. The list now comes from the exchange's own end-of-day file, and
   Vega days already opened are worked out again. When the exchange does not
   answer, today's list is used as before.
+- **Two Vega chart indicators now ship with OpenAlgo.** Vega Analysis draws the
+  call and put vega lines under the chart. Vega Difference writes the table's
+  Difference at each candle, in the table's colours and for the chart's own
+  timeframe: positive above and negative below, or as you choose under Place.
 - **Today's finished minutes stay put after a restart.** For the recorded
   indices, a restart soon after the open left finished minutes of Vega Analysis
   and Premium Decay on a passing quote, corrected up to five minutes later.

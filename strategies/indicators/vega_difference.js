@@ -1,0 +1,533 @@
+/**
+ * Vega Difference on candles.
+ *
+ * The Difference column of the /vegaanalysis table (put vega minus call vega,
+ * both as the change since the open), written at each candle of the chart and
+ * shaded the way the table shades it. Positive numbers go above the candle and
+ * negative ones below it, unless the Place setting says otherwise.
+ *
+ * - The numbers come from OpenAlgo's own endpoint (/vegaanalysis/api/data) for
+ *   the chart's underlying: a NIFTY chart, its future or one of its options all
+ *   read NIFTY, and a stock chart reads that stock.
+ * - The day is read once at one minute. A longer candle shows the value of its
+ *   last minute, which is what the table shows on that timeframe.
+ * - Only the days on screen are read, one at a time, newest first.
+ */
+
+const IST = 19800
+const NONE = 0
+const UP = 1
+const DOWN = 2
+const MIN = 3
+const MAX = 4
+
+const round2 = (v) => Math.round(v * 100) / 100
+
+/**
+ * The table's shade of each value, oldest first: the day's highest strong green,
+ * its lowest strong red, the rest light green after a rise and light red after a
+ * fall. An unchanged value keeps the shade before it and the first has none.
+ */
+export function tonesOf(values) {
+  let high = -Infinity
+  let low = Infinity
+  for (const v of values) {
+    if (v == null) continue
+    if (v > high) high = v
+    if (v < low) low = v
+  }
+  let previous = null
+  let moved = NONE
+  return values.map((v) => {
+    if (v == null) return NONE
+    if (previous != null && v !== previous) moved = v > previous ? UP : DOWN
+    previous = v
+    return v === high ? MAX : v === low ? MIN : moved
+  })
+}
+
+/** For each candle start, the index of the last one-minute value inside it, or -1. */
+export function lastInside(starts, end, minutes) {
+  const out = new Array(starts.length).fill(-1)
+  let m = 0
+  for (let i = 0; i < starts.length; i++) {
+    const until = i + 1 < starts.length ? starts[i + 1] : end
+    while (m < minutes.length && minutes[m] < starts[i]) m++
+    while (m < minutes.length && minutes[m] < until) out[i] = m++
+  }
+  return out
+}
+
+/**
+ * The table's own rows on a timeframe: {row start: [value, shade]}. Options trade
+ * on after the index's last candle, so the day's high or low can be a row no
+ * candle on the chart shows.
+ */
+export function tableRows(day, step) {
+  const first = day.time[0]
+  const rows = new Map()
+  day.time.forEach((t, k) => rows.set(first + Math.floor((t - first) / step) * step, day.diff[k]))
+  const shades = tonesOf([...rows.values()])
+  return new Map([...rows].map(([t, v], k) => [t, [v, shades[k]]]))
+}
+
+/** The underlying of a chart symbol: NIFTY29DEC26FUT and NIFTY29DEC2625600CE give NIFTY. */
+export function rootOf(symbol) {
+  const sym = String(symbol || '').trim().toUpperCase().split(':').pop()
+  const m = /^(.+?)\d{2}(?:JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)\d{2}(?:FUT|\d+(?:\.\d+)?(?:CE|PE))$/.exec(sym)
+  return m ? m[1] : sym
+}
+
+const BSE_INDICES = new Set(['SENSEX', 'BANKEX', 'SENSEX50'])
+
+/** Where the underlying's options trade, or null when the page has none for it. */
+export function optionsExchange(root, exchange) {
+  const ex = String(exchange || '').toUpperCase()
+  if (ex === 'MCX') return 'MCX'
+  if (ex && !['NSE', 'BSE', 'NFO', 'BFO', 'NSE_INDEX', 'BSE_INDEX'].includes(ex)) return null
+  return BSE_INDICES.has(root) ? 'BFO' : 'NFO'
+}
+
+const istDate = (t) => new Date((t + IST) * 1000)
+const isoDay = (t) => istDate(t).toISOString().slice(0, 10)
+
+/** Whether the options of an exchange trade now, a few minutes past the close included. */
+export function marketOpen(nowSec, exchange) {
+  const d = istDate(nowSec)
+  const day = d.getUTCDay()
+  const hm = d.getUTCHours() * 100 + d.getUTCMinutes()
+  if (day === 0 || day === 6) return false
+  return exchange === 'MCX' ? hm >= 900 && hm <= 2358 : hm >= 915 && hm <= 1548
+}
+
+/**
+ * Which labels fit side by side: the newest, the day's high and low first, then
+ * an even count of the rest, so panning never reshuffles them.
+ */
+export function pickLabels(items, slot, spacing) {
+  const step = Math.max(1, Math.ceil(slot / spacing))
+  const kept = []
+  const take = (it) => {
+    if (kept.every((k) => Math.abs(k.x - it.x) >= slot)) kept.push(it)
+  }
+  for (const it of items) if (it.newest) take(it)
+  for (const it of items) if (it.tone === MAX || it.tone === MIN) take(it)
+  for (const it of items) if (it.order % step === 0) take(it)
+  return kept
+}
+
+/** Whether a number goes under its candle. Zero goes with the positive ones. */
+export function goesBelow(place, value) {
+  if (place === 'sign') return value < 0
+  if (place === 'reverse') return value >= 0
+  return place === 'below'
+}
+
+function isDark(color) {
+  const hex = /^#([0-9a-f]{6})/i.exec(String(color || ''))
+  const rgb = hex
+    ? [0, 2, 4].map((k) => parseInt(hex[1].slice(k, k + 2), 16))
+    : (/(\d+)[,\s]+(\d+)[,\s]+(\d+)/.exec(String(color || '')) || []).slice(1).map(Number)
+  return rgb.length < 3 || rgb[0] * 0.299 + rgb[1] * 0.587 + rgb[2] * 0.114 < 140
+}
+
+const GREEN = { strong: 'rgb(22, 163, 74)', light: 'rgb(220, 252, 231)', ink: 'rgb(21, 128, 61)', night: '#4ade80' }
+const RED = { strong: 'rgb(220, 38, 38)', light: 'rgb(254, 226, 226)', ink: 'rgb(185, 28, 28)', night: '#f87171' }
+
+/** The fill and text colours of one label. */
+export function paintOf(value, tone, scheme, shaped, dark) {
+  const sign = value > 0 ? GREEN : value < 0 ? RED : null
+  const ink = (side) => (side ? (shaped || !dark ? side.ink : side.night) : shaped || !dark ? 'rgb(55, 65, 81)' : '#cbd5e1')
+  if (scheme === 'lead') {
+    return shaped ? { fill: sign ? sign.strong : 'rgb(107, 114, 128)', text: '#ffffff' } : { fill: null, text: ink(sign) }
+  }
+  if (!shaped) return { fill: null, text: ink(sign), bold: tone === MAX || tone === MIN }
+  if (tone === MAX) return { fill: GREEN.strong, text: '#ffffff' }
+  if (tone === MIN) return { fill: RED.strong, text: '#ffffff' }
+  return { fill: tone === UP ? GREEN.light : tone === DOWN ? RED.light : '#ffffff', text: ink(sign) }
+}
+
+export default function ({ registerIndicator, zonedDayIndex, DEFAULT_TIMEZONE, onServerEvent }) {
+  const HOVER = 'vega-difference:'
+  const LIVE_REFRESH_S = 30
+  const RETRY_S = 60
+  const DAYS_ON_SCREEN = 10
+  const DAYS_KEPT = 60
+  const GAP = 5
+
+  const numbers = [0, 1, 2].map(
+    (d) => new Intl.NumberFormat('en-IN', { minimumFractionDigits: d, maximumFractionDigits: d })
+  )
+  const clock = (t) => istDate(t).toISOString().slice(11, 16)
+
+  let csrf = null
+  async function csrfToken() {
+    if (!csrf) csrf = (await (await fetch('/auth/csrf-token', { credentials: 'same-origin' })).json()).csrf_token
+    return csrf
+  }
+
+  function config(settings, ctx) {
+    const chart = ctx.dataContext?.()
+    const root = rootOf(ctx.symbol?.() || chart?.symbol)
+    return {
+      root,
+      exchange: root ? optionsExchange(root, chart?.exchange) : null,
+      strike: settings.strike === 'fixed' ? 'fixed' : 'auto',
+    }
+  }
+
+  function sessionsOf(bars) {
+    const out = []
+    let cur = null
+    for (let i = 0; i < bars.length; i++) {
+      const day = zonedDayIndex(bars[i].time, DEFAULT_TIMEZONE)
+      if (!cur || cur.day !== day) {
+        cur = { day, first: i, last: i, date: isoDay(bars[i].time) }
+        out.push(cur)
+      } else cur.last = i
+    }
+    return out
+  }
+
+  /** Seconds from one candle to the next; a day or longer has no candle to label. */
+  function candleSeconds(bars) {
+    let least = Infinity
+    for (let i = Math.max(1, bars.length - 400); i < bars.length; i++) {
+      const gap = bars[i].time - bars[i - 1].time
+      if (gap > 0 && gap < least) least = gap
+    }
+    return least
+  }
+
+  const select = (key, label, def, options, tooltip) => ({
+    key, type: 'select', label, default: def, tooltip, options: options.map(([value, text]) => ({ value, label: text })),
+  })
+
+  registerIndicator({
+    id: 'custom-vega-difference',
+    name: 'Vega Difference',
+    category: 'Options',
+    placement: 'onchart',
+    // The labels follow the chart's own timeframe.
+    noTimeframe: true,
+    inputs: [
+      select('shape', 'Shape', 'box', [['box', 'Box'], ['circle', 'Circle'], ['none', 'Number only']]),
+      select('scheme', 'Colours', 'table', [['table', 'Same as the Vega table'], ['lead', 'Green above zero, red below']],
+        "Same as the Vega table: the day's highest is solid green and its lowest solid red; the rest are light green after a rise and light red after a fall. The number is green above zero (put vega ahead) and red below (call vega ahead)."),
+      select('place', 'Place', 'sign', [
+        ['sign', 'Positive above, negative below'],
+        ['reverse', 'Negative above, positive below'],
+        ['above', 'All above the candle'],
+        ['below', 'All below the candle'],
+      ], 'Positive: put vega ahead. Negative: call vega ahead. Zero goes with the positive numbers.'),
+      select('turn', 'When candles are close', 'auto', [['auto', 'Turn the number upright'], ['thin', 'Show fewer numbers']],
+        'Circles are never turned: they show fewer numbers. The newest candle and the high and low of the day are kept first.'),
+      { key: 'size', type: 'number', label: 'Text size', default: 10, min: 7, max: 18, step: 1 },
+      select('decimals', 'Decimals', '2', [['2', '2'], ['1', '1'], ['0', '0']]),
+      select('strike', 'Strike', 'auto', [['auto', 'Auto (latest ATM)'], ['fixed', 'Fixed (first-candle ATM)']],
+        'The same choice as on the Vega Analysis page.'),
+      { key: 'past', type: 'boolean', label: 'Show earlier days', default: true, tooltip: 'On: scroll back and the days on screen are read too, up to 10 at a time. Off: the latest day only.' },
+    ],
+    plots: [
+      { key: 'diff', type: 'line', title: 'Vega Difference', style: { visible: false } },
+    ],
+
+    attach(ctx) {
+      const store = ctx.store
+      store.days = new Map()
+      let cancelled = false
+      let busy = null
+
+      async function load(date, live) {
+        const c = config(ctx.settings(), ctx)
+        const asked = store.sig
+        const now = Date.now() / 1000
+        const mine = {}
+        busy = mine
+        let day
+        try {
+          const reply = await fetch('/vegaanalysis/api/data', {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'Content-Type': 'application/json', 'X-CSRFToken': await csrfToken() },
+            body: JSON.stringify({
+              underlying: c.root, exchange: c.exchange, expiry_date: 'AUTO', interval: '1m',
+              date, strike_mode: c.strike, method: 'stockmojo',
+            }),
+          })
+          const body = await reply.json()
+          if (body.status === 'success' && body.data?.time) {
+            const { time, ce_impact: call, pe_impact: put } = body.data
+            day = {
+              at: now, live, time, call, put,
+              diff: call.map((v, i) => (v == null || put[i] == null ? null : round2(put[i] - v))),
+            }
+          } else {
+            if (reply.status === 400) csrf = null
+            // A day this underlying has no options for stays that way; the rest is tried again.
+            day = { at: now, error: body.message || 'Vega Difference could not be loaded.', final: reply.status === 404 }
+          }
+        } catch {
+          csrf = null
+          day = { at: now, error: 'Vega Difference could not be loaded. It is tried again in a minute.' }
+        }
+        if (busy === mine) busy = null
+        // The chart moved to another symbol while this was on its way.
+        if (cancelled || store.sig !== asked) return
+        const held = store.days.get(date)
+        // A refresh that fails leaves the numbers already on the chart.
+        if (day.error && held?.time) held.at = now
+        else {
+          store.days.delete(date)
+          store.days.set(date, day)
+          while (store.days.size > DAYS_KEPT) store.days.delete(store.days.keys().next().value)
+        }
+        ctx.requestRecompute()
+        sync()
+      }
+
+      function sync() {
+        if (cancelled) return
+        const bars = ctx.bars()
+        if (!bars?.length) return
+        const settings = ctx.settings()
+        const c = config(settings, ctx)
+        const sig = JSON.stringify(c)
+        if (store.sig !== sig) {
+          store.sig = sig
+          store.days = new Map()
+          busy = null
+          ctx.requestRecompute()
+        }
+        store.note = c.exchange ? null : 'Vega Difference needs a symbol with options on NSE, BSE or MCX.'
+        if (candleSeconds(bars) >= 86400) store.note = 'Vega Difference shows on candles shorter than a day.'
+        if (store.note || busy || document.hidden) return
+        const now = Date.now() / 1000
+        const all = sessionsOf(bars)
+        const latest = all[all.length - 1]
+        const seen = store.seen
+        const wanted = settings.past === false || !seen
+          ? [latest]
+          : all.filter((s) => bars[s.last].time >= seen.from && bars[s.first].time <= seen.to).slice(-DAYS_ON_SCREEN)
+        if (!wanted.includes(latest)) wanted.push(latest)
+        for (const s of wanted.reverse()) {
+          const have = store.days.get(s.date)
+          const today = s.date === isoDay(now)
+          const open = today && marketOpen(now, c.exchange)
+          const due = !have
+            || (have.error && !have.final && now - have.at >= RETRY_S)
+            || (have.time && open && now - have.at >= LIVE_REFRESH_S)
+            // Read while the market was open: once more after the close, for the last minutes.
+            || (have.live && !open && now - have.at >= RETRY_S)
+          if (due) {
+            load(s.date, open)
+            return
+          }
+        }
+      }
+
+      const timer = setInterval(sync, 2000)
+      const stopHearing = typeof onServerEvent === 'function'
+        ? onServerEvent('writer_flow_update', (data) => {
+            if (cancelled || !data || data.underlying !== rootOf(ctx.symbol?.())) return
+            const have = store.days.get(isoDay(Date.now() / 1000))
+            if (have?.live) have.at = 0
+            sync()
+          })
+        : null
+
+      const layer = {
+        boxes: [],
+        zOrder: () => 'top',
+        hitTest(x, y) {
+          const b = this.boxes.find((r) => x >= r.left && x <= r.left + r.w && y >= r.top && y <= r.top + r.h)
+          return b ? { externalId: `${HOVER}${b.i}`, zOrder: 'top', distance: 0 } : null
+        },
+        draw(c, rc) {
+          this.boxes = []
+          drawLabels(c, rc, store, ctx.settings(), this.boxes)
+        },
+      }
+      ctx.addPrimitive(layer)
+      sync()
+      return () => {
+        cancelled = true
+        clearInterval(timer)
+        stopHearing?.()
+        ctx.removePrimitive(layer)
+      }
+    },
+
+    calc(bars, _settings, store) {
+      const n = bars.length
+      const out = { diff: new Array(n).fill(null) }
+      if (!store) return out
+      const view = { bars, diff: out.diff, tone: new Array(n).fill(NONE), order: new Array(n).fill(0), from: new Array(n).fill(null), dates: new Array(n).fill(null) }
+      store.view = view
+      const step = candleSeconds(bars)
+      if (!n || !store.days || step >= 86400) return out
+      for (const s of sessionsOf(bars)) {
+        for (let i = s.first; i <= s.last; i++) view.dates[i] = s.date
+        const day = store.days.get(s.date)
+        if (!day?.time) continue
+        const starts = []
+        for (let i = s.first; i <= s.last; i++) starts.push(bars[i].time)
+        const end = starts[starts.length - 1] + (Number.isFinite(step) ? step : 60)
+        const at = lastInside(starts, end, day.time)
+        const values = at.map((k) => (k < 0 ? null : day.diff[k]))
+        const own = tonesOf(values)
+        const rows = Number.isFinite(step) ? tableRows(day, step) : new Map()
+        // Candles that are not the table's rows (Renko, say) are shaded among themselves.
+        const tones = starts.every((t, k) => values[k] == null || rows.has(t)) ? starts.map((t) => rows.get(t)?.[1] ?? NONE) : own
+        for (let k = 0; k < values.length; k++) {
+          const i = s.first + k
+          out.diff[i] = values[k]
+          view.tone[i] = tones[k]
+          view.order[i] = k
+          if (at[k] >= 0) view.from[i] = [day, at[k]]
+        }
+      }
+      return out
+    },
+  })
+
+  function drawLabels(c, rc, store, settings, boxes) {
+    const view = store.view
+    if (!view?.bars.length) return
+    const { bars, diff, tone, order } = view
+    const xOf = (i) => rc.timeScale.indexToX(rc.dataLayer.timeToIndexFloat(bars[i].time))
+    const scale = rc.readoutPriceScale || rc.priceScale
+    const spacing = rc.timeScale.barSpacing
+    let size = Math.min(18, Math.max(7, Number(settings.size) || 10))
+    const format = numbers[Number(settings.decimals)] || numbers[2]
+    const shape = settings.shape
+    const shaped = shape !== 'none'
+    const dark = isDark(rc.theme?.background)
+    const font = (bold) => `${bold ? 700 : 600} ${size * rc.dpr}px system-ui, sans-serif`
+
+    // The candles on screen, found from the right: the pane shows a few hundred at most.
+    let lo = 0
+    let hi = bars.length - 1
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1
+      if (xOf(mid) < -spacing) lo = mid + 1
+      else hi = mid
+    }
+    let newest = bars.length - 1
+    while (newest > 0 && diff[newest] == null) newest--
+    const items = []
+    let last = lo
+    for (let i = lo; i < bars.length; i++) {
+      const x = xOf(i)
+      if (x > rc.plotWidth) break
+      last = i
+      if (diff[i] != null && x >= 0) items.push({ i, x, tone: tone[i], order: order[i], newest: i === newest, text: format.format(diff[i]) })
+    }
+    store.seen = { from: bars[lo].time, to: bars[last].time }
+
+    c.save()
+    c.textAlign = 'center'
+    c.textBaseline = 'middle'
+    c.font = font(true)
+    const widest = items.reduce((w, it) => Math.max(w, c.measureText(it.text).width / rc.dpr), 0)
+    let pad = shaped ? 3 : 1
+    const circle = shape === 'circle'
+    let w = widest + pad * 2
+    let h = size + pad * 2
+    if (circle) w = h = widest + 6
+    const upright = !circle && settings.turn !== 'thin' && spacing < w + 1
+    if (upright) {
+      // Smaller text first, down to 7, so every candle keeps its number for longer.
+      if (spacing < h + 1) {
+        pad = spacing < 13 ? 1 : Math.min(pad, 2)
+        const smaller = Math.max(7, Math.min(size, Math.floor(spacing - 0.5 - pad * 2)))
+        w = (widest * smaller) / size + pad * 2
+        size = smaller
+        h = size + pad * 2
+      }
+      ;[w, h] = [h, w]
+    }
+    // The symbol line and the study names sit in the pane's top left corner. The
+    // chart does not tell a study their size, so this is the room they take there.
+    const onHeading = (left, y) => (y < 46 && left < 640) || (y < 118 && left < 310)
+    // Where the side tells the sign, a number never changes sides.
+    const bySign = settings.place === 'sign' || settings.place === 'reverse'
+
+    // Kept off the price axis, before choosing, so a moved label cannot cover the next one.
+    for (const it of items) it.x = Math.min(rc.plotWidth - w / 2 - 1, Math.max(w / 2 + 1, it.x))
+    for (const it of pickLabels(items, w + 0.5, spacing)) {
+      const bar = bars[it.i]
+      const over = scale.priceToY(bar.high) - GAP - h
+      const under = scale.priceToY(bar.low) + GAP
+      if (!Number.isFinite(over) || !Number.isFinite(under)) continue
+      // Otherwise a candle against the edge of the pane gets its number on the other side.
+      const fits = (y) => y >= 1 && y + h <= rc.plotHeight - 1
+      const [first, second] = goesBelow(settings.place, diff[it.i]) ? [under, over] : [over, under]
+      const clear = (y) => fits(y) && !onHeading(it.x - w / 2, y)
+      const top = Math.min(rc.plotHeight - h - 1, Math.max(1, bySign || clear(first) || !(clear(second) || (!fits(first) && fits(second))) ? first : second))
+      const paint = paintOf(diff[it.i], it.tone, settings.scheme, shaped, dark)
+      const x = it.x
+      const left = x - w / 2
+      if (paint.fill) {
+        c.fillStyle = paint.fill
+        c.beginPath()
+        if (circle) c.arc(x * rc.dpr, (top + h / 2) * rc.dpr, (w / 2) * rc.dpr, 0, Math.PI * 2)
+        else c.roundRect(left * rc.dpr, top * rc.dpr, w * rc.dpr, h * rc.dpr, 3 * rc.dpr)
+        c.fill()
+        c.strokeStyle = paint.text === '#ffffff' ? paint.fill : paint.text
+        c.lineWidth = rc.dpr * 0.75
+        c.stroke()
+      }
+      c.fillStyle = paint.text
+      c.font = font(paint.bold || paint.text === '#ffffff')
+      if (upright) {
+        c.save()
+        c.translate(x * rc.dpr, (top + h / 2) * rc.dpr)
+        c.rotate(-Math.PI / 2)
+        c.fillText(it.text, 0, 0)
+        c.restore()
+      } else c.fillText(it.text, x * rc.dpr, (top + h / 2) * rc.dpr)
+      boxes.push({ i: it.i, left, top, w, h })
+    }
+
+    const day = store.days?.get(view.dates[last])
+    const note = store.note || day?.error || (day ? null : 'Vega Difference is loading.')
+    if (note) panel(c, rc, [{ text: note }], 10, rc.plotHeight - 34)
+    const hover = typeof rc.hoverId === 'string' && rc.hoverId.startsWith(HOVER) ? Number(rc.hoverId.slice(HOVER.length)) : -1
+    const box = boxes.find((b) => b.i === hover)
+    const from = view.from[hover]
+    if (box && from) {
+      const [data, k] = from
+      const two = numbers[2]
+      panel(c, rc, [
+        { text: `${clock(data.time[k])}  ${JSON.parse(store.sig).root}` },
+        { text: `Call vega  ${two.format(data.call[k])}` },
+        { text: `Put vega  ${two.format(data.put[k])}` },
+        { text: `Difference  ${two.format(data.diff[k])}`, bold: true },
+      ], box.left + box.w + 8, box.top)
+    }
+    c.restore()
+  }
+
+  function panel(c, rc, lines, x, y) {
+    const size = 11
+    c.textAlign = 'left'
+    c.font = `600 ${size * rc.dpr}px system-ui, sans-serif`
+    const w = Math.max(...lines.map((l) => c.measureText(l.text).width / rc.dpr)) + 16
+    const h = lines.length * 16 + 8
+    const left = Math.max(4, x + w > rc.plotWidth - 4 ? rc.plotWidth - 4 - w : x)
+    const top = Math.max(4, Math.min(rc.plotHeight - h - 4, y))
+    c.fillStyle = rc.theme?.background || '#131722'
+    c.strokeStyle = rc.theme?.grid || '#2a2e39'
+    c.lineWidth = rc.dpr
+    c.beginPath()
+    c.roundRect(left * rc.dpr, top * rc.dpr, w * rc.dpr, h * rc.dpr, 4 * rc.dpr)
+    c.fill()
+    c.stroke()
+    c.fillStyle = rc.theme?.axisText || '#d1d4dc'
+    lines.forEach((l, k) => {
+      c.font = `${l.bold ? 700 : 500} ${size * rc.dpr}px system-ui, sans-serif`
+      c.fillText(l.text, (left + 8) * rc.dpr, (top + 12 + k * 16) * rc.dpr)
+    })
+  }
+}

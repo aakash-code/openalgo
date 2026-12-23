@@ -16,6 +16,9 @@
 !writer_flow_live.js
 # Smart OI: the record's call and put totals, checked against a published Smart OI page.
 !smart_oi.js
+# The Vega Analysis tool on the chart: its two lines, and its Difference column at each candle.
+!vega_window.js
+!vega_difference.js
 
 # Ignore backup and editor files
 *.bak
