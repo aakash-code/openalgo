@@ -210,6 +210,15 @@ describe('SmartOi', () => {
     fireEvent.mouseDown(minute)
     fireEvent.click(minute)
     expect(await screen.findByText(/Stocks are read at the close/)).toBeInTheDocument()
+    for (const [name, told] of [
+      ['5m', true],
+      ['15m', false],
+    ] as const) {
+      const tab = screen.getByRole('tab', { name })
+      fireEvent.mouseDown(tab)
+      fireEvent.click(tab)
+      await waitFor(() => expect(screen.queryAllByText(/Stocks are read/).length > 0).toBe(told))
+    }
   })
 
   it('asks the record for its own expiry when StockMojo sends no expiry list', async () => {

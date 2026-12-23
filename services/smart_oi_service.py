@@ -242,7 +242,7 @@ def smart_oi_payload(view: SmartOiView) -> dict:
         "strikes": strikes,
         "all_strikes": every,
         "atm": min(every, key=lambda k: abs(k - price)) if price else None,
-        # A stock is read at the 3 and 5 minute candles' closes, and every
+        # A stock is read at each 3 minute candle's close, and every
         # minute once somebody has it open: `sparse` when any minute is
         # carried from the reading before, `missed` the readings that were lost.
         "sparse": stock.sparse if stock is not None else False,

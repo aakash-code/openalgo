@@ -390,7 +390,7 @@ def _pull_live(key, api_key):
     from services import broker_allowance, minute_collector
 
     if not broker_allowance.spare(broker_allowance.KEEP_FROM_PAGES):
-        raise vega_basis.PricesRefused([symbol])
+        raise vega_basis.PricesRefused([symbol], held_back=True)
     # Stamped before the request waits its turn: it may hold no more than this.
     asked = time.monotonic()
     df = _fetch_history(symbol, exchange, interval, start, end, api_key)
@@ -570,18 +570,20 @@ def _history_many(requests, interval, start, end, api_key, strict=False):
         if key not in out
     }
     refused = []
+    held_back = False
     for key, fut in futures.items():
         try:
             out[key] = fut.result()
         except vega_basis.PricesRefused as unanswered:
             refused.extend(unanswered.symbols)
+            held_back = held_back or unanswered.held_back
         except Exception:
             logger.exception("Vega analysis: a price history request failed")
             if strict:
                 raise
             out[key] = None
     if refused:
-        raise vega_basis.PricesRefused(refused)
+        raise vega_basis.PricesRefused(refused, held_back=held_back)
     return {k: _folded(df, interval) if k in from_record else df for k, df in out.items()}
 
 

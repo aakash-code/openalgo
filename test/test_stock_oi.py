@@ -65,8 +65,28 @@ def board(monkeypatch):
     return made
 
 
-def test_every_3_and_5_minute_close_is_due_with_the_first_and_the_last():
-    assert [m for m in range(16) if so.due(m, 15)] == [0, 2, 4, 5, 8, 9, 11, 14, 15]
+def test_every_3_minute_close_is_due_with_the_first_and_the_last():
+    assert [m for m in range(17) if so.due(m, 16)] == [0, 2, 5, 8, 11, 14, 16]
+
+
+@pytest.mark.parametrize(("left", "read"), [(701, [0, 2, 5, 8, 11, 14, 15]), (700, [0, 14, 15])])
+def test_a_low_allowance_reads_every_stock_only_at_15_minute_closes(board, monkeypatch, left, read):
+    monkeypatch.setattr(so.broker_allowance, "room", lambda: left)
+    got = []
+
+    def ask(symbols):
+        got.append(len(symbols))
+        return answer(["PNB", "ABB"], 100)
+
+    rounds = [m for m in range(16) if so.collect(board, ask, 500, lambda m=m: at(m + 1))]
+    assert rounds == read
+    assert set(got) == {10}
+
+
+def test_an_open_stock_is_read_every_minute_on_a_low_allowance(board, monkeypatch):
+    monkeypatch.setattr(so.broker_allowance, "room", lambda: 700)
+    so.watch("PNB")
+    assert so.collect(board, lambda s: answer(["PNB"], 100), 500, lambda: at(3)) == 5
 
 
 def test_only_a_stock_somebody_has_open_is_read_in_between(board):

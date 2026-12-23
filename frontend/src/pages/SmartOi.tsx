@@ -92,9 +92,9 @@ function anchorNote(anchor: string | null | undefined): string {
 /** What a trader should know about the record's own readings; empty when there is nothing. */
 function recordNotes(data: SmartOiData, timeframe: number): string[] {
   const notes = [anchorNote(data.anchor)]
-  if (data.sparse && timeframe === 1)
+  if (data.sparse && timeframe % 3 !== 0)
     notes.push(
-      'Stocks are read at the close of each 3 minute and 5 minute candle, and every minute once you open one, so some 1 minute candles are empty and the next one holds their change.'
+      'Stocks are read at the close of each 3 minute candle, and every minute once you open one, so before that a 1 or 5 minute candle can miss its last change and the next one holds it.'
     )
   if (data.missed)
     notes.push(

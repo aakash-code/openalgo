@@ -133,9 +133,26 @@ def test_a_reopened_stock_the_broker_refuses_is_a_refusal_not_an_old_chart(desk)
 
 def test_a_page_leaves_the_last_requests_to_the_strategies(desk, monkeypatch):
     monkeypatch.setattr(broker_allowance, "room", lambda: broker_allowance.KEEP_FROM_PAGES)
-    with pytest.raises(basis.PricesRefused):
+    with pytest.raises(basis.PricesRefused, match="request limit is nearly used up"):
         desk["read"](170)
     assert desk["asked"] == []
+
+
+def test_a_chart_says_whether_the_limit_or_the_broker_kept_its_prices(desk, monkeypatch):
+    Clock.minute_now = 170
+
+    def ask():
+        wanted = [("a", PNB, "NFO"), ("b", "PNB29DEC26105CE", "NFO")]
+        return vas._history_many(wanted, "1m", str(DAY), str(DAY), "k", strict=True)
+
+    desk["refuse"] = True
+    with pytest.raises(basis.PricesRefused, match="did not answer") as broker:
+        ask()
+    monkeypatch.setattr(broker_allowance, "room", lambda: broker_allowance.KEEP_FROM_PAGES)
+    with pytest.raises(basis.PricesRefused, match="request limit is nearly used up") as limit:
+        ask()
+    assert "did not answer" not in str(limit.value)
+    assert (broker.value.held_back, limit.value.held_back) == (False, True)
 
 
 def followed(monkeypatch, collected):
@@ -479,6 +496,7 @@ def test_a_broker_that_does_not_count_is_not_held_back(monkeypatch):
     ],
 )
 def test_a_recorder_stops_before_the_strategies_share(monkeypatch, collect, board, keep):
+    # At the close of a 15 minute candle, which both read on a low allowance too.
     asked = []
     made = (
         board(DAY, [PNB], OPENS, CLOSES) if board is mc.Board else board(DAY, LISTED, OPENS, CLOSES)
@@ -489,9 +507,9 @@ def test_a_recorder_stops_before_the_strategies_share(monkeypatch, collect, boar
         raise BrokerBusyError("later")
 
     monkeypatch.setattr(broker_allowance, "room", lambda: keep)
-    collect(made, ask, 500, lambda: at(3))
+    collect(made, ask, 500, lambda: at(15))
     assert asked == []
     # With room again it asks, and a broker that is busy is not asked twice.
     monkeypatch.setattr(broker_allowance, "room", lambda: keep + 1)
-    collect(made, ask, 500, lambda: at(3))
+    collect(made, ask, 500, lambda: at(15))
     assert len(asked) == 1

@@ -67,15 +67,27 @@ def atm_price(spot: pd.Series, future: pd.Series | None, index: bool, strike_mod
 
 
 class PricesRefused(ConnectionError):
-    """The broker did not answer for prices a chart needs; the message is for the trader.
+    """Prices a chart needs could not be had; the message is for the trader.
+
+    `held_back`: OpenAlgo did not ask, to leave the last of the broker's request
+    allowance to strategies (services/broker_allowance.py). The broker is well,
+    and saying it did not answer would send the trader looking for a fault.
 
     Kept apart from a contract with no trades, which is an empty answer: drawn
     alike, a refusal would become a flat price nobody could tell from a real one.
     """
 
-    def __init__(self, symbols: Sequence[str]) -> None:
+    def __init__(self, symbols: Sequence[str], held_back: bool = False) -> None:
         self.symbols = tuple(symbols)
+        self.held_back = held_back
         named = ", ".join(self.symbols[:3]) + (" and others" if len(self.symbols) > 3 else "")
+        if held_back:
+            super().__init__(
+                f"Your broker's request limit is nearly used up, so the prices of {named} are "
+                "waiting and what is left is kept for your strategies. They come back on their "
+                "own, within 30 minutes at most. Until then, open fewer new charts."
+            )
+            return
         super().__init__(
             f"Your broker did not answer for the prices of {named}, so the chart would be "
             "incomplete. Try again in a minute. At night the last session's prices can be "

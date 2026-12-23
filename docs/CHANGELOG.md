@@ -44,6 +44,13 @@ fix, live in [docs/releases](releases/).
   one contract at a time, which matters most with "All strikes".
 - **A closed day, or one that has not traded yet, is named as such** instead of
   as a broker that did not answer.
+- **Charts keep their share of the broker's request limit.** Every F&O stock's
+  open interest is now read every 3 minutes, and every 15 while the limit runs
+  low. Before you open a stock, a 5 minute candle in Smart OI can therefore miss
+  its last change, which the next one holds; 3 and 15 minute candles stay exact
+  while the limit is not low. A stock you open is still read every minute.
+- **A chart that waits for the request limit says so**, instead of saying your
+  broker did not answer. Prices come back on their own.
 - **NIFTYFPI loads.** An index NSE adds is now looked up as an index.
 - **Premium Decay says how many contracts had no price at the open.** They
   count only from their first trade, so a thinly traded underlying can step.

@@ -3,9 +3,10 @@
 The OI Flow recorder holds the indices. This holds the stocks: every strike of
 each stock's nearest expiry, about 15,000 contracts, 500 to a request.
 
-* When: at the close of every 3 minute and 5 minute candle, which 15 minute
-  candles close on too, so those are exact for about 14 rounds in 30 minutes
-  instead of 30. A stock somebody has open is read every minute from then on.
+* When: at the close of every 3 minute candle, which 15 minute candles close on
+  too: 10 rounds in 30 minutes instead of 30. While the broker's allowance runs
+  low, only at the close of every 15 minute candle, so charts keep their share.
+  A stock somebody has open is read every minute from then on.
 * A reading is given out only for minutes in which every contract of the stock
   was answered. A total missing a strike would look like open interest closed.
 * It runs with the minute candle collector (services/minute_collector.py), on
@@ -37,6 +38,9 @@ IST = minutes.IST
 EXCHANGE = minutes.EXCHANGE
 # Seconds into a minute at which the one before it is read, before the candles are asked for.
 SWEEP_SECOND = 2
+# How often every stock is read, and how often while the broker's allowance runs low.
+ROUND_MINUTES = 3
+SLOW_ROUND_MINUTES = 15
 # The list of contracts is made in the minute before the open, so the first reading is on time.
 PREPARE_FROM = (9, 14)
 _KEYS = ["underlying", "expiry", "strike", "side", "symbol"]
@@ -56,9 +60,9 @@ class Session(NamedTuple):
     sparse: bool
 
 
-def due(minute: int, last: int) -> bool:
-    """Whether a session minute closes a 3 or 5 minute candle, or is the first or the last."""
-    return minute in (0, last) or minute % 3 == 2 or minute % 5 == 4
+def due(minute: int, last: int, every: int = ROUND_MINUTES) -> bool:
+    """Whether a session minute closes an `every` minute candle, or is the first or the last."""
+    return minute in (0, last) or minute % every == every - 1
 
 
 class Board:
@@ -207,7 +211,9 @@ def collect(board: Board, ask: minutes.Ask, size: int, clock: Callable[[], datet
     finished = board.minute_of(clock()) - 1
     if not 0 <= finished < board.minutes:
         return 0
-    names = None if due(finished, board.minutes - 1) else list(_watched.keys())
+    plenty = broker_allowance.spare(broker_allowance.KEEP_FROM_FULL_ROUNDS)
+    every = ROUND_MINUTES if plenty else SLOW_ROUND_MINUTES
+    names = None if due(finished, board.minutes - 1, every) else list(_watched.keys())
     kept = 0
     for _attempt in range(2):
         left = board.missing(finished, names)
