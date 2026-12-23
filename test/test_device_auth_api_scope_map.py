@@ -68,8 +68,8 @@ def test_the_counts_are_the_designs(api_app):
     for scope in scope_map.API_SCOPES.values():
         by_scope[scope] = by_scope.get(scope, 0) + 1
     assert by_scope == {WRITE_ORDERS: 17, READ_ACCOUNT: 17, READ_MARKET: 25, scope_map.ANY_SCOPE: 1}
-    # 17 upstream, plus this fork's 6 TradeFinder and NSE events helpers.
-    assert len(scope_map.NOT_FOR_DEVICES - scope_map.RESTX_OWN_ROUTES) == 23
+    # 17 upstream, plus this fork's 7 TradeFinder, NSE events and delta spread helpers.
+    assert len(scope_map.NOT_FOR_DEVICES - scope_map.RESTX_OWN_ROUTES) == 24
     assert scope_map.RESTX_OWN_ROUTES <= scope_map.NOT_FOR_DEVICES
 
 

@@ -22,6 +22,8 @@ from pathlib import Path
 import pytest
 
 MODULE_PATH = Path(__file__).resolve().parents[1] / "strategies" / "isi_v56_live_strategy.py"
+if not MODULE_PATH.exists():
+    pytest.skip("the strategy file is private and not on this computer", allow_module_level=True)
 
 
 @pytest.fixture(scope="module")
