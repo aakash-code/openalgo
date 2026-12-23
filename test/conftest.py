@@ -244,6 +244,19 @@ def rollover_half_a_day_away(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_listed_strikes_download(request, monkeypatch):
+    """No test asks an exchange for its F&O file through a chart of a past day.
+
+    test_listed_strikes.py brings a file of its own.
+    """
+    import sys
+
+    module = sys.modules.get("services.listed_strikes")
+    if module is not None and request.module.__name__.rpartition(".")[2] != "test_listed_strikes":
+        monkeypatch.setattr(module, "_listing", lambda exchange, day: None)
+
+
+@pytest.fixture(autouse=True)
 def _free_the_broker_login_slot():
     """A test that stops while a login holds the broker slot must not refuse the next one's.
 

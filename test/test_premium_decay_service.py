@@ -66,6 +66,12 @@ def test_the_premiums_of_the_strikes_around_the_future_are_added_up(data):
     assert (got["live"], got["source"], got["spot"]) == (False, "own", None)
 
 
+def test_a_strike_listed_after_that_day_is_left_out(data, monkeypatch):
+    listing = {("PNB", EXPIRY): frozenset({100.0, 105.0})}
+    monkeypatch.setattr("services.listed_strikes._listing", lambda exchange, day: listing)
+    assert ask()["range"] == [100.0, 105.0]
+
+
 def test_a_strike_that_opens_untraded_counts_from_the_previous_close(data, monkeypatch):
     data[leg(110, "CE")] = frame([2.0, 1.0], start=1)
     stepped = ask()

@@ -169,6 +169,20 @@ def test_a_stock_is_priced_on_its_future_to_the_end_of_the_option_session(sessio
     assert len(data["time"]) == len(data["ce_change"]) == 7
 
 
+def test_a_strike_listed_after_that_day_is_left_out(session, monkeypatch):
+    asked = []
+
+    def listing(exchange, day):
+        asked.append((exchange, day))
+        return {("XYZ", date(2026, 12, 29)): frozenset(STRIKES[:-1])}
+
+    monkeypatch.setattr("services.listed_strikes._listing", listing)
+    data = build()
+    assert STRIKES[-1] not in data["call_strikes"]
+    assert STRIKES[-2] in data["call_strikes"]
+    assert len(asked) == 1
+
+
 @pytest.fixture
 def night(monkeypatch):
     """01:20 on 16-Dec: live means 15-Dec, else 14-Dec. {day: (ok, body, status)}"""

@@ -21,7 +21,7 @@ from typing import Any
 
 import pandas as pd
 
-from services import fno_calendar, vega_basis
+from services import fno_calendar, listed_strikes, vega_basis
 from services import vega_analysis_service as vega
 from services.option_symbol_service import (
     construct_option_symbol,
@@ -215,7 +215,14 @@ def _one_session(req: DecayRequest, now: datetime, api_key: str) -> dict[str, An
     expiry = fno_calendar.pick_expiry(name, req.expiry, day, today)
     code = f"{expiry:%d%b%y}".upper()
     session = _Session(name, code, day, today, api_key, {})
-    listed = fno_calendar.strikes(name, expiry, day)
+    listed = listed_strikes.on_day(
+        fno_calendar.strikes(name, expiry, day),
+        name,
+        fno_calendar.options_exchange(name),
+        expiry,
+        day,
+        today,
+    )
     if not listed:
         raise fno_calendar.NotListed(f"No strikes are listed for {name} {expiry:%d %b %Y}.")
     pick, future = _choose(session, listed, StrikeChoice(req.width, req.centre_strike))

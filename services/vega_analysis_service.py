@@ -64,7 +64,7 @@ from services.option_symbol_service import (
     get_available_strikes,
     get_option_exchange,
 )
-from services import fno_calendar, stockmojo_service, strict_history, vega_basis
+from services import fno_calendar, listed_strikes, stockmojo_service, strict_history, vega_basis
 from services.quotes_service import get_multiquotes
 from services.strategy_chart_service import _resolve_trading_window
 from utils import broker_call_stats
@@ -211,7 +211,7 @@ def compute_vega_series(times, forward, legs, strikes, expiry_dt, rate):
 STOCKMOJO_OTM_STRIKES = 15
 # Raise when the method's rules change: a past day kept under the earlier ones
 # is then worked out again instead of being served.
-STOCKMOJO_RULES = 2
+STOCKMOJO_RULES = 3
 
 
 def compute_total_vega_lines(times, forward, legs, call_strikes, put_strikes, expiry_dt, rate=0.0):
@@ -522,6 +522,34 @@ def _filled(record, symbol, exchange, start, end, api_key):
     return pd.concat([frame, pulled[pulled.index.isin(missing)]]).sort_index()
 
 
+def _read_together(requests, day, out):
+    """Put the kept candles of a past day into `out`, one database read per exchange."""
+    from database import candle_lake
+    from services.options_store_service import day_frames
+
+    when = date_type.fromisoformat(day)
+    by_exchange: dict[str, list] = {}
+    for key, symbol, exchange in requests:
+        hit = _PAST_HISTORY.get((symbol, exchange, "1m", day, day))
+        if hit is not None:
+            out[key] = hit.copy()
+        else:
+            by_exchange.setdefault(exchange.upper(), []).append((key, symbol, exchange))
+    for exchange, wanted in by_exchange.items():
+        # The minute collection's own file of the day comes first, as it does one by one.
+        if exchange == "NFO" and when in candle_lake.days_kept():
+            continue
+        frames = day_frames([symbol for _, symbol, _ in wanted], exchange, when)
+        for key, symbol, asked in wanted:
+            if symbol.upper() not in frames:
+                continue
+            rows = frames[symbol.upper()]
+            df = None if rows is None else _convert_timestamp_to_ist(rows)
+            if df is not None:
+                _PAST_HISTORY[(symbol, asked, "1m", day, day)] = df
+            out[key] = None if df is None else df.copy()
+
+
 def _history_many(requests, interval, start, end, api_key, strict=False):
     """{key: frame or None} for [(key, symbol, exchange)], fetched side by side.
 
@@ -530,6 +558,8 @@ def _history_many(requests, interval, start, end, api_key, strict=False):
     """
     from_record = _record_frames(requests, interval, start, end)
     out = {key: frame for key, (frame, missing) in from_record.items() if not len(missing)}
+    if interval == "1m" and start == end:
+        _read_together([r for r in requests if r[0] not in from_record], start, out)
     futures = {
         key: _FETCH_POOL.submit(_filled, from_record[key], sym, exch, start, end, api_key)
         if key in from_record
@@ -991,6 +1021,15 @@ def _build_vega_analysis(
         if not available and method == "stockmojo":
             expires = datetime.strptime(expiry, vega_basis.EXPIRY_FORMAT).date()
             available = fno_calendar.strikes(base, expires, day)
+        if available and method == "stockmojo":
+            available = listed_strikes.on_day(
+                available,
+                base,
+                options_exchange,
+                datetime.strptime(expiry, vega_basis.EXPIRY_FORMAT).date(),
+                day,
+                datetime.now(IST).date(),
+            )
         if not available:
             return (
                 False,

@@ -22,6 +22,14 @@ fix, live in [docs/releases](releases/).
   session can be drawn after midnight, when a broker may not return it. This
   runs from 16:05 where `MINUTE_CANDLES_ENABLED` is on, and it cannot bring
   back a day from before this version.
+- **A past day uses the strikes that were listed on that day.** Vega Analysis
+  and Premium Decay chose from today's list, so strikes added since took the
+  place of real ones and had no price: CIPLA's call total for 15 Dec 2026 read
+  5.6% low. The list now comes from the exchange's own end-of-day file, and
+  Vega days already opened are worked out again. When the exchange does not
+  answer, today's list is used as before.
+- **Vega Analysis and Premium Decay read a saved day in one go** instead of
+  one contract at a time, which matters most with "All strikes".
 - **A closed day, or one that has not traded yet, is named as such** instead of
   as a broker that did not answer.
 - **NIFTYFPI loads.** An index NSE adds is now looked up as an index.

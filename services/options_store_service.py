@@ -43,6 +43,7 @@ from __future__ import annotations
 import os
 import threading
 import time
+from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import ContextVar
 from datetime import date, datetime, timedelta
@@ -226,6 +227,48 @@ def keep_day(symbol: str, exchange: str, day: date, rows: list[dict]) -> None:
 def day_rows(symbol: str, exchange: str, day: date) -> list[dict]:
     """One contract's kept one-minute candles of a day, oldest first."""
     return _from_store(symbol.upper(), exchange.upper(), "1m", day, day)[1]["data"]
+
+
+def day_frames(symbols: Sequence[str], exchange: str, day: date) -> dict[str, pd.DataFrame | None]:
+    """Many contracts' kept one-minute candles of a past day, in one read.
+
+    None marks a contract the broker said did not trade that day. One neither
+    kept nor marked is left out, and so is everything when the read fails: the
+    caller asks for those one by one.
+    """
+    from database import historify_db as hdb
+
+    if not symbols or not enabled() or _bypass.get() or day >= today_ist():
+        return {}
+    names, exch = list(dict.fromkeys(s.upper() for s in symbols)), exchange.upper()
+    marks = ",".join("?" * len(names))
+    try:
+        with hdb.get_connection() as conn:
+            candles = conn.execute(
+                "SELECT symbol, timestamp, open, high, low, close, volume, oi FROM market_data "
+                f"WHERE symbol IN ({marks}) AND exchange = ? AND interval = '1m' "
+                "AND timestamp >= ? AND timestamp <= ? ORDER BY symbol, timestamp",
+                [*names, exch, *_epoch_range(day, day)],
+            ).fetchdf()
+            has_empty = conn.execute(
+                "SELECT 1 FROM information_schema.tables WHERE table_name = 'options_store_empty'"
+            ).fetchone()
+            empty = (
+                conn.execute(
+                    f"SELECT symbol FROM options_store_empty WHERE symbol IN ({marks}) "
+                    "AND exchange = ? AND day = ?",
+                    [*names, exch, day],
+                ).fetchall()
+                if has_empty
+                else []
+            )
+    except Exception:
+        logger.exception("options store: a day's contracts could not be read together")
+        return {}
+    out: dict[str, pd.DataFrame | None] = {row[0]: None for row in empty}
+    for symbol, frame in candles.groupby("symbol", sort=False):
+        out[str(symbol)] = frame.drop(columns="symbol").reset_index(drop=True)
+    return out
 
 
 def _delete_owned_days(cutoff: date | None = None, oldest: int | None = None) -> int:
