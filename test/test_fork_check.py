@@ -34,3 +34,22 @@ def test_rows_are_read_from_the_table_only():
 )
 def test_only_files_git_could_not_merge_count_as_conflicts(output, expected):
     assert fork_check.conflicts(output) == expected
+
+
+@pytest.mark.parametrize(
+    ("code", "expected"),
+    [
+        (
+            "from services.quotes_service import get_multiquotes\nget_multiquotes([], api_key='k')",
+            True,
+        ),
+        ("import services.history_service as hs\nhs.get_history(symbol='X')", True),
+        (
+            "from services.minute_collector import session_candles\nsession_candles('X', 'NFO', 1)",
+            False,
+        ),
+        ("# get_history(symbol)\nname = 'get_quotes()'", False),
+    ],
+)
+def test_only_a_call_for_prices_counts_as_asking_the_broker(code, expected):
+    assert fork_check.asks_broker(code) is expected

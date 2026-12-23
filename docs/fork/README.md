@@ -11,6 +11,8 @@ change to one of OpenAlgo's files can. So:
 4. A feature keeps its data in its own files and never changes the layout of an
    official database.
 5. A mistake in OpenAlgo's own code is reported there, not fixed here.
+6. A feature uses the market data already held ([DATA.md](DATA.md)) before it
+   asks the broker.
 
 Check before a release and before an update:
 
@@ -19,7 +21,8 @@ uv run python scripts/fork_check.py
 ```
 
 It names an edited official file missing from this list, a row that no longer
-applies, and what the next update would meet. It changes nothing.
+applies, a file of ours that asks the broker for prices without a row in
+DATA.md, and what the next update would meet. It changes nothing.
 
 | File | Why | Test |
 |---|---|---|
