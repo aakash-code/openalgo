@@ -8,6 +8,11 @@ fix, live in [docs/releases](releases/).
 
 ## Fork changes since 2.0.4.4
 
+- **Vega Difference can show which candles were solid at the time.** The solid
+  green and red mark the day's highest and lowest, so they move on with every new
+  high or low and a finished day shows only its last two. With "Mark candles that
+  were solid when they closed" on, a green or red outline stays on each of them.
+  Off by default; the numbers and other colours are unchanged.
 - **Tools share more of the data OpenAlgo already has.** The OI Flow record no
   longer asks the broker for contracts the live feed has told it that minute,
   the market read takes its quotes from that same request instead of its own,

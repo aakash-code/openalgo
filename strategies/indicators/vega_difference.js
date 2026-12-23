@@ -46,6 +46,22 @@ export function tonesOf(values) {
   })
 }
 
+/**
+ * The strong shades as they stood when each value was the newest: MAX where it was
+ * the day's highest so far, MIN where it was the lowest, else NONE. The strong
+ * shade moves on with every new high or low, so a finished day keeps only two.
+ */
+export function strongWhenNewest(values) {
+  let high = -Infinity
+  let low = Infinity
+  return values.map((v) => {
+    if (v == null) return NONE
+    if (v > high) high = v
+    if (v < low) low = v
+    return v === high ? MAX : v === low ? MIN : NONE
+  })
+}
+
 /** For each candle start, the index of the last one-minute value inside it, or -1. */
 export function lastInside(starts, end, minutes) {
   const out = new Array(starts.length).fill(-1)
@@ -59,7 +75,7 @@ export function lastInside(starts, end, minutes) {
 }
 
 /**
- * The table's own rows on a timeframe: {row start: [value, shade]}. Options trade
+ * The table's own rows on a timeframe: {row start: [value, shade, strong shade when newest]}. Options trade
  * on after the index's last candle, so the day's high or low can be a row no
  * candle on the chart shows.
  */
@@ -68,7 +84,8 @@ export function tableRows(day, step) {
   const rows = new Map()
   day.time.forEach((t, k) => rows.set(first + Math.floor((t - first) / step) * step, day.diff[k]))
   const shades = tonesOf([...rows.values()])
-  return new Map([...rows].map(([t, v], k) => [t, [v, shades[k]]]))
+  const once = strongWhenNewest([...rows.values()])
+  return new Map([...rows].map(([t, v], k) => [t, [v, shades[k], once[k]]]))
 }
 
 /** The underlying of a chart symbol: NIFTY29DEC26FUT and NIFTY29DEC2625600CE give NIFTY. */
@@ -102,7 +119,7 @@ export function marketOpen(nowSec, exchange) {
 
 /**
  * Which labels fit side by side: the newest, the day's high and low first, then
- * an even count of the rest, so panning never reshuffles them.
+ * the outlined ones, then an even count of the rest, so panning never reshuffles them.
  */
 export function pickLabels(items, slot, spacing) {
   const step = Math.max(1, Math.ceil(slot / spacing))
@@ -112,6 +129,7 @@ export function pickLabels(items, slot, spacing) {
   }
   for (const it of items) if (it.newest) take(it)
   for (const it of items) if (it.tone === MAX || it.tone === MIN) take(it)
+  for (const it of items) if (it.once) take(it)
   for (const it of items) if (it.order % step === 0) take(it)
   return kept
 }
@@ -214,6 +232,8 @@ export default function ({ registerIndicator, zonedDayIndex, DEFAULT_TIMEZONE, o
       select('shape', 'Shape', 'box', [['box', 'Box'], ['circle', 'Circle'], ['none', 'Number only']]),
       select('scheme', 'Colours', 'table', [['table', 'Same as the Vega table'], ['lead', 'Green above zero, red below']],
         "Same as the Vega table: the day's highest is solid green and its lowest solid red; the rest are light green after a rise and light red after a fall. The number is green above zero (put vega ahead) and red below (call vega ahead)."),
+      { key: 'once', type: 'boolean', label: 'Mark candles that were solid when they closed', default: false,
+        tooltip: "The solid green and red move on with each new high or low, so a finished day shows only its last two. On: a green or red outline stays on every candle that was the day's highest or lowest when it closed. Used with the Vega table's colours." },
       select('place', 'Place', 'sign', [
         ['sign', 'Positive above, negative below'],
         ['reverse', 'Negative above, positive below'],
@@ -362,7 +382,7 @@ export default function ({ registerIndicator, zonedDayIndex, DEFAULT_TIMEZONE, o
       const n = bars.length
       const out = { diff: new Array(n).fill(null) }
       if (!store) return out
-      const view = { bars, diff: out.diff, tone: new Array(n).fill(NONE), order: new Array(n).fill(0), from: new Array(n).fill(null), dates: new Array(n).fill(null) }
+      const view = { bars, diff: out.diff, tone: new Array(n).fill(NONE), once: new Array(n).fill(NONE), order: new Array(n).fill(0), from: new Array(n).fill(null), dates: new Array(n).fill(null) }
       store.view = view
       const step = candleSeconds(bars)
       if (!n || !store.days || step >= 86400) return out
@@ -378,11 +398,15 @@ export default function ({ registerIndicator, zonedDayIndex, DEFAULT_TIMEZONE, o
         const own = tonesOf(values)
         const rows = Number.isFinite(step) ? tableRows(day, step) : new Map()
         // Candles that are not the table's rows (Renko, say) are shaded among themselves.
-        const tones = starts.every((t, k) => values[k] == null || rows.has(t)) ? starts.map((t) => rows.get(t)?.[1] ?? NONE) : own
+        const onRows = starts.every((t, k) => values[k] == null || rows.has(t))
+        const tones = onRows ? starts.map((t) => rows.get(t)?.[1] ?? NONE) : own
+        const once = onRows ? starts.map((t) => rows.get(t)?.[2] ?? NONE) : strongWhenNewest(values)
         for (let k = 0; k < values.length; k++) {
           const i = s.first + k
           out.diff[i] = values[k]
           view.tone[i] = tones[k]
+          // A candle that is still solid needs no outline.
+          view.once[i] = tones[k] === MAX || tones[k] === MIN ? NONE : once[k]
           view.order[i] = k
           if (at[k] >= 0) view.from[i] = [day, at[k]]
         }
@@ -394,7 +418,8 @@ export default function ({ registerIndicator, zonedDayIndex, DEFAULT_TIMEZONE, o
   function drawLabels(c, rc, store, settings, boxes) {
     const view = store.view
     if (!view?.bars.length) return
-    const { bars, diff, tone, order } = view
+    const { bars, diff, tone, once, order } = view
+    const marking = settings.once === true && settings.scheme !== 'lead'
     const xOf = (i) => rc.timeScale.indexToX(rc.dataLayer.timeToIndexFloat(bars[i].time))
     const scale = rc.readoutPriceScale || rc.priceScale
     const spacing = rc.timeScale.barSpacing
@@ -421,7 +446,7 @@ export default function ({ registerIndicator, zonedDayIndex, DEFAULT_TIMEZONE, o
       const x = xOf(i)
       if (x > rc.plotWidth) break
       last = i
-      if (diff[i] != null && x >= 0) items.push({ i, x, tone: tone[i], order: order[i], newest: i === newest, text: format.format(diff[i]) })
+      if (diff[i] != null && x >= 0) items.push({ i, x, tone: tone[i], once: marking ? once[i] : NONE, order: order[i], newest: i === newest, text: format.format(diff[i]) })
     }
     store.seen = { from: bars[lo].time, to: bars[last].time }
 
@@ -474,8 +499,20 @@ export default function ({ registerIndicator, zonedDayIndex, DEFAULT_TIMEZONE, o
         if (circle) c.arc(x * rc.dpr, (top + h / 2) * rc.dpr, (w / 2) * rc.dpr, 0, Math.PI * 2)
         else c.roundRect(left * rc.dpr, top * rc.dpr, w * rc.dpr, h * rc.dpr, 3 * rc.dpr)
         c.fill()
-        c.strokeStyle = paint.text === '#ffffff' ? paint.fill : paint.text
-        c.lineWidth = rc.dpr * 0.75
+        // With the outlines on, a light label's own thin border would look like one.
+        if (!marking) {
+          c.strokeStyle = paint.text === '#ffffff' ? paint.fill : paint.text
+          c.lineWidth = rc.dpr * 0.75
+          c.stroke()
+        }
+      }
+      if (it.once) {
+        c.strokeStyle = (it.once === MAX ? GREEN : RED).strong
+        // Thinner on small labels, where a wide line would touch the digits.
+        c.lineWidth = rc.dpr * Math.min(3, Math.max(1.5, Math.min(w, h) / 6))
+        c.beginPath()
+        if (circle) c.arc(x * rc.dpr, (top + h / 2) * rc.dpr, (w / 2) * rc.dpr, 0, Math.PI * 2)
+        else c.roundRect(left * rc.dpr, top * rc.dpr, w * rc.dpr, h * rc.dpr, 3 * rc.dpr)
         c.stroke()
       }
       c.fillStyle = paint.text
@@ -504,6 +541,7 @@ export default function ({ registerIndicator, zonedDayIndex, DEFAULT_TIMEZONE, o
         { text: `Call vega  ${two.format(data.call[k])}` },
         { text: `Put vega  ${two.format(data.put[k])}` },
         { text: `Difference  ${two.format(data.diff[k])}`, bold: true },
+        ...(marking && once[hover] ? [{ text: once[hover] === MAX ? "The day's highest when it closed" : "The day's lowest when it closed" }] : []),
       ], box.left + box.w + 8, box.top)
     }
     c.restore()
