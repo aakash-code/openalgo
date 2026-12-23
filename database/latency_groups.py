@@ -186,6 +186,7 @@ GROUPS: tuple[Group, ...] = (
             ),
             Endpoint("BOOST", "Intraday boost", ("boostsnapshots", "boostmovement")),
             Endpoint("NSEEVENTS", "NSE events", ("nseevents",)),
+            Endpoint("DELTASPREADS", "Delta spreads", ("deltaspreads",)),
         ),
     ),
 )

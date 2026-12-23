@@ -359,29 +359,6 @@ def react_ivchart():
     return serve_react_app()
 
 
-# Vega Analysis: intraday call and put vega around ATM
-@react_bp.route("/vegaanalysis")
-def react_vegaanalysis():
-    return serve_react_app()
-
-
-# Premium Decay: StockMojo's call and put premium totals around ATM (fork)
-@react_bp.route("/premiumdecay")
-def react_premiumdecay():
-    return serve_react_app()
-
-
-@react_bp.route("/smartoi")
-def react_smartoi():
-    return serve_react_app()
-
-
-# Option Simulator: replay a past NIFTY day and practise trades
-@react_bp.route("/simulator")
-def react_simulator():
-    return serve_react_app()
-
-
 # OI Tracker for open interest analysis
 @react_bp.route("/oitracker")
 def react_oitracker():
@@ -437,20 +414,9 @@ def react_oiprofile():
     return serve_react_app()
 
 
-@react_bp.route("/writerflow")
-def react_writerflow():
-    return serve_react_app()
-
-
 # Arbitrage - Futures calendar-spread scanner
 @react_bp.route("/arbitrage")
 def react_arbitrage():
-    return serve_react_app()
-
-
-# Screener - scan a watchlist with any chart indicator
-@react_bp.route("/screener")
-def react_screener():
     return serve_react_app()
 
 

@@ -6,7 +6,6 @@ import functools
 import importlib.util
 import logging
 import os
-import sys
 import time
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
@@ -524,7 +523,7 @@ class TelegramBotService:
 
             # Add volume bar chart
             colors = [
-                "red" if close < open else "green" for close, open in zip(df["close"], df["open"], strict=False)
+                "red" if close < open else "green" for close, open in zip(df["close"], df["open"])
             ]
 
             fig.add_trace(
@@ -700,7 +699,7 @@ class TelegramBotService:
 
             # Add volume bar chart
             colors = [
-                "red" if close < open else "green" for close, open in zip(df["close"], df["open"], strict=False)
+                "red" if close < open else "green" for close, open in zip(df["close"], df["open"])
             ]
 
             fig.add_trace(

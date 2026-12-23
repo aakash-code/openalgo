@@ -1623,11 +1623,11 @@ def get_schedule_executions(schedule_id):
 @historify_bp.route("/api/broker/capabilities", methods=["GET"])
 @check_session_validity
 def broker_historify_capabilities():
-    """Return historify capabilities for all brokers (from plugin.json cache)."""
+    """What past F&O data each broker offers."""
     try:
-        from utils.plugin_loader import get_all_broker_historify_capabilities
+        from utils.fork_broker_history import broker_history
 
-        brokers = get_all_broker_historify_capabilities()
+        brokers = broker_history()
         return jsonify({"status": "success", "brokers": brokers}), 200
     except Exception as e:
         logger.error(f"Error fetching broker capabilities: {e}")
@@ -1684,8 +1684,7 @@ def fetch_expired_expiries():
         success, response, status_code = fetch_expiries(underlying, api_key)
         return jsonify(response), status_code
     except Exception as e:
-        logger.error(f"Error fetching expired expiries: {e}")
-        traceback.print_exc()
+        logger.exception(f"Error fetching expired expiries: {e}")
         return jsonify({"status": "error", "message": str(e)}), 500
 
 
@@ -1740,8 +1739,7 @@ def fetch_expired_contracts():
         )
         return jsonify(response), status_code
     except Exception as e:
-        logger.error(f"Error fetching expired contracts: {e}")
-        traceback.print_exc()
+        logger.exception(f"Error fetching expired contracts: {e}")
         return jsonify({"status": "error", "message": str(e)}), 500
 
 
@@ -1827,8 +1825,7 @@ def start_expired_fno_job():
         )
         return jsonify(response), status_code
     except Exception as e:
-        logger.error(f"Error starting expired F&O job: {e}")
-        traceback.print_exc()
+        logger.exception(f"Error starting expired F&O job: {e}")
         return jsonify({"status": "error", "message": str(e)}), 500
 
 
@@ -1909,6 +1906,5 @@ def get_fno_stocks():
         success, response, status_code = get_fno_stock_list()
         return jsonify(response), status_code
     except Exception as e:
-        logger.error(f"Error getting FNO stock list: {e}")
-        traceback.print_exc()
+        logger.exception(f"Error getting FNO stock list: {e}")
         return jsonify({"status": "error", "message": str(e)}), 500
