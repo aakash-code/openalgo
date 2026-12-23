@@ -133,6 +133,30 @@ def _update(calls, hm, second=6):
     return mr.update(now=_t(hm) + timedelta(seconds=second))
 
 
+def test_the_recorders_quotes_are_used_and_nothing_is_asked_for(recorded, monkeypatch):
+    from services import oi_flow_bulk as bulk
+
+    pairs = [(FUT[0], "NFO"), (FUT[1], "NFO"), mr.VIX, ("NIFTY", "NSE_INDEX")]
+    prices = dict(zip(pairs, (25000.0, 25090.0, 13.5, 24950.0), strict=True))
+    quotes = {p: {"ltp": v, "oi": 0, "prev_close": 24900.0} for p, v in prices.items()}
+    monkeypatch.setattr(bulk, "_beside", (_t("10:10"), quotes))
+    _update(recorded, "10:10")
+    assert recorded["quotes"] == []
+    stored = {
+        q["symbol"]: q["ltp"] for q in db.load_market_quotes(DAY) if q["sample_time"] == _t("10:10")
+    }
+    assert stored == {symbol: price for (symbol, _), price in prices.items()}
+    _update(recorded, "10:11")  # the recorder answered nothing for this minute
+    assert len(recorded["quotes"]) == 1
+
+
+def test_the_recorder_asks_for_the_quotes_only_while_the_read_is_on(recorded, monkeypatch):
+    assert [s for s, _ in mr.quotes_wanted({"NIFTY"})] == [*FUT, "INDIAVIX", "NIFTY"]
+    assert mr.quotes_wanted({"CRUDEOIL"}) == []
+    monkeypatch.setattr(mr, "settings", lambda: {"enabled": False})
+    assert mr.quotes_wanted({"NIFTY"}) == []
+
+
 def test_a_read_costs_one_batch_quote_a_minute(recorded):
     _update(recorded, "10:10")
     _update(recorded, "10:10", second=40)  # BANKNIFTY and SENSEX stored later in the minute

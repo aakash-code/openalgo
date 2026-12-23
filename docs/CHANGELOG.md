@@ -8,6 +8,11 @@ fix, live in [docs/releases](releases/).
 
 ## Fork changes since 2.0.4.4
 
+- **Tools share more of the data OpenAlgo already has.** The OI Flow record no
+  longer asks the broker for contracts the live feed has told it that minute,
+  the market read takes its quotes from that same request instead of its own,
+  and TradeFinder's first-candle and direction checks share one candle request.
+  What is recorded and shown is unchanged.
 - **The indicator Screener is removed.** The page at `/screener`, its card under
   Tools and its data request (`/historify/api/bulk-ohlcv`) are gone. Chartink
   alerts, watchlists, TradeFinder lists and Historify work as before, and no

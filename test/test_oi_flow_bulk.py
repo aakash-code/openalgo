@@ -160,3 +160,101 @@ def test_a_refused_list_leaves_each_market_to_the_live_feed(broker, recorder, mo
     monkeypatch.setattr(rec, "_record_from_feed", from_feed)
     assert rec.record_once(BEAT) == 0
     assert fed == ["NIFTY", "CRUDEOIL"] and recorder == []
+
+
+# ------------------------------------------------ what the live feed already told
+
+FEED = {
+    "NIFTY22DEC2625200CE": {"ltp": 90.0, "oi": 7000, "volume": 40},
+    "NIFTY22DEC2625250PE": {"ltp": 31.0, "oi": 8000, "volume": 50},
+}
+
+
+def test_a_contract_the_feed_told_is_not_asked_for_again(broker):
+    got = bulk.read_chains([NIFTY], "k", {"NIFTY": (FEED, 25281.0)})
+    asked = [symbol for symbol, _ in broker.asked[0]]
+    assert len(asked) == 4
+    assert not set(asked) & {*FEED, "NIFTY"}
+    chain = got["NIFTY"]["chain"]
+    assert got["NIFTY"]["underlying_ltp"] == 25281.0
+    assert (chain[0]["ce"]["ltp"], chain[0]["ce"]["oi"], chain[0]["ce"]["volume"]) == (
+        90.0,
+        7000,
+        40,
+    )
+    assert (chain[0]["pe"]["ltp"], chain[0]["pe"]["oi"]) == (12.5, 6500)
+
+
+@pytest.mark.parametrize("lacks", ["ltp", "oi", "volume"])
+def test_a_contract_the_feed_told_in_part_is_asked_for(broker, lacks):
+    part = {"NIFTY22DEC2625200CE": {**FEED["NIFTY22DEC2625200CE"], lacks: None}}
+    bulk.read_chains([NIFTY], "k", {"NIFTY": (part, 25281.0)})
+    assert ("NIFTY22DEC2625200CE", "NFO") in broker.asked[0]
+
+
+def test_nothing_is_asked_when_the_feed_told_everything(broker):
+    whole = {
+        s: {"ltp": 5.0, "oi": 65, "volume": 1}
+        for s in listed("NIFTY", "22DEC26", (25200, 25250, 25300), 65)
+    }
+    got = bulk.read_chains([NIFTY], "k", {"NIFTY": (whole, 25281.0)})
+    assert broker.asked == []
+    assert len(got["NIFTY"]["chain"]) == 3
+
+
+def test_a_refused_list_with_little_from_the_feed_gives_no_chain(broker):
+    broker.refuses = True
+    assert bulk.read_chains([NIFTY], "k", {"NIFTY": (FEED, 25281.0)}) == {}
+
+
+def test_the_record_is_the_same_whether_or_not_the_feed_is_left_out(broker, recorder, monkeypatch):
+    monkeypatch.setattr(
+        rec, "_feed_minute", lambda u, _t: (FEED, 25281.0) if u == "NIFTY" else ({}, None)
+    )
+    rec.record_once(BEAT)
+    shared = sorted(recorder, key=lambda r: r["symbol"])
+    recorder.clear()
+    # As before the change: everything asked for, the feed's values laid over it.
+    whole = bulk.read_chains
+    monkeypatch.setattr(bulk, "read_chains", lambda wanted, key, *_: whole(wanted, key))
+    rec.record_once(BEAT)
+    before = sorted(recorder, key=lambda r: r["symbol"])
+    assert len(before) == 10
+    assert shared == before
+    # Two contracts and NIFTY's price came from the feed; VIX and NIFTY ride for the market read.
+    assert [len(asked) for asked in broker.asked] == [11, 12]
+
+
+# ------------------------------------------------ the market read's quotes in the same list
+
+MINUTE = datetime(2026, 12, 22, 11, 30)
+VIX = ("INDIAVIX", "NSE_INDEX")
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    monkeypatch.setattr(bulk, "_beside", (None, {}))
+    now = {"at": datetime(2026, 12, 22, 11, 30, 7)}
+    monkeypatch.setattr(bulk, "_now", lambda: now["at"])
+    return now
+
+
+def test_quotes_asked_beside_the_chains_are_handed_on_for_that_minute_only(broker, clock):
+    bulk.read_chains([NIFTY], "k", None, [VIX], MINUTE)
+    assert len(broker.asked) == 1 and VIX in broker.asked[0]
+    assert bulk.minute_quotes(MINUTE, [VIX]) == {VIX: {"ltp": 12.5, "oi": 6500, "volume": 1300}}
+    assert bulk.minute_quotes(datetime(2026, 12, 22, 11, 31), [VIX]) is None
+
+
+def test_quotes_answered_in_the_next_minute_are_not_handed_on(broker, clock):
+    clock["at"] = datetime(2026, 12, 22, 11, 31, 1)
+    bulk.read_chains([NIFTY], "k", None, [VIX], MINUTE)
+    assert bulk.minute_quotes(MINUTE, [VIX]) is None
+
+
+def test_quotes_answered_in_part_are_not_handed_on(broker, clock):
+    broker.silent = {"INDIAVIX"}
+    other = ("NIFTY29DEC26FUT", "NFO")
+    bulk.read_chains([NIFTY], "k", None, [VIX, other], MINUTE)
+    assert bulk.minute_quotes(MINUTE, [VIX, other]) is None
+    assert bulk.minute_quotes(MINUTE, [other]) is not None

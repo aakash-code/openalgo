@@ -615,7 +615,7 @@ def record_once(now_ist: datetime | None = None, only: str | None = None) -> int
     # comes back after the next one could no longer reach its own minute.
     fed = {u: _feed_minute(u, sample_time) for u, _ in active}
     written = 0
-    bulk = _bulk_chains(active, api_key, sample_time.date()) if record_full_chain() else None
+    bulk = _bulk_chains(active, api_key, sample_time, fed) if record_full_chain() else None
     for underlying, quote_exchange in active:
         if stream_registry.should_stop():
             break  # this runs on a scheduler thread, which Python waits for at exit
@@ -660,19 +660,24 @@ def record_once(now_ist: datetime | None = None, only: str | None = None) -> int
 
 
 def _bulk_chains(
-    active: list[tuple[str, str]], api_key: str, today: date
+    active: list[tuple[str, str]],
+    api_key: str,
+    minute: datetime,
+    fed: dict[str, tuple[dict[str, dict], float | None]],
 ) -> dict[str, dict] | None:
     """Every active underlying's chain from one list of quotes; empty when it failed."""
+    from services.market_read_service import quotes_wanted
     from services.oi_flow_bulk import Wanted, read_chains
 
     wanted = []
     try:
         for underlying, quote_exchange in active:
-            expiry = nearest_expiry(underlying, quote_exchange, api_key, today)
+            expiry = nearest_expiry(underlying, quote_exchange, api_key, minute.date())
             if expiry:
                 exchange = options_exchange(quote_exchange)
                 wanted.append(Wanted(underlying, quote_exchange, exchange, expiry))
-        return read_chains(wanted, api_key)
+        beside = quotes_wanted({u for u, _ in active})
+        return read_chains(wanted, api_key, fed, beside, minute)
     except Exception:
         # Each underlying then stores what the live feed held at the minute.
         logger.exception("oi_flow: the minute's chains could not be read")
