@@ -234,54 +234,6 @@ def get_chart_data():
         return jsonify({"status": "error", "message": str(e)}), 500
 
 
-@historify_bp.route("/api/bulk-ohlcv", methods=["POST"])
-@check_session_validity
-def bulk_ohlcv():
-    """
-    OHLCV for many symbols at once, for the indicator screener.
-
-    POST rather than GET because a 500-symbol universe does not belong in a
-    query string, and session-authenticated like every other route here: this is
-    the signed-in user reading their own local store from their own browser, so
-    an API-key surface would add a public endpoint for nothing.
-
-    Body::
-
-        {"symbols": [{"symbol": "RELIANCE", "exchange": "NSE"}],
-         "interval": "5m", "bars": 300, "live": true}
-    """
-    try:
-        from database.auth_db import get_api_key_for_tradingview
-        from services.screener_service import DEFAULT_BARS, scan_bars
-
-        body = request.get_json(silent=True) or {}
-        pairs = [
-            (item.get("symbol", ""), item.get("exchange", ""))
-            for item in body.get("symbols") or []
-            if isinstance(item, dict)
-        ]
-        live = bool(body.get("live"))
-
-        # Quotes need the broker session, but stored history does not. A user
-        # without an API key gets the scan they can have rather than a 401 for
-        # the part they asked to add on top.
-        api_key = get_api_key_for_tradingview(session.get("user")) if live else None
-
-        success, response, status_code = scan_bars(
-            pairs=pairs,
-            interval=body.get("interval", "D"),
-            bars=int(body.get("bars") or DEFAULT_BARS),
-            live=live,
-            api_key=api_key,
-        )
-        return jsonify(response), status_code
-    except (TypeError, ValueError) as e:
-        return jsonify({"status": "error", "message": f"Invalid request: {e}"}), 400
-    except Exception as e:
-        logger.exception(f"Error getting bulk OHLCV: {e}")
-        return jsonify({"status": "error", "message": str(e)}), 500
-
-
 @historify_bp.route("/api/catalog", methods=["GET"])
 @check_session_validity
 def get_catalog():

@@ -42,7 +42,6 @@ and the full brokers / orders / order-router / sandbox / analyzer / pnl / arbitr
 | Per-indicator timeframe (MTF) | No | port `lib/trading/indicatorTimeframe.ts` (pure React) + IndicatorSettingsDialog | none | **Low** |
 | `expiries` indicator input + ExpiryPicker | No | port input type + picker | needs an expiries endpoint (Desktop may already serve one) | **Low** |
 | NSE Corporate Events | No | (API only) | NEW `services/nse_events` + `/api/v1/nseevents` | **Low** |
-| Indicator Screener | No | port Screener page + FilterBuilder + scanWorker (runs in browser) | NEW bulk-OHLCV endpoint in Rust | **Med** |
 | Writer Flow | No | port WriterFlow page + indicator JS | NEW: per-minute OI recorder (tokio task) + DuckDB tables + `/writerflow/api/*` + `writer_flow_update` event | **High** |
 | Option Levels | No | (served data + indicator) | NEW `oi_levels` from the recorded OI (after Writer Flow) | **Med** |
 | Market Read | No | port MarketReadPanel + useMarketReadAlerts | NEW market-read core + Telegram alerts (`messaging/`) + `/writerflow/api/read*` (needs the recorder) | **Med** |
@@ -73,8 +72,7 @@ and the full brokers / orders / order-router / sandbox / analyzer / pnl / arbitr
   Port the custom-indicator JS library (zero backend) for an immediate visible win.
 - **Phase 1 — frontend-only wins.** Per-indicator MTF, `expiries` input + ExpiryPicker.
   (No Rust.)
-- **Phase 2 — learn the Rust service pattern on small ones.** NSE events (smallest), then
-  Screener (bulk-OHLCV in Rust; the scan itself runs in the browser worker you already have).
+- **Phase 2 — learn the Rust service pattern on small ones.** NSE events.
 - **Phase 3 — the OI stack.** Writer Flow recorder (Rust) → Option Levels → Market Read.
   This is the biggest value block and the hardest new Rust (a persistent recorder task).
 - **Phase 4 — OI Profile live extension** (extend Desktop's existing OI Profile).

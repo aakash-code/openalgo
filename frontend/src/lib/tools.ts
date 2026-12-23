@@ -156,10 +156,4 @@ export const tools: Tool[] = [
       'Realtime futures calendar-spread scanner across NFO & MCX, ranked by executable bid/ask spread % with one-click two-leg orders',
     href: '/arbitrage',
   },
-  {
-    title: 'Screener',
-    description:
-      'Scan a watchlist or TradeFinder list with any chart indicator, filter on its plots and conditions, and sort the results',
-    href: '/screener',
-  },
 ]

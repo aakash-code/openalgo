@@ -8,6 +8,10 @@ fix, live in [docs/releases](releases/).
 
 ## Fork changes since 2.0.4.4
 
+- **The indicator Screener is removed.** The page at `/screener`, its card under
+  Tools and its data request (`/historify/api/bulk-ohlcv`) are gone. Chartink
+  alerts, watchlists, TradeFinder lists and Historify work as before, and no
+  saved data is touched.
 - **Charts and recorders can each use Upstox's full request limit.** Upstox says
   the limit counts for each kind of request apart; OpenAlgo kept one count for
   all. With `UPSTOX_SPLIT_LIMITS=true`, minute candles and price history each

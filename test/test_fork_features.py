@@ -12,7 +12,7 @@ import fork_features
 from utils import fork_broker_history, plugin_loader
 
 ROOT = Path(__file__).resolve().parent.parent
-PAGES = {"vegaanalysis", "premiumdecay", "smartoi", "simulator", "writerflow", "screener"}
+PAGES = {"vegaanalysis", "premiumdecay", "smartoi", "simulator", "writerflow"}
 
 
 @pytest.fixture

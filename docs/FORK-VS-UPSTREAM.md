@@ -49,7 +49,6 @@ Each feature below is tagged NEW / MODIFIES / MIXED on that axis.
 | 2 | Option Levels | OI analytics | NEW | Support/resistance, OI walls, gamma flip with measured hold-rates from the recorded OI |
 | 3 | OI Profile live-OI | OI analytics | MODIFIES | Adds live WebSocket OI, NSE-bhavcopy prev-session anchor, multi-expiry sums to upstream OI Profile |
 | 4 | Market Read | Market view | NEW | Live market-state panel + Telegram alerts, driven by the OI-Flow recorder |
-| 5 | Indicator Screener | Scanning | NEW | Bulk-OHLCV server + in-browser Web Worker scan over openalgo-charts indicators (`/screener`) |
 | 6 | NSE Corporate Events | Data API | NEW | Day-cached NSE corporate-events REST endpoint (`/api/v1/nseevents`) |
 | 7 | Expired F&O download | Historify | NEW | Historical download of expired F&O contracts (Upstox + Dhan) into DuckDB |
 | 8 | TradeFinder panel + pulse | TradeFinder | NEW | tradefinder.in session/JWT keep-alive + market-pulse / sector-scope panels & enrichments |
@@ -66,7 +65,7 @@ These files exist in upstream and the fork edited them, so **every upstream Desk
 update can conflict** with each. Re-apply the fork changes on top (for the near-rewrite
 ones, re-port the behavior rather than git-merging a reflowed file).
 
-**Frontend (shared files):** `App.tsx` (+routes `/writerflow`,`/screener`,`/oiprofile`),
+**Frontend (shared files):** `App.tsx` (+routes `/writerflow`,`/oiprofile`),
 `lib/tools.ts` (registry; home count derives from it), `lib/trading/terminal.ts`,
 `components/trading/ChartPane.tsx`, `IndicatorSettingsDialog.tsx`, `WatchlistPanel.tsx`,
 `RightRail.tsx`, `pages/Trading.tsx`, `lib/MarketDataManager.ts`,
@@ -93,13 +92,13 @@ api/order_api.py,streaming/*,database/master_contract_db.py}`, `broker/shoonya` 
 Everything else is fork-only files — copy them in, they never conflict. The large blocks:
 all `services/tf_*`, `tradefinder_*`, `restx_api/{tf_*,boost_*,signals,nse_events}`,
 `database/{tf_boost_db,signal_db,oi_flow_db}.py`, `services/market_read/*`,
-`market_read_service.py`, `screener_service.py`, `writer_flow_service.py`,
+`market_read_service.py`, `writer_flow_service.py`,
 `oi_flow_*.py`, `services/oi_levels/*`, `nse_oi_bhavcopy.py`, `expired_fno_service.py`,
 `broker/{upstox,dhan}/api/expired_data.py`, `services/market_data_bridge.py`,
 `websocket_proxy/ws_liveness.py`, `utils/{gc_freeze,exit_after_cleanup,plugin_loader}.py`,
-`upgrade/migrate_sandbox_margin_audit.py`, frontend pages (`WriterFlow`, `Screener`,
+`upgrade/migrate_sandbox_margin_audit.py`, frontend pages (`WriterFlow`,
 `OIProfile` body, `Historify/ExpiredFnoTab`), components (`MarketReadPanel`,
-`TradeFinderPanel`, `BoostStrikesPanel`, `screener/FilterBuilder`),
+`TradeFinderPanel`, `BoostStrikesPanel`),
 `lib/trading/{indicatorTimeframe,tfSymbol}.ts`, `lib/serverEvents.ts`, `api/*` clients,
 `strategies/indicators/*.js` + licensing, and the new blueprints
 (`writer_flow`, `tradefinder_proxy`, `signals`).
@@ -117,7 +116,7 @@ their backend isn't present yet.
    `market_read` (core+service) → Writer Flow page, Option Levels, Market Read panel.
    (Option Levels and the `/read` routes import `market_read/core` — port it with them.)
 2. **OI Profile** live-OI extension (merge into upstream OI Profile).
-3. **Screener + NSE events.**
+3. **NSE events.**
 4. **Expired F&O** (historify + broker `expired_data`).
 5. **TradeFinder + Boost + Signals** (needs a tradefinder.in session/JWT with a headless
    browser, and Telegram bot config; Signals are independent of TradeFinder).
@@ -319,9 +318,9 @@ Scope note: all these features share one DuckDB file (`db/oi_flow.duckdb`, via `
 
 ---
 
-## Market Read, Screener & NSE Events
+## Market Read & NSE Events
 
-All files in this section are **NEW in the fork** (none exist in `upstream/main`). They form three loosely-coupled features. Note a shared dependency: the Market Read feature leans on `database/oi_flow_db.py` (new market-quote / read-event / settings tables) and `services/oi_flow_recorder_service.py` (the Writer Flow OI recorder that drives it) — those files belong to the Writer Flow / OI-Flow domain (another section), so they are called out as port dependencies, not re-catalogued here.
+All files in this section are **NEW in the fork** (none exist in `upstream/main`). They form two loosely-coupled features. Note a shared dependency: the Market Read feature leans on `database/oi_flow_db.py` (new market-quote / read-event / settings tables) and `services/oi_flow_recorder_service.py` (the Writer Flow OI recorder that drives it) — those files belong to the Writer Flow / OI-Flow domain (another section), so they are called out as port dependencies, not re-catalogued here.
 
 ### Market Read (live market panel + alerts)
 - **What it is (trader-facing):** A once-a-minute plain-English read of what option writers, futures traders and volatility are doing across the whole NIFTY chain (plus BANKNIFTY and SENSEX for agreement) — one headline, per-reading state (flow lead, futures vs OI, support/resistance levels, India VIX / ATM IV), and a timeline of what changed. Shown as a panel inside the `/trading` and Writer Flow surfaces; major turns pop a toast and sound a tone, and optionally fire a Telegram message. It describes, it does not forecast (the code even documents measured correlations).
@@ -340,22 +339,6 @@ All files in this section are **NEW in the fork** (none exist in `upstream/main`
   - `frontend/src/hooks/useMarketReadAlerts.ts` — mounted by the page (not the panel) so a major event sounds a tone + 15s toast even with the panel closed; handles browser audio-unlock gesture.
 - **Desktop port notes:** Core is self-contained and pure (easy, additive). Service layer is additive but depends on: the OI-Flow recorder calling `on_minute`, the new `oi_flow_db` tables/functions, `quotes_service`, `history_service`, `option_symbol_service.near_month_futures`, `option_greeks_service.calculate_chain_greeks`, `telegram_alert_service`, and `extensions.emit_from_any_thread`. Frontend panel wiring lives in the not-in-scope `@/api/writer-flow` client and the `/trading` + Writer Flow pages — those two routes/clients must come across together. The `run_on_hub` eventlet fix is mandatory for correctness on the default worker.
 - **Commits:** `5ad622d9c` (feat, panel + writer/futures/level/volatility read), `1e95baf1e` (eventlet hub fix), `e989ff928` (ruff cleanup).
-
-### Indicator Screener
-- **What it is (trader-facing):** A TradingView-Pine-Screener-shaped page: pick a symbol universe, pick ONE chart indicator (`openalgo-charts` descriptor — built-in or a user file in `strategies/indicators/`), filter on its plot outputs or its declared alert conditions, and scan hundreds of symbols. The key design point: the same `calc(bars, settings)` that draws the study on `/trading` runs in the browser worker, so a screener value equals the chart value by construction.
-- **Status vs upstream:** NEW.
-- **Backend:**
-  - `services/screener_service.py` — bar delivery only (does NOT evaluate indicators/filters; the browser does). `scan_bars(pairs, interval, bars, live, api_key)` reads history in bulk from Historify DuckDB (`database.historify_db.get_bulk_ohlcv`, one query per exchange) and optionally stitches the forming candle from a batch quote (`get_multiquotes`). Returns columnar arrays keyed `"EXCHANGE:SYMBOL"`. Bounds: `MAX_SYMBOLS=500`, `MIN_BARS=50`/`MAX_BARS=1000`/`DEFAULT_BARS=300`, `QUOTE_CHUNK=50`. Live-candle stitcher (`_apply_quote`) carefully refuses to invent candles outside market hours / across stale gaps.
-  - Route (dependency, `blueprints/historify.py:237`): `POST /historify/api/bulk-ohlcv` — session-authenticated (not an API-key surface); resolves the user's API key only when `live=true`.
-  - Test: `test/test_screener_bars.py` (asserts SQL aggregation boundaries equal `bucket_start`, and live-stitch never produces ragged columns — both silent-corruption risks).
-- **Frontend:**
-  - `frontend/src/pages/Screener.tsx` — the page (React route `/screener` in `App.tsx`; Flask route `/screener` in `blueprints/react_app.py:378`; tool-registry entry `frontend/src/lib/tools.ts:150`).
-  - `frontend/src/components/screener/FilterBuilder.tsx` — value-filters (plot column vs number/column) and alert-filters (indicator's own `alertcondition` analogue).
-  - `frontend/src/lib/screener/model.ts` (+ `model.test.ts`) — React/DOM-free shared vocabulary (filters, wire shapes, `toBars`), imported by both page and worker.
-  - `frontend/src/lib/screener/scanWorker.ts` — Web Worker that does the fetching (`POST /historify/api/bulk-ohlcv`) AND runs the indicator `calc` over each symbol off the main thread, reporting real progress.
-  - Also consumes `tradefinderApi` (TradeFinder lists as universes) and `watchlistApi` — both out of scope (other sections).
-- **Desktop port notes:** Service is additive but hard-depends on the Historify DuckDB store (`historify_db.get_bulk_ohlcv`, intervals/bucket helpers) and `quotes_service`. Frontend needs the `openalgo-charts` indicator descriptor plumbing (`IndicatorPickerDialog`, `IndicatorSettingsDialog`, `lib/trading/terminal`) plus a Web Worker build step. The three page-registrations (App.tsx route, react_app.py route, tools.ts entry) must all come across or the page 404s / is undiscoverable.
-- **Commits:** `11fc9a709` (feat: screener page, tradefinder proxy, boost snapshot), `e989ff928` (ruff cleanup).
 
 ### NSE Corporate Events
 - **What it is (trader-facing):** A per-symbol flag for upcoming NSE board meetings, results and corporate actions, so a scanner/chart can warn before entry that a stock is in a news window (trades on news, not structure). Returns the single soonest event per symbol inside a day window.
@@ -624,11 +607,11 @@ routes added to `App.tsx` are listed under "New routes in App.tsx".
 - **Commits:** ec3dac7f3.
 
 ### New routes in App.tsx + tools.ts registry entries
-- **What it is (trader-facing):** Two new tool pages reachable from `/tools` and routing: **Writer Flow** (`/writerflow`) and **Screener** (`/screener`, scan a watchlist/TradeFinder list with any chart indicator and filter/sort on its plots).
-- **Status vs upstream:** MODIFIES upstream `App.tsx` (2 lazy imports + 2 `<Route>`s under `Layout`) and `tools.ts` (2 registry entries — the home page derives its tool count from this).
-- **Backend it depends on:** Writer Flow + Screener page components (`pages/WriterFlow`, `pages/Screener`) and their backends (other sections).
+- **What it is (trader-facing):** A new tool page reachable from `/tools` and routing: **Writer Flow** (`/writerflow`).
+- **Status vs upstream:** MODIFIES upstream `App.tsx` (a lazy import + a `<Route>` under `Layout`) and `tools.ts` (1 registry entry — the home page derives its tool count from this).
+- **Backend it depends on:** the Writer Flow page component (`pages/WriterFlow`) and its backend (other sections).
 - **Frontend:** `App.tsx`, `lib/tools.ts`.
-- **Desktop port notes:** Both are the canonical merge-sensitive shared files (CLAUDE.md flags App.tsx + tools.ts). Per the "three registrations" rule each page also needs a `blueprints/react_app.py` route (check other section) — a5 only covers registration #1 (route) and the tools registry. Routes added: `/writerflow`, `/screener`.
+- **Desktop port notes:** Both are the canonical merge-sensitive shared files (CLAUDE.md flags App.tsx + tools.ts). Per the "three registrations" rule each page also needs a `blueprints/react_app.py` route (check other section) — a5 only covers registration #1 (route) and the tools registry. Route added: `/writerflow`.
 - **Commits:** 670372ef2 (writerflow), 11fc9a709 (screener).
 
 ### chart_service.py typing cleanup
@@ -850,7 +833,7 @@ Recurring theme across this section: the fork makes the websocket proxy run **ou
 | --- | --- | --- | --- | --- |
 | `restx_api/__init__.py` | Registers 6 new namespaces: `boost_snapshots`, `boost_movement`, `tf_jwt_keepalive`, `tf_market_pulse`, `tf_sector_scope`, `nse_events`; also reorders `sip` import (alpha). | MODIFIES | Medium (import list + add_namespace; conflicts whenever upstream adds a namespace) | TradeFinder/Boost, NSE events (fork features) |
 | `restx_api/data_schemas.py` | Adds schemas `BoostSnapshotsSchema`, `BoostMovementSchema`, `TfMarketPulseSchema`, `TfSectorScopeSchema`, `NseEventsSchema`, `TfJwtKeepAliveSchema`. Rest is ruff reflow of existing schemas (merge noise). | MODIFIES | Medium (real adds + heavy reformat) | TradeFinder/Boost, NSE events |
-| `blueprints/react_app.py` | Adds `/writerflow` and `/screener` React catch-all routes (the "2nd registration" from CLAUDE.md). | MODIFIES | Low | Writer Flow, Screener pages |
+| `blueprints/react_app.py` | Adds the `/writerflow` React catch-all route (the "2nd registration" from CLAUDE.md). | MODIFIES | Low | Writer Flow page |
 | `blueprints/sandbox.py` | Exposes `analyzer_broker_margin_mode` in the config UI API (new "Risk Engine Settings" group), defaults, reset, and `validate_config` for it. | MODIFIES | Medium | Analyzer broker margin (UI side) |
 
 ### Frontend (in-scope)
@@ -862,7 +845,7 @@ Recurring theme across this section: the fork makes the websocket proxy run **ou
 | `frontend/src/api/oi-profile.ts` | Adds per-leg OI (`OIProfileLeg`), multi-expiry summing, window/strike-count params, `market_open`, `oi_change_pending`. | MODIFIES | Low-Medium | OI Profile live-feed (fork feature) |
 | `frontend/src/types/plotly.d.ts` | Adds `onSelected`/`onDeselect` to the react-plotly typing. | MODIFIES | Trivial | Plotly-based tools |
 | `frontend/src/test/setup.ts` | Adds a Node-25+ Web Storage polyfill for jsdom tests. | MODIFIES | Low | Test infra |
-| `frontend/vite.config.ts` | Dev-server proxies `/historify` and `/watchlist` to :5000. | MODIFIES | Low | Screener / Historify dev workflow |
+| `frontend/vite.config.ts` | Dev-server proxies `/historify` and `/watchlist` to :5000. | MODIFIES | Low | Historify dev workflow |
 | `frontend/package.json` | Bumps html2canvas-pro, lucide-react, @types/node, jsdom, cssnano, jest-axe, testing-library/jest-dom; adds `plotly.js` devDep. | MODIFIES | Medium (lockfile/dep conflicts on merge) | Tools (plotly), general |
 
 ### chart-indicator skill & gthread review lists

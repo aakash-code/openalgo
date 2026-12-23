@@ -17,6 +17,5 @@ fork_pages_bp = Blueprint("fork_pages", __name__)
 @fork_pages_bp.route("/smartoi")
 @fork_pages_bp.route("/simulator")
 @fork_pages_bp.route("/writerflow")
-@fork_pages_bp.route("/screener")
 def page() -> ResponseReturnValue:
     return serve_react_app()
