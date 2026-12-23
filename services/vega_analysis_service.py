@@ -428,8 +428,10 @@ def _refresh_live_later(key, api_key):
 
 
 # Below this share of the session's minutes so far a record is not worth filling:
-# the broker's candles are used instead.
-RECORD_COMPLETE_SHARE = 0.95
+# the broker's candles are used instead. Filling costs the one request those would,
+# and the recorded closes are final, while a minute newer than the broker's last
+# answer holds a passing quote until it is asked again.
+RECORD_COMPLETE_SHARE = 0.5
 
 
 def _record_frames(requests, interval, start, end):

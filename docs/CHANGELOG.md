@@ -28,6 +28,10 @@ fix, live in [docs/releases](releases/).
   5.6% low. The list now comes from the exchange's own end-of-day file, and
   Vega days already opened are worked out again. When the exchange does not
   answer, today's list is used as before.
+- **Today's finished minutes stay put after a restart.** For the recorded
+  indices, a restart soon after the open left finished minutes of Vega Analysis
+  and Premium Decay on a passing quote, corrected up to five minutes later.
+  The recorded closes are now used and only the lost minutes are fetched.
 - **Vega Analysis and Premium Decay read a saved day in one go** instead of
   one contract at a time, which matters most with "All strikes".
 - **A closed day, or one that has not traded yet, is named as such** instead of

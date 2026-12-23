@@ -236,6 +236,24 @@ def test_minutes_the_recorder_lost_to_a_restart_come_from_the_broker_once(desk, 
     assert desk["asked"] == [NIFTY]
 
 
+def test_a_restart_soon_after_the_open_keeps_the_recorded_closes(desk, monkeypatch):
+    # 23-Dec-2026: four of the first 31 minutes lost. The record was set aside, and
+    # finished minutes held a passing quote until the broker's candles were read again.
+    lost = (3, 4, 5, 6)
+    recorded(monkeypatch, [m for m in range(31) if m not in lost])
+    closes = many(31)["close"]
+    assert list(closes.index) == [at(m, 0) for m in range(31)]
+    assert [m for m, close in enumerate(closes) if close == 5.0] == list(lost)
+    recorded(monkeypatch, [m for m in range(33) if m not in lost])
+    assert many(33)["close"].iloc[31:].tolist() == [9.0, 9.0]
+    assert desk["asked"] == [NIFTY]
+
+
+def test_a_record_of_less_than_half_the_session_is_set_aside(desk, monkeypatch):
+    recorded(monkeypatch, range(20, 31))
+    assert set(many(31)["close"]) == {5.0}
+
+
 def test_a_reading_not_from_the_feed_is_not_a_close(desk, monkeypatch):
     recorded(monkeypatch, range(60), source="chain")
     assert set(many(60)["close"]) == {5.0}
