@@ -95,7 +95,7 @@ export default function WriterFlow() {
     queryFn: writerFlowApi.sessions,
     refetchInterval: 60_000,
   })
-  const sessions = sessionsQuery.data?.sessions ?? []
+  const sessions = useMemo(() => sessionsQuery.data?.sessions ?? [], [sessionsQuery.data])
   const today = sessions[0]?.trade_date
   const underlyings = useMemo(
     () => [...new Set(sessions.filter((s) => s.trade_date === today).map((s) => s.underlying))],

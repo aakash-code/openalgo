@@ -15,7 +15,7 @@
 
 import { Check, ChevronsUpDown } from 'lucide-react'
 import { type Chart, createChart, type SeriesApi, withAlpha } from 'openalgo-charts'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useInsertionEffect, useMemo, useRef, useState } from 'react'
 import { ivChartApi } from '@/api/iv-chart'
 import {
   type PriceOn,
@@ -175,7 +175,10 @@ export default function VegaAnalysis() {
   const dataRef = useRef<VegaAnalysisData | null>(null)
   const lookRef = useRef(lookFor(mode, appMode))
   const viewRef = useRef({ metric, showDiff, showFuture })
-  viewRef.current = { metric, showDiff, showFuture }
+  // Written after the commit and before the effects that draw from it.
+  useInsertionEffect(() => {
+    viewRef.current = { metric, showDiff, showFuture }
+  })
 
   useEffect(() => {
     setExchange((prev) =>
@@ -330,6 +333,7 @@ export default function VegaAnalysis() {
       linesRef.current = null
     }
     // The chart host exists only while a reading other than StockMojo is shown.
+    // react-doctor-disable-next-line react-doctor/exhaustive-deps -- ownView mounts and unmounts the host this effect draws into, so it must run again when it changes
   }, [draw, ownView])
 
   useEffect(() => {

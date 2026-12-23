@@ -1246,7 +1246,7 @@ export function TradeFinderPanel({ apiKey, onPick, activeSymbol }: Props) {
 
   /* ── market_pulse: the three ranked lists, polled regardless of which one
      is on screen so switching views never shows a stale list mid-load ── */
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `attempt` is a deliberate re-run trigger, not a value this effect reads; the refresh button bumps it to refetch without changing the contract
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `attempt` is a deliberate re-run trigger, not a value this effect reads; the refresh button bumps it to refetch without changing the contract // react-doctor-disable-next-line react-doctor/effect-needs-cleanup -- the returned cleanup clears the interval and the one waiting retry, and load() returns at once when `alive` is false, so none can start after it
   useEffect(() => {
     let alive = true
     let timer: ReturnType<typeof setInterval> | null = null
@@ -1354,6 +1354,8 @@ export function TradeFinderPanel({ apiKey, onPick, activeSymbol }: Props) {
       const delays = [2_000, 5_000, 15_000]
       const delay = delays[Math.min(backoffStep, delays.length - 1)]
       backoffStep += 1
+      // Two failed loads close together leave one retry waiting, not two.
+      if (backoffTimer) clearTimeout(backoffTimer)
       backoffTimer = setTimeout(load, delay)
     }
 
@@ -1502,7 +1504,7 @@ export function TradeFinderPanel({ apiKey, onPick, activeSymbol }: Props) {
   }, [movement, view])
 
   /* ── sector_scope: only fetched while that view is actually selected ── */
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `attempt` is a deliberate re-run trigger, not a value this effect reads; the refresh button bumps it to refetch without changing the contract
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `attempt` is a deliberate re-run trigger, not a value this effect reads; the refresh button bumps it to refetch without changing the contract // react-doctor-disable-next-line react-doctor/effect-needs-cleanup -- the returned cleanup clears the interval and the one waiting retry, and load() returns at once when `alive` is false, so none can start after it
   useEffect(() => {
     if (view !== 'sectors') return
     let alive = true
@@ -1539,6 +1541,8 @@ export function TradeFinderPanel({ apiKey, onPick, activeSymbol }: Props) {
       const delays = [2_000, 5_000, 15_000]
       const delay = delays[Math.min(backoffStep, delays.length - 1)]
       backoffStep += 1
+      // Two failed loads close together leave one retry waiting, not two.
+      if (backoffTimer) clearTimeout(backoffTimer)
       backoffTimer = setTimeout(load, delay)
     }
 
