@@ -36,6 +36,10 @@ fix, live in [docs/releases](releases/).
   indices, a restart soon after the open left finished minutes of Vega Analysis
   and Premium Decay on a passing quote, corrected up to five minutes later.
   The recorded closes are now used and only the lost minutes are fetched.
+- **Finished minutes also hold for the index and its future**, which Vega
+  Analysis prices the options on: each is kept at the price its minute ended on.
+  With the Auto strike, the whole day is still worked out again when the
+  at-the-money strike moves; choose the fixed strike to avoid that.
 - **Vega Analysis and Premium Decay read a saved day in one go** instead of
   one contract at a time, which matters most with "All strikes".
 - **A closed day, or one that has not traded yet, is named as such** instead of

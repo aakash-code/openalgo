@@ -615,8 +615,9 @@ def with_live_minute(frames, interval, day, exchange, api_key):
 
     Quotes taken on earlier refreshes stay, so a frame the broker answered
     minutes ago keeps up with one collected just now. A real candle wins over a
-    quote taken for the same minute. Outside the session the frames come back
-    as they are.
+    quote taken for the same minute, and the feed's price at the end of a minute
+    wins over both: a candle read before its minute ended is not final. Outside
+    the session the frames come back as they are.
     """
     now = datetime.now(IST)
     closes_at = session_close(exchange, day)
@@ -638,8 +639,27 @@ def with_live_minute(frames, interval, day, exchange, api_key):
         if extra:
             add = pd.DataFrame({"close": list(extra.values())}, index=pd.DatetimeIndex(list(extra)))
             df = add if df is None else pd.concat([df, add]).sort_index()
-        out[(symbol, exch)] = df
+        out[(symbol, exch)] = _with_finished_closes(df, symbol, exch, step, bucket)
     return out
+
+
+def _with_finished_closes(df, symbol, exchange, step, current):
+    """An index's or its future's candles before `current`, each at the feed's price at its end."""
+    from services.live_option_book import enabled, get_book
+
+    closes = get_book().minute_closes(f"{exchange}:{symbol}", current.date()) if enabled() else {}
+    if df is None or not closes:
+        return df
+    to_last = pd.Timedelta(minutes=step - 1)
+    final = {
+        at: closes[last]
+        for at in df.index
+        if at < current and (last := (at + to_last).tz_localize(None).to_pydatetime()) in closes
+    }
+    if final:
+        df = df.copy()
+        df.loc[list(final), "close"] = list(final.values())
+    return df
 
 
 def _fetch_history(symbol, exchange, interval, start, end, api_key):

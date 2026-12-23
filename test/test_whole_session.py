@@ -265,6 +265,39 @@ def test_a_longer_candle_of_the_record_is_its_last_minute(desk, monkeypatch):
     assert list(frame.index) == [at(m, 0) for m in range(0, 60, 5)]
 
 
+# ---- the index and its future, which the record does not hold ----------------
+
+
+def feed_closes(monkeypatch, closes):
+    book = live_option_book.LiveOptionBook()
+    kept = {at(m, 0).replace(tzinfo=None): price for m, price in closes.items()}
+    book._closes[f"NFO:{PNB}"] = (DAY, kept)
+    monkeypatch.setattr(live_option_book, "enabled", lambda: True)
+    monkeypatch.setattr(live_option_book, "get_book", lambda: book)
+
+
+def test_a_finished_minute_of_the_future_is_the_price_it_ended_on(desk, monkeypatch):
+    desk["read"](170)
+    # 170 was read as a passing quote, 169 as a candle; the feed closed both elsewhere.
+    feed_closes(monkeypatch, {169: 8.0, 170: 9.0})
+    closes = desk["read"](171)["close"]
+    assert closes.tolist()[168:] == [5.0, 8.0, 9.0, 6.0]
+
+
+def test_the_minute_in_progress_is_never_a_kept_close(desk, monkeypatch):
+    feed_closes(monkeypatch, {170: 9.0})
+    assert desk["read"](170)["close"].iloc[-1] == 6.0
+
+
+def test_a_longer_candle_of_the_future_ends_on_its_last_minute(desk, monkeypatch):
+    feed_closes(monkeypatch, {3: 7.0, 4: 8.0, 8: 9.0})
+    Clock.minute_now = 12
+    frame = candles([0, 5, 10])
+    live = vas.with_live_minute({(PNB, "NFO"): frame}, "5m", DAY, "NFO", "k")[(PNB, "NFO")]
+    # 5 to 9 has no price for its last minute, so its own candle stays.
+    assert live["close"].tolist() == [8.0, 5.0, 5.0]
+
+
 # ---- a refusal is not an empty answer --------------------------------------
 
 
