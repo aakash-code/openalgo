@@ -64,6 +64,21 @@ export function strongWhenNewest(values) {
   })
 }
 
+/**
+ * Where a day's highest and lowest value stand: {high, low} as indexes, the later
+ * one of equals, or null while every value so far is the same.
+ */
+export function darkest(values) {
+  let high = -1
+  let low = -1
+  values.forEach((v, k) => {
+    if (v == null) return
+    if (high < 0 || v >= values[high]) high = k
+    if (low < 0 || v <= values[low]) low = k
+  })
+  return high < 0 || values[high] === values[low] ? null : { high, low }
+}
+
 /** For each candle start, the index of the last one-minute value inside it, or -1. */
 export function lastInside(starts, end, minutes) {
   const out = new Array(starts.length).fill(-1)
@@ -315,6 +330,8 @@ export default function ({ registerIndicator, zonedDayIndex, DEFAULT_TIMEZONE, o
         "Same as the Vega table: the day's highest is solid green and its lowest solid red; the rest are light green after a rise and light red after a fall. The number is green above zero (put vega ahead) and red below (call vega ahead)."),
       { key: 'once', type: 'boolean', label: 'Mark candles that were solid when they closed', default: false,
         tooltip: "The solid green and red move on with each new high or low, so a finished day shows only its last two. On: a green or red outline stays on every candle that was the day's highest or lowest when it closed. Used with the Vega table's colours." },
+      { key: 'zones', type: 'boolean', label: 'Box the dark green and dark red candle', default: false,
+        tooltip: "A box from the high to the low of the candle with the day's highest Vega Difference (green) and of the one with its lowest (red), carried to the right on the chart's own timeframe. While the day runs, a box moves to the new candle when a new highest or lowest comes. An earlier day's boxes end with that day." },
       { key: 'chance', type: 'boolean', label: "Show the chance that the day's high and low hold", default: false,
         tooltip: "NIFTY on 5-minute candles, Auto strike. The chance that the highest and lowest Vega Difference so far will still stand at 15:15, after each closed candle. Point at a number to see what it was then. It gives the odds only: in tests on past days, trades based on it did not make reliable money." },
       select('place', 'Place', 'sign', [
@@ -465,7 +482,7 @@ export default function ({ registerIndicator, zonedDayIndex, DEFAULT_TIMEZONE, o
       const n = bars.length
       const out = { diff: new Array(n).fill(null) }
       if (!store) return out
-      const view = { bars, diff: out.diff, tone: new Array(n).fill(NONE), once: new Array(n).fill(NONE), order: new Array(n).fill(0), from: new Array(n).fill(null), dates: new Array(n).fill(null), chance: new Array(n).fill(null) }
+      const view = { bars, diff: out.diff, tone: new Array(n).fill(NONE), once: new Array(n).fill(NONE), order: new Array(n).fill(0), from: new Array(n).fill(null), dates: new Array(n).fill(null), chance: new Array(n).fill(null), zones: [] }
       store.view = view
       const step = candleSeconds(bars)
       if (!n || !store.days || step >= 86400) return out
@@ -487,6 +504,8 @@ export default function ({ registerIndicator, zonedDayIndex, DEFAULT_TIMEZONE, o
         const at = lastInside(starts, end, day.time)
         const values = at.map((k) => (k < 0 ? null : day.diff[k]))
         const own = tonesOf(values)
+        const dark = darkest(values)
+        if (dark) view.zones.push({ green: s.first + dark.high, red: s.first + dark.low, last: s.last })
         const rows = Number.isFinite(step) ? tableRows(day, step) : new Map()
         // Candles that are not the table's rows (Renko, say) are shaded among themselves.
         const onRows = starts.every((t, k) => values[k] == null || rows.has(t))
@@ -541,6 +560,8 @@ export default function ({ registerIndicator, zonedDayIndex, DEFAULT_TIMEZONE, o
       if (diff[i] != null && x >= 0) items.push({ i, x, tone: tone[i], once: marking ? once[i] : NONE, order: order[i], newest: i === newest, text: format.format(diff[i]) })
     }
     store.seen = { from: bars[lo].time, to: bars[last].time }
+
+    if (settings.zones === true) drawZones(c, rc, view, xOf, scale)
 
     c.save()
     c.textAlign = 'center'
@@ -648,6 +669,43 @@ export default function ({ registerIndicator, zonedDayIndex, DEFAULT_TIMEZONE, o
         ...(marking && once[hover] ? [{ text: once[hover] === MAX ? "The day's highest when it closed" : "The day's lowest when it closed" }] : []),
         ...(view.chance[hover] ? [{ text: `Highest so far holds  ${percent(view.chance[hover][0])}` }, { text: `Lowest so far holds  ${percent(view.chance[hover][1])}` }] : []),
       ], box.left + box.w + 8, box.top)
+    }
+    c.restore()
+  }
+
+  /** The day's dark green and dark red candle as boxes from high to low, carried to the right. */
+  function drawZones(c, rc, view, xOf, scale) {
+    const { bars, zones } = view
+    const half = rc.timeScale.barSpacing / 2
+    c.save()
+    c.beginPath()
+    c.rect(0, 0, rc.plotWidth * rc.dpr, rc.plotHeight * rc.dpr)
+    c.clip()
+    c.lineWidth = rc.dpr
+    c.font = `600 ${10 * rc.dpr}px system-ui, sans-serif`
+    c.textAlign = 'right'
+    c.textBaseline = 'bottom'
+    for (const zone of zones) {
+      const today = zone.last === bars.length - 1
+      const right = today ? rc.plotWidth : xOf(zone.last) + half
+      if (right < 0) continue
+      for (const [i, colour, name] of [[zone.green, GREEN, 'Dark green'], [zone.red, RED, 'Dark red']]) {
+        const left = xOf(i) - half
+        const top = scale.priceToY(bars[i].high)
+        const height = Math.max(2, scale.priceToY(bars[i].low) - top)
+        if (left > rc.plotWidth || !Number.isFinite(top + height)) continue
+        c.beginPath()
+        c.rect(left * rc.dpr, top * rc.dpr, (right - left) * rc.dpr, height * rc.dpr)
+        c.fillStyle = colour.strong
+        c.globalAlpha = 0.14
+        c.fill()
+        c.globalAlpha = 1
+        c.strokeStyle = colour.strong
+        c.stroke()
+        if (!today) continue
+        c.fillStyle = isDark(rc.theme?.background) ? colour.night : colour.ink
+        c.fillText(`${name}  ${numbers[2].format(bars[i].low)} to ${numbers[2].format(bars[i].high)}`, (right - 6) * rc.dpr, (top - 2) * rc.dpr)
+      }
     }
     c.restore()
   }

@@ -8,6 +8,11 @@ fix, live in [docs/releases](releases/).
 
 ## Fork changes since 2.0.4.4
 
+- **Vega Difference can box the day's dark green and dark red candle.** With "Box
+  the dark green and dark red candle" on, the candle with the day's highest number
+  and the one with its lowest get a box from high to low, carried to the right on
+  the chart's own timeframe. While the day runs a box moves when a new highest or
+  lowest comes. Off by default.
 - **Vega Difference can show the chance that the day's high and low hold.** With
   "Show the chance that the day's high and low hold" on, a small box gives the
   chance that today's highest and lowest Difference so far still stand at 15:15,
