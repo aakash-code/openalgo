@@ -12,6 +12,8 @@
  * - The day is read once at one minute. A longer candle shows the value of its
  *   last minute, which is what the table shows on that timeframe.
  * - Only the days on screen are read, one at a time, newest first.
+ * - The chance that the day's high and low hold (a setting) is worked out here from
+ *   the day's own numbers. It is measured for NIFTY on 5-minute candles only.
  */
 
 const IST = 19800
@@ -86,6 +88,85 @@ export function tableRows(day, step) {
   const shades = tonesOf([...rows.values()])
   const once = strongWhenNewest([...rows.values()])
   return new Map([...rows].map(([t, v], k) => [t, [v, shades[k], once[k]]]))
+}
+
+// How much NIFTY's 5-minute Difference moves from each candle to the next, squared,
+// against the day's average: 09:15 to 09:20 first, 15:10 to 15:15 last. Measured on
+// 1,367 days, May 2021 to December 2026, as are PULL and DRIFT.
+const SHAPE = [
+  2.65, 2.19, 2.32, 1.83, 1.68, 1.65, 1.49, 1.26, 1.39, 1.24, 1.03, 1.24, 1.13, 1.06, 0.92, 0.96, 0.93, 0.83,
+  0.76, 0.77, 0.82, 0.79, 0.74, 0.78, 0.78, 0.74, 0.7, 0.7, 0.73, 0.67, 0.65, 0.7, 0.7, 0.62, 0.69, 0.75,
+  0.75, 0.64, 0.99, 0.74, 0.69, 0.79, 0.68, 0.72, 0.87, 0.78, 0.78, 0.75, 0.75, 0.81, 0.9, 0.84, 0.83, 0.84,
+  0.79, 0.84, 1.1, 0.9, 0.99, 1.0, 1.07, 0.98, 1.15, 0.95, 0.98, 1.05, 0.92, 0.77, 2.34, 1.14, 0.95,
+]
+const PULL = 0.002967
+const DRIFT = 1.0862
+const DAY_BEFORE = 0.5 // candles of today that the day before is worth
+
+/** The normal curve's area below x (Abramowitz and Stegun 7.1.26, within 1e-7). */
+function below(x) {
+  const z = Math.abs(x) / Math.SQRT2
+  const t = 1 / (1 + 0.3275911 * z)
+  const tail = (((((1.061405429 * t - 1.453152027) * t + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t * Math.exp(-z * z)) / 2
+  return x >= 0 ? 1 - tail : tail
+}
+
+/** The average squared move from candle to candle up to 15:15, or null for a day without all of them. */
+export function dayMovement(values) {
+  if (values.length <= SHAPE.length) return null
+  let sum = 0
+  for (let k = 0; k < SHAPE.length; k++) sum += (values[k + 1] - values[k]) ** 2
+  return sum / SHAPE.length
+}
+
+/**
+ * After each closed 5-minute candle from 09:15, the chance that the day's highest
+ * and lowest Difference so far still stand at 15:15: [highest, lowest], or null
+ * where it cannot be said. before is dayMovement of the day before, or null.
+ *
+ * The reflection principle: a random walk that is q below its high, in units of the
+ * movement still to come, does not pass it with chance 2N(q) - 1. Here with a weak
+ * pull to the day's average, and with the high a little further away because it is
+ * looked at once a candle: 1/sqrt(2) of a candle's movement at the high itself,
+ * 0.5826 far from it.
+ */
+export function chanceToHold(values, before) {
+  const weight = before > 0 ? DAY_BEFORE : 0
+  const total = SHAPE.reduce((a, b) => a + b, 0)
+  let [high, low, sum, moved, share] = [-Infinity, Infinity, 0, 0, 0]
+  return values.map((v, t) => {
+    if (t > 0 && t <= SHAPE.length) {
+      moved += (v - values[t - 1]) ** 2
+      share += SHAPE[t - 1]
+    }
+    high = Math.max(high, v)
+    low = Math.min(low, v)
+    sum += v
+    const left = SHAPE.length - t
+    if (left < 2 || t < (weight ? 1 : 2)) return null
+    const unit = (moved + (weight ? weight * before : 0)) / (share + weight)
+    if (!(unit > 0)) return null
+    const sd = Math.sqrt((unit * (total - share) * (1 - Math.exp(-2 * PULL * left))) / (2 * PULL * left))
+    const candle = Math.sqrt(unit * SHAPE[t])
+    const holds = (gap, toAverage) => {
+      const q = (gap + candle * (0.5826 + (Math.SQRT1_2 - 0.5826) * Math.exp((-2.62 * gap) / candle))) / sd
+      const m = (DRIFT * toAverage * (1 - Math.exp(-PULL * left))) / sd
+      return Math.min(1, Math.max(0, below(q - m) - Math.exp(Math.min(40, 2 * m * q)) * below(-q - m)))
+    }
+    const mean = sum / (t + 1)
+    return [holds(high - v, mean - v), holds(v - low, v - mean)]
+  })
+}
+
+/** The day's closed 5-minute values from 09:15, up to the first one missing. */
+export function closedFives(day) {
+  const first = day.time[0]
+  if ((first + IST) % 86400 !== 33300) return []
+  const rows = tableRows(day, 300)
+  const end = day.time[day.time.length - 1]
+  const out = []
+  for (let t = first; t + 240 <= end && rows.get(t)?.[0] != null; t += 300) out.push(rows.get(t)[0])
+  return out
 }
 
 /** The underlying of a chart symbol: NIFTY29DEC26FUT and NIFTY29DEC2625600CE give NIFTY. */
@@ -234,6 +315,8 @@ export default function ({ registerIndicator, zonedDayIndex, DEFAULT_TIMEZONE, o
         "Same as the Vega table: the day's highest is solid green and its lowest solid red; the rest are light green after a rise and light red after a fall. The number is green above zero (put vega ahead) and red below (call vega ahead)."),
       { key: 'once', type: 'boolean', label: 'Mark candles that were solid when they closed', default: false,
         tooltip: "The solid green and red move on with each new high or low, so a finished day shows only its last two. On: a green or red outline stays on every candle that was the day's highest or lowest when it closed. Used with the Vega table's colours." },
+      { key: 'chance', type: 'boolean', label: "Show the chance that the day's high and low hold", default: false,
+        tooltip: "NIFTY on 5-minute candles, Auto strike. The chance that the highest and lowest Vega Difference so far will still stand at 15:15, after each closed candle. Point at a number to see what it was then. It gives the odds only: in tests on past days, trades based on it did not make reliable money." },
       select('place', 'Place', 'sign', [
         ['sign', 'Positive above, negative below'],
         ['reverse', 'Negative above, positive below'],
@@ -378,18 +461,26 @@ export default function ({ registerIndicator, zonedDayIndex, DEFAULT_TIMEZONE, o
       }
     },
 
-    calc(bars, _settings, store) {
+    calc(bars, settings, store) {
       const n = bars.length
       const out = { diff: new Array(n).fill(null) }
       if (!store) return out
-      const view = { bars, diff: out.diff, tone: new Array(n).fill(NONE), once: new Array(n).fill(NONE), order: new Array(n).fill(0), from: new Array(n).fill(null), dates: new Array(n).fill(null) }
+      const view = { bars, diff: out.diff, tone: new Array(n).fill(NONE), once: new Array(n).fill(NONE), order: new Array(n).fill(0), from: new Array(n).fill(null), dates: new Array(n).fill(null), chance: new Array(n).fill(null) }
       store.view = view
       const step = candleSeconds(bars)
       if (!n || !store.days || step >= 86400) return out
+      const odds = settings?.chance === true && settings.strike === 'auto' && step === 300 && store.sig && JSON.parse(store.sig).root === 'NIFTY'
+      let before = null
       for (const s of sessionsOf(bars)) {
         for (let i = s.first; i <= s.last; i++) view.dates[i] = s.date
         const day = store.days.get(s.date)
-        if (!day?.time) continue
+        if (!day?.time) {
+          before = null
+          continue
+        }
+        const fives = odds ? closedFives(day) : []
+        const chance = chanceToHold(fives, before)
+        before = dayMovement(fives)
         const starts = []
         for (let i = s.first; i <= s.last; i++) starts.push(bars[i].time)
         const end = starts[starts.length - 1] + (Number.isFinite(step) ? step : 60)
@@ -408,6 +499,7 @@ export default function ({ registerIndicator, zonedDayIndex, DEFAULT_TIMEZONE, o
           // A candle that is still solid needs no outline.
           view.once[i] = tones[k] === MAX || tones[k] === MIN ? NONE : once[k]
           view.order[i] = k
+          view.chance[i] = chance[Math.round((starts[k] - day.time[0]) / 300)] ?? null
           if (at[k] >= 0) view.from[i] = [day, at[k]]
         }
       }
@@ -531,6 +623,18 @@ export default function ({ registerIndicator, zonedDayIndex, DEFAULT_TIMEZONE, o
     const note = store.note || day?.error || (day ? null : 'Vega Difference is loading.')
     if (note) panel(c, rc, [{ text: note }], 10, rc.plotHeight - 34)
     const hover = typeof rc.hoverId === 'string' && rc.hoverId.startsWith(HOVER) ? Number(rc.hoverId.slice(HOVER.length)) : -1
+    const percent = (p) => `${Math.round(p * 100)}%`
+    // The last closed candle: the newest one is still forming while the market is open.
+    let now = newest
+    while (now > newest - 1 && now > 0 && !view.chance[now]) now--
+    if (view.chance[now] && last >= now && view.dates[now] === view.dates[newest]) {
+      const [top, bottom] = view.chance[now]
+      panel(c, rc, [
+        { text: 'Chance to hold until 15:15', bold: true },
+        { text: `Day's highest  ${percent(top)}` },
+        { text: `Day's lowest  ${percent(bottom)}` },
+      ], rc.plotWidth, 4)
+    }
     const box = boxes.find((b) => b.i === hover)
     const from = view.from[hover]
     if (box && from) {
@@ -542,6 +646,7 @@ export default function ({ registerIndicator, zonedDayIndex, DEFAULT_TIMEZONE, o
         { text: `Put vega  ${two.format(data.put[k])}` },
         { text: `Difference  ${two.format(data.diff[k])}`, bold: true },
         ...(marking && once[hover] ? [{ text: once[hover] === MAX ? "The day's highest when it closed" : "The day's lowest when it closed" }] : []),
+        ...(view.chance[hover] ? [{ text: `Highest so far holds  ${percent(view.chance[hover][0])}` }, { text: `Lowest so far holds  ${percent(view.chance[hover][1])}` }] : []),
       ], box.left + box.w + 8, box.top)
     }
     c.restore()

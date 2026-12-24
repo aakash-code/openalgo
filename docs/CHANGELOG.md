@@ -8,6 +8,13 @@ fix, live in [docs/releases](releases/).
 
 ## Fork changes since 2.0.4.4
 
+- **Vega Difference can show the chance that the day's high and low hold.** With
+  "Show the chance that the day's high and low hold" on, a small box gives the
+  chance that today's highest and lowest Difference so far still stand at 15:15,
+  after each closed candle, and pointing at a number shows what it was then. It is
+  measured on 1,367 NIFTY days and is shown for NIFTY on 5-minute candles with the
+  Auto strike only. It gives odds and is not a trading signal: none of 12 trade
+  rules built on it passed its test on past days. Off by default.
 - **Vega Difference can show which candles were solid at the time.** The solid
   green and red mark the day's highest and lowest, so they move on with every new
   high or low and a finished day shows only its last two. With "Mark candles that
