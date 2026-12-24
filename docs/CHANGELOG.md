@@ -8,6 +8,12 @@ fix, live in [docs/releases](releases/).
 
 ## Fork changes since 2.0.4.4
 
+- **Vega Difference can mark dark candles only on higher volume.** With "Dark
+  candles only on higher volume" on, a candle is dark green or dark red, outlined
+  or boxed only when its volume beats the candle before it. A new highest or
+  lowest on less volume stays light and the box stays where it was. It reads the
+  chart's own volume; an index chart reads the volume of the index's nearest future.
+  Off by default.
 - **A stock's past day opens faster in Vega Analysis and Vega Difference.** The
   day's saved prices are read together instead of one contract at a time, and the
   sums are done in fewer steps. The numbers are unchanged.

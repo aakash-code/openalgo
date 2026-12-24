@@ -79,6 +79,67 @@ export function darkest(values) {
   return high < 0 || values[high] === values[low] ? null : { high, low }
 }
 
+/**
+ * The strong candles among those whose volume beat the candle before. busier says
+ * which did. high and low are the last candle that made a new day's high or low on
+ * more volume, or -1; marks holds MAX or MIN for every one that did when it was the
+ * newest. A new high on less volume moves nothing. The opening candle is high and
+ * low at once: it counts as the low when the numbers rise from it, else as the high.
+ */
+export function darkOnVolume(values, busier) {
+  const marks = values.map(() => NONE)
+  let [top, bottom, high, low, opening] = [-Infinity, Infinity, -1, -1, -1]
+  values.forEach((v, k) => {
+    if (v == null) return
+    if (top === -Infinity || (v === top && v === bottom)) {
+      top = bottom = v
+      if (busier[k]) opening = k
+      return
+    }
+    if (top === bottom && opening >= 0) {
+      if (v > top) low = opening
+      else high = opening
+      marks[opening] = v > top ? MIN : MAX
+    }
+    if (v >= top) {
+      top = v
+      if (busier[k]) marks[(high = k)] = MAX
+    } else if (v <= bottom) {
+      bottom = v
+      if (busier[k]) marks[(low = k)] = MIN
+    }
+  })
+  return { high, low, marks }
+}
+
+/**
+ * Each candle's volume from minutes ({time, volume}) of the index's future, or null
+ * where none has been read. A day read so far ends where the reading does.
+ */
+export function volumeInside(starts, end, minutes) {
+  const at = lastInside(starts, end, minutes.time)
+  let m = 0
+  return at.map((until, k) => {
+    if (until < 0) return null
+    while (minutes.time[m] < starts[k]) m++
+    let sum = 0
+    for (; m <= until; m++) sum += minutes.volume[m]
+    return sum
+  })
+}
+
+/** The light shades alone: UP after a rise, DOWN after a fall, kept while unchanged. */
+function movesOf(values) {
+  let previous = null
+  let moved = NONE
+  return values.map((v) => {
+    if (v == null) return NONE
+    if (previous != null && v !== previous) moved = v > previous ? UP : DOWN
+    previous = v
+    return moved
+  })
+}
+
 /** For each candle start, the index of the last one-minute value inside it, or -1. */
 export function lastInside(starts, end, minutes) {
   const out = new Array(starts.length).fill(-1)
@@ -204,6 +265,16 @@ export function optionsExchange(root, exchange) {
 const istDate = (t) => new Date((t + IST) * 1000)
 const isoDay = (t) => istDate(t).toISOString().slice(0, 10)
 
+const LIVE_REFRESH_S = 30
+const RETRY_S = 60
+
+/** Whether a day read before is to be read again: a failure, a running day, or one read before its close. */
+export function refreshDue(have, open, now) {
+  const age = now - have.at
+  if (have.error) return !have.final && age >= RETRY_S
+  return open ? age >= LIVE_REFRESH_S : have.live === true && age >= RETRY_S
+}
+
 /** Whether the options of an exchange trade now, a few minutes past the close included. */
 export function marketOpen(nowSec, exchange) {
   const d = istDate(nowSec)
@@ -263,8 +334,6 @@ export function paintOf(value, tone, scheme, shaped, dark) {
 
 export default function ({ registerIndicator, zonedDayIndex, DEFAULT_TIMEZONE, onServerEvent }) {
   const HOVER = 'vega-difference:'
-  const LIVE_REFRESH_S = 30
-  const RETRY_S = 60
   const DAYS_ON_SCREEN = 10
   const DAYS_KEPT = 60
   const GAP = 5
@@ -332,6 +401,8 @@ export default function ({ registerIndicator, zonedDayIndex, DEFAULT_TIMEZONE, o
         tooltip: "The solid green and red move on with each new high or low, so a finished day shows only its last two. On: a green or red outline stays on every candle that was the day's highest or lowest when it closed. Used with the Vega table's colours." },
       { key: 'zones', type: 'boolean', label: 'Box the dark green and dark red candle', default: false,
         tooltip: "A box from the high to the low of the candle with the day's highest Vega Difference (green) and of the one with its lowest (red), carried to the right on the chart's own timeframe. While the day runs, a box moves to the new candle when a new highest or lowest comes. An earlier day's boxes end with that day." },
+      { key: 'volume', type: 'boolean', label: 'Dark candles only on higher volume', default: false,
+        tooltip: "On: a candle is dark green or dark red, outlined or boxed only when its volume is higher than the candle's before it. A new highest or lowest on less volume stays light, and the mark stays on the last one that had the volume. It reads this chart's own volume. An index has none, so an index chart reads the volume of its nearest future." },
       { key: 'chance', type: 'boolean', label: "Show the chance that the day's high and low hold", default: false,
         tooltip: "NIFTY on 5-minute candles, Auto strike. The chance that the highest and lowest Vega Difference so far will still stand at 15:15, after each closed candle. Point at a number to see what it was then. It gives the odds only: in tests on past days, trades based on it did not make reliable money." },
       select('place', 'Place', 'sign', [
@@ -355,8 +426,10 @@ export default function ({ registerIndicator, zonedDayIndex, DEFAULT_TIMEZONE, o
     attach(ctx) {
       const store = ctx.store
       store.days = new Map()
+      store.volumes = new Map()
       let cancelled = false
       let busy = null
+      let reading = false
 
       async function load(date, live) {
         const c = config(ctx.settings(), ctx)
@@ -406,6 +479,45 @@ export default function ({ registerIndicator, zonedDayIndex, DEFAULT_TIMEZONE, o
         sync()
       }
 
+      /** One day's minutes of the future's volume, for an index chart. */
+      async function loadVolume(date, live) {
+        const c = config(ctx.settings(), ctx)
+        const asked = store.sig
+        reading = true
+        let day = { at: Date.now() / 1000, error: "The future's volume could not be read. It is tried again in a minute." }
+        try {
+          const query = new URLSearchParams({ underlying: c.root, exchange: c.exchange, date })
+          const reply = await fetch(`/vegaanalysis/api/volume?${query}`, { credentials: 'same-origin' })
+          const body = await reply.json()
+          if (body.status === 'success' && body.data?.time) day = { at: day.at, live, time: body.data.time, volume: body.data.volume }
+          else day = { at: day.at, error: body.message || day.error, final: reply.status === 404 || reply.status === 400 }
+        } catch {
+          // Tried again: the message above is shown until then.
+        }
+        reading = false
+        if (cancelled || store.sig !== asked) return
+        const held = store.volumes.get(date)
+        // A refresh that fails leaves the volume already read.
+        if (day.error && held?.time) held.at = day.at
+        else store.volumes.set(date, day)
+        ctx.requestRecompute()
+      }
+
+      /** The days on screen and the one before them, whose last candle the first is compared with. */
+      function syncVolume(all, wanted, exchange, now) {
+        if (!store.needsVolume || reading) return
+        const first = all.indexOf(wanted.reduce((a, b) => (b.first < a.first ? b : a)))
+        const days = first > 0 ? [...wanted, all[first - 1]] : wanted
+        for (const { date } of days) {
+          const have = store.volumes.get(date)
+          const open = date === isoDay(now) && marketOpen(now, exchange)
+          if (!have || refreshDue(have, open, now)) {
+            loadVolume(date, open)
+            return
+          }
+        }
+      }
+
       function sync() {
         if (cancelled) return
         const bars = ctx.bars()
@@ -416,12 +528,13 @@ export default function ({ registerIndicator, zonedDayIndex, DEFAULT_TIMEZONE, o
         if (store.sig !== sig) {
           store.sig = sig
           store.days = new Map()
+          store.volumes = new Map()
           busy = null
           ctx.requestRecompute()
         }
         store.note = c.exchange ? null : 'Vega Difference needs a symbol with options on NSE, BSE or MCX.'
         if (candleSeconds(bars) >= 86400) store.note = 'Vega Difference shows on candles shorter than a day.'
-        if (store.note || busy || document.hidden) return
+        if (store.note || document.hidden) return
         const now = Date.now() / 1000
         const all = sessionsOf(bars)
         const latest = all[all.length - 1]
@@ -430,16 +543,13 @@ export default function ({ registerIndicator, zonedDayIndex, DEFAULT_TIMEZONE, o
           ? [latest]
           : all.filter((s) => bars[s.last].time >= seen.from && bars[s.first].time <= seen.to).slice(-DAYS_ON_SCREEN)
         if (!wanted.includes(latest)) wanted.push(latest)
-        for (const s of wanted.reverse()) {
+        wanted.reverse()
+        syncVolume(all, wanted, c.exchange, now)
+        if (busy) return
+        for (const s of wanted) {
           const have = store.days.get(s.date)
-          const today = s.date === isoDay(now)
-          const open = today && marketOpen(now, c.exchange)
-          const due = !have
-            || (have.error && !have.final && now - have.at >= RETRY_S)
-            || (have.time && open && now - have.at >= LIVE_REFRESH_S)
-            // Read while the market was open: once more after the close, for the last minutes.
-            || (have.live && !open && now - have.at >= RETRY_S)
-          if (due) {
+          const open = s.date === isoDay(now) && marketOpen(now, c.exchange)
+          if (!have || refreshDue(have, open, now)) {
             load(s.date, open)
             return
           }
@@ -482,15 +592,33 @@ export default function ({ registerIndicator, zonedDayIndex, DEFAULT_TIMEZONE, o
       const n = bars.length
       const out = { diff: new Array(n).fill(null) }
       if (!store) return out
-      const view = { bars, diff: out.diff, tone: new Array(n).fill(NONE), once: new Array(n).fill(NONE), order: new Array(n).fill(0), from: new Array(n).fill(null), dates: new Array(n).fill(null), chance: new Array(n).fill(null), zones: [] }
+      const view = { bars, diff: out.diff, tone: new Array(n).fill(NONE), once: new Array(n).fill(NONE), order: new Array(n).fill(0), from: new Array(n).fill(null), dates: new Array(n).fill(null), chance: new Array(n).fill(null), zones: [], note: null }
       store.view = view
       const step = candleSeconds(bars)
       if (!n || !store.days || step >= 86400) return out
       const odds = settings?.chance === true && settings.strike === 'auto' && step === 300 && store.sig && JSON.parse(store.sig).root === 'NIFTY'
+      const onVolume = settings?.volume === true
+      store.needsVolume = onVolume && !bars.some((b) => b.volume > 0)
+      // The volume of the candle before, across the night too; null while it is not known.
+      let earlier = null
       let before = null
       for (const s of sessionsOf(bars)) {
         for (let i = s.first; i <= s.last; i++) view.dates[i] = s.date
         const day = store.days.get(s.date)
+        const traded = store.volumes?.get(s.date)
+        if (store.needsVolume) view.note = traded?.time ? null : traded?.error || "Reading the future's volume."
+        let busier = null
+        if (onVolume) {
+          const opens = bars.slice(s.first, s.last + 1).map((b) => b.time)
+          const until = opens[opens.length - 1] + (Number.isFinite(step) ? step : 60)
+          const own = !store.needsVolume ? bars.slice(s.first, s.last + 1).map((b) => b.volume ?? null)
+            : traded?.time ? volumeInside(opens, until, traded) : opens.map(() => null)
+          busier = own.map((v, k) => {
+            const last = k ? own[k - 1] : earlier
+            return v != null && last != null && v > last
+          })
+          earlier = own[own.length - 1]
+        }
         if (!day?.time) {
           before = null
           continue
@@ -504,13 +632,15 @@ export default function ({ registerIndicator, zonedDayIndex, DEFAULT_TIMEZONE, o
         const at = lastInside(starts, end, day.time)
         const values = at.map((k) => (k < 0 ? null : day.diff[k]))
         const own = tonesOf(values)
-        const dark = darkest(values)
-        if (dark) view.zones.push({ green: s.first + dark.high, red: s.first + dark.low, last: s.last })
+        const busy = busier && darkOnVolume(values, busier)
+        const dark = busy || darkest(values)
+        if (dark) view.zones.push({ green: s.first + dark.high, red: s.first + dark.low, first: s.first, last: s.last })
         const rows = Number.isFinite(step) ? tableRows(day, step) : new Map()
         // Candles that are not the table's rows (Renko, say) are shaded among themselves.
         const onRows = starts.every((t, k) => values[k] == null || rows.has(t))
-        const tones = onRows ? starts.map((t) => rows.get(t)?.[1] ?? NONE) : own
-        const once = onRows ? starts.map((t) => rows.get(t)?.[2] ?? NONE) : strongWhenNewest(values)
+        const light = busy && movesOf(values)
+        const tones = busy ? light.map((tone, k) => (k === busy.high ? MAX : k === busy.low ? MIN : tone)) : onRows ? starts.map((t) => rows.get(t)?.[1] ?? NONE) : own
+        const once = busy ? busy.marks : onRows ? starts.map((t) => rows.get(t)?.[2] ?? NONE) : strongWhenNewest(values)
         for (let k = 0; k < values.length; k++) {
           const i = s.first + k
           out.diff[i] = values[k]
@@ -641,7 +771,7 @@ export default function ({ registerIndicator, zonedDayIndex, DEFAULT_TIMEZONE, o
     }
 
     const day = store.days?.get(view.dates[last])
-    const note = store.note || day?.error || (day ? null : 'Vega Difference is loading.')
+    const note = store.note || day?.error || (day ? view.note : 'Vega Difference is loading.')
     if (note) panel(c, rc, [{ text: note }], 10, rc.plotHeight - 34)
     const hover = typeof rc.hoverId === 'string' && rc.hoverId.startsWith(HOVER) ? Number(rc.hoverId.slice(HOVER.length)) : -1
     const percent = (p) => `${Math.round(p * 100)}%`
@@ -690,6 +820,7 @@ export default function ({ registerIndicator, zonedDayIndex, DEFAULT_TIMEZONE, o
       const right = today ? rc.plotWidth : xOf(zone.last) + half
       if (right < 0) continue
       for (const [i, colour, name] of [[zone.green, GREEN, 'Dark green'], [zone.red, RED, 'Dark red']]) {
+        if (i < zone.first) continue // no such candle that day
         const left = xOf(i) - half
         const top = scale.priceToY(bars[i].high)
         const height = Math.max(2, scale.priceToY(bars[i].low) - top)

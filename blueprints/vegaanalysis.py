@@ -13,6 +13,7 @@ from flask_cors import cross_origin
 from database.auth_db import get_api_key_for_tradingview, get_auth_token
 from services import fno_calendar, stockmojo_service
 from services.vega_analysis_service import get_vega_analysis
+from services.vega_volume import minute_volume
 from utils.logging import get_logger
 from utils.session import check_session_validity
 
@@ -69,6 +70,30 @@ def vega_data():
                 "status": "error",
                 "message": "Vega analysis could not be built. The details are in the error log.",
             }
+        ), 500
+
+
+@vegaanalysis_bp.route("/vegaanalysis/api/volume", methods=["GET"])
+@check_session_validity
+def vega_volume():
+    """An index's traded volume by the minute, from its nearest future, for one day."""
+    try:
+        api_key = get_api_key_for_tradingview(session["user"])
+        if not api_key:
+            return jsonify(
+                {"status": "error", "message": "Generate an API key under /apikey first."}
+            ), 401
+        _, response, status_code = minute_volume(
+            request.args.get("underlying", "").strip(),
+            request.args.get("exchange", "").strip(),
+            request.args.get("date", "").strip(),
+            api_key,
+        )
+        return jsonify(response), status_code
+    except Exception:
+        logger.exception("Vega volume: the future's volume could not be read")
+        return jsonify(
+            {"status": "error", "message": "The future's volume could not be read."}
         ), 500
 
 
