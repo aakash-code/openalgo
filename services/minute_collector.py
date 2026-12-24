@@ -11,7 +11,8 @@ cover every stock, and the candles are the broker's own.
   recorded indices and commodities are left out: the OI Flow record and
   Historify hold their minutes already.
 * A contract's day is served from here only when no minute of it is missing.
-  One history request fills what was missed, once for the rest of the day.
+  One history request fills what was missed, once for the rest of the day, and
+  in the evening services/minute_gaps.py fills what nobody asked for.
 * It stops while the broker's allowance is low (services/broker_allowance.py):
   its minutes can be filled later, a strategy's price lookup cannot.
 * Off unless MINUTE_CANDLES_ENABLED=true, and meant for one instance per broker
@@ -136,18 +137,20 @@ class Board:
         end = min(through + 1, self.minutes)
         if row is None or end < 1:
             return
-        found = {}
-        if candles is not None:
-            for when, candle in candles.iterrows():
-                found[self.minute_of(when)] = candle
+        found: dict[int, int] = {}
+        if candles is not None and not candles.empty:
+            minutes = (candles.index - pd.Timestamp(self.opens)) // pd.Timedelta(minutes=1)
+            found = {int(minute): i for i, minute in enumerate(minutes)}
+            prices = candles[list(_PRICES)].to_numpy(dtype=float)
+            volumes = candles["volume"].fillna(0).to_numpy() if "volume" in candles else None
         with self._lock:
             for at in np.flatnonzero(self._state[row, :end] == NOT_ASKED):
-                candle = found.get(int(at))
-                if candle is None:
+                i = found.get(int(at))
+                if i is None:
                     self._state[row, at] = NO_TRADE
                     continue
-                self._paise[row, at] = [round(float(candle[p]) * 100) for p in _PRICES]
-                self._volume[row, at] = int(candle.get("volume") or 0)
+                self._paise[row, at] = [round(p * 100) for p in prices[i].tolist()]
+                self._volume[row, at] = 0 if volumes is None else int(volumes[i])
                 self._state[row, at] = TRADED
 
     def _rows(self, start: int, end: int) -> pd.DataFrame:
@@ -465,15 +468,47 @@ def session_candles(symbol: str, exchange: str, day: date) -> tuple[bool, pd.Dat
         return False, None
     if rows is None:
         return False, None
+    if len(rows) < (session_minutes(day) or len(rows) + 1):
+        return False, None
+    return True, _traded(rows)
+
+
+def session_minutes(day: date) -> int | None:
+    """How many minutes the session of a day has, or None when its close is not known."""
     from services.option_greeks_service import session_close
 
     closes = session_close(EXCHANGE, day)
+    if closes is None:
+        return None
     opens = IST.localize(datetime(day.year, day.month, day.day, 9, 15))
-    if closes is None or len(rows) < int((closes - opens).total_seconds() // 60):
-        return False, None
+    return int((closes - opens).total_seconds() // 60)
+
+
+def _traded(rows: pd.DataFrame) -> pd.DataFrame | None:
+    """The candles among one contract's kept rows, oldest first; None when it never traded."""
     traded = rows[rows["close"].notna()]
-    times = [IST.localize(t.to_pydatetime()) for t in traded["minute"]]
-    return True, _frame(times, traded[list(_PRICES)].to_numpy(), traded["volume"].to_numpy())
+    times = pd.DatetimeIndex(traded["minute"]).tz_localize(IST)
+    return _frame(times, traded[list(_PRICES)].to_numpy(), traded["volume"].to_numpy())
+
+
+def past_day_candles(symbols: Sequence[str], day: date) -> dict[str, pd.DataFrame | None]:
+    """session_candles for many contracts of a finished day, in one read of its file.
+
+    A contract with a minute missing is left out: ask the broker for that one.
+    """
+    minutes = session_minutes(day) if day < datetime.now(IST).date() else None
+    if not minutes:
+        return {}
+    try:
+        rows = candle_lake.load_contracts(day, symbols)
+    except (OSError, ValueError):
+        logger.exception(f"minute candles: {day} could not be read")
+        return {}
+    return {
+        str(symbol): _traded(kept.sort_values("minute"))
+        for symbol, kept in rows.groupby("symbol", sort=False, observed=True)
+        if len(kept) >= minutes
+    }
 
 
 def init_minute_collector() -> None:
@@ -484,7 +519,7 @@ def init_minute_collector() -> None:
     from apscheduler.schedulers.background import BackgroundScheduler
     from apscheduler.triggers.cron import CronTrigger
 
-    from services import stock_oi
+    from services import minute_gaps, stock_oi
 
     with _scheduler_lock:
         if _scheduler is not None:
@@ -495,6 +530,7 @@ def init_minute_collector() -> None:
             (sweep, {"hour": "9-15", "second": SWEEP_SECOND}),
             (finish, {"hour": 15, "minute": 52}),
             (stock_oi.finish_open_interest, {"hour": 15, "minute": 53}),
+            (minute_gaps.fill_gaps, {"hour": "16-23", "minute": "20,50"}),
         ]
         for job, when in jobs:
             scheduler.add_job(

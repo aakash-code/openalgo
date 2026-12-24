@@ -1035,6 +1035,10 @@ every number on it comes from the server endpoint `/vegaanalysis/api/data`.
   opens from memory instead of 33 history requests.
   - The candles are the broker's own. A contract with any minute missing is
     asked of the broker as before, never drawn with a hole.
+  - Between 16:20 and midnight the missed minutes of the last five days kept are
+    filled from the broker's history (`MINUTE_CANDLES_FILL_GAPS`, on by default).
+    It stops while the request allowance is low, so many gaps can take more than
+    one evening.
   - After the close the day becomes one file,
     `db/candles_1m/date=<day>/day.parquet`, about 30 MB. The recorded indices
     and commodities are not in it: the OI Flow record and Historify have them.

@@ -8,6 +8,15 @@ fix, live in [docs/releases](releases/).
 
 ## Fork changes since 2.0.4.4
 
+- **A stock's past day opens faster in Vega Analysis and Vega Difference.** The
+  day's saved prices are read together instead of one contract at a time, and the
+  sums are done in fewer steps. The numbers are unchanged.
+- **Missed minutes are filled in the evening.** A saved day is used only when no
+  minute is missing, so a small gap sent the chart back to the broker, up to 80
+  seconds for one stock. Where `MINUTE_CANDLES_ENABLED` is on, the gaps are now
+  filled from the broker's history between 16:20 and midnight, one request for
+  each contract. After a day with many gaps this can take more than one evening.
+  `MINUTE_CANDLES_FILL_GAPS=false` turns it off.
 - **Vega Difference can box the day's dark green and dark red candle.** With "Box
   the dark green and dark red candle" on, the candle with the day's highest number
   and the one with its lowest get a box from high to low, carried to the right on

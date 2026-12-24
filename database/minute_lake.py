@@ -16,6 +16,7 @@ from datetime import date
 from typing import Any
 
 import pandas as pd
+import pyarrow.parquet as pq
 
 DAY_FILE = "day.parquet"
 _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -83,6 +84,21 @@ class MinuteLake:
             return None
         rows = pd.read_parquet(path, filters=[(self._sort_by, "==", key)])
         return None if rows.empty else rows.sort_values("minute")
+
+    def load_many(self, day: date, keys: Sequence[str]) -> pd.DataFrame:
+        """A finished day's rows of several `sort_by` values, in one read; empty without any."""
+        path = os.path.join(self._folder(day), DAY_FILE)
+        if not keys or not os.path.exists(path):
+            return pd.DataFrame(columns=self.columns)
+        return pd.read_parquet(path, filters=[(self._sort_by, "in", list(keys))])
+
+    def minutes_of(self, day: date) -> dict[str, int]:
+        """{symbol: minutes kept} of a finished day; empty when the day is not kept."""
+        path = os.path.join(self._folder(day), DAY_FILE)
+        if not os.path.exists(path):
+            return {}
+        counts = pq.read_table(path, columns=["symbol"]).column("symbol").value_counts()
+        return {str(one["values"]): int(one["counts"]) for one in counts.to_pylist()}
 
     def days_kept(self) -> list[date]:
         """The finished days kept, oldest first."""

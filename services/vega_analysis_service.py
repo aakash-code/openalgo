@@ -41,6 +41,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import date as date_type
 from datetime import datetime, timedelta
 
+import numpy as np
 import pandas as pd
 import pytz
 
@@ -69,11 +70,14 @@ from services.quotes_service import get_multiquotes
 from services.strategy_chart_service import _resolve_trading_window
 from utils import broker_call_stats
 from utils.logging import get_logger
+from utils.step_times import StepTimes
 from utils.thread_safe_cache import LockedTTLCache
 
 logger = get_logger(__name__)
 
 IST = pytz.timezone("Asia/Kolkata")
+# An analysis slower than this names its steps in the log.
+SLOW_S = 2.0
 #: Widest window: 9 strikes x 2 legs plus the future and the spot stay at 20 history requests.
 MAX_WINDOW = 4
 ALLOWED_INTERVALS = ("1m", "3m", "5m", "15m")
@@ -214,6 +218,32 @@ STOCKMOJO_OTM_STRIKES = 15
 STOCKMOJO_RULES = 3
 
 
+def _carried_prices(series):
+    """One leg's prices as an array, each gap holding the last price before it."""
+    prices = np.array([np.nan if p is None else p for p in series], dtype=float)
+    known = np.where(np.isnan(prices), 0, np.arange(len(prices)))
+    return prices[np.maximum.accumulate(known)] if len(prices) else prices
+
+
+def _leg_iv_vegas(prices, forward, strike, years, rate, flag):
+    """_leg_iv_vega for every candle of one leg at once: (iv, vega), NaN where not solvable."""
+    from opengreeks.black76 import implied_volatility_array, vega_array
+
+    iv, vega = np.full(len(prices), np.nan), np.full(len(prices), np.nan)
+    usable = np.flatnonzero((prices > 0) & (forward > 0) & (years > 0))
+    if not len(usable):
+        return iv, vega
+    p, f, t = prices[usable], forward[usable], years[usable]
+    strikes = np.full(len(usable), float(strike))
+    found = np.asarray(implied_volatility_array(p, f, strikes, rate, t, flag))
+    good = np.isfinite(found) & (found > 0)
+    if good.any():
+        at = usable[good]
+        iv[at] = found[good]
+        vega[at] = vega_array(flag, f[good], strikes[good], t[good], rate, found[good])
+    return iv, vega
+
+
 def compute_total_vega_lines(times, forward, legs, call_strikes, put_strikes, expiry_dt, rate=0.0):
     """Total call vega and total put vega per candle, and their change since the open.
 
@@ -232,36 +262,35 @@ def compute_total_vega_lines(times, forward, legs, call_strikes, put_strikes, ex
         "ce_change": [None] * n,
         "pe_change": [None] * n,
     }
-    last_seen = {}
     snapshot = {}
-    base = {"CE": None, "PE": None}
-    for i, ts in enumerate(times):
-        F = forward[i]
-        years, _ = calculate_time_to_expiry_at(ts.replace(tzinfo=None), expiry_dt)
-        for side, flag, strikes in (("CE", "c", call_strikes), ("PE", "p", put_strikes)):
-            total, seen = 0.0, False
-            for k in strikes:
-                series = legs.get((k, side))
-                if series is None:
-                    continue
-                p = series[i]
-                if p is None:
-                    p = last_seen.get((k, side))
-                else:
-                    last_seen[(k, side)] = p
-                iv, v = _leg_iv_vega(p, F, k, years, rate, flag) if F else (None, None)
-                if iv is None:
-                    continue
-                seen = True
-                total += v
-                snapshot[(k, side)] = {"price": p, "iv": round(iv * 100, 2), "vega": round(v, 2)}
-            if not seen:
+    fwd = np.array([np.nan if f is None else f for f in forward], dtype=float)
+    years = np.array(
+        [calculate_time_to_expiry_at(ts.replace(tzinfo=None), expiry_dt)[0] for ts in times],
+        dtype=float,
+    )
+    for side, flag, strikes in (("CE", "c", call_strikes), ("PE", "p", put_strikes)):
+        total, seen = np.zeros(n), np.zeros(n, dtype=bool)
+        for k in strikes:
+            if (k, side) not in legs:
                 continue
-            key = side.lower()
-            out[f"{key}_level"][i] = round(total, 2)
-            if base[side] is None:
-                base[side] = total
-            out[f"{key}_change"][i] = round(total - base[side], 2)
+            prices = _carried_prices(legs[(k, side)])
+            iv, vega = _leg_iv_vegas(prices, fwd, k, years, rate, flag)
+            solved = np.isfinite(iv)
+            if not solved.any():
+                continue
+            total += np.where(solved, vega, 0.0)
+            seen |= solved
+            last = int(np.flatnonzero(solved)[-1])
+            snapshot[(k, side)] = {
+                "price": float(prices[last]),
+                "iv": round(float(iv[last]) * 100, 2),
+                "vega": round(float(vega[last]), 2),
+            }
+        at = np.flatnonzero(seen).tolist()
+        key = side.lower()
+        for i in at:
+            out[f"{key}_level"][i] = round(float(total[i]), 2)
+            out[f"{key}_change"][i] = round(float(total[i] - total[at[0]]), 2)
     every = sorted(set(call_strikes) | set(put_strikes))
     out["strikes"] = [
         {
@@ -526,7 +555,7 @@ def _filled(record, symbol, exchange, start, end, api_key):
 
 def _read_together(requests, day, out):
     """Put the kept candles of a past day into `out`, one database read per exchange."""
-    from database import candle_lake
+    from services.minute_collector import past_day_candles
     from services.options_store_service import day_frames
 
     when = date_type.fromisoformat(day)
@@ -539,8 +568,10 @@ def _read_together(requests, day, out):
             by_exchange.setdefault(exchange.upper(), []).append((key, symbol, exchange))
     for exchange, wanted in by_exchange.items():
         # The minute collection's own file of the day comes first, as it does one by one.
-        if exchange == "NFO" and when in candle_lake.days_kept():
-            continue
+        if exchange == "NFO":
+            whole = past_day_candles([symbol for _, symbol, _ in wanted], when)
+            out.update({key: whole[symbol] for key, symbol, _ in wanted if symbol in whole})
+            wanted = [one for one in wanted if one[1] not in whole]
         frames = day_frames([symbol for _, symbol, _ in wanted], exchange, when)
         for key, symbol, asked in wanted:
             if symbol.upper() not in frames:
@@ -1001,7 +1032,9 @@ def _build_vega_analysis(
                 404,
             )
 
+        steps = StepTimes()
         df_spot = _history_df(spot_symbol, spot_exchange, interval, start, end, api_key, True)
+        steps.done("spot")
         if df_spot is None:
             return (
                 False,
@@ -1098,6 +1131,7 @@ def _build_vega_analysis(
             needed = {(k, side) for k in strikes for side in ("CE", "PE")}
             call_k = put_k = strikes
 
+        steps.done("future and strikes")
         # Every leg (and the future, when it is used) in one parallel batch.
         want_future = bool(fut_symbol) and method != "stockmojo"
         requests = [
@@ -1109,6 +1143,7 @@ def _build_vega_analysis(
         fetched = _history_many(
             requests, interval, day_str, day_str, api_key, method == "stockmojo"
         )
+        steps.done("options")
         if want_future:
             df_fut = _one_day(fetched.get(("FUT", "")), day)
         legs_df = {
@@ -1124,6 +1159,7 @@ def _build_vega_analysis(
         if df_fut is not None:
             frames[(fut_symbol, options_exchange)] = df_fut
         frames = with_live_minute(frames, interval, day, options_exchange, api_key)
+        steps.done("live quotes")
         df_spot = frames[(spot_symbol, spot_exchange)]
         if df_fut is not None:
             df_fut = frames[(fut_symbol, options_exchange)]
@@ -1156,11 +1192,13 @@ def _build_vega_analysis(
                 for key, (sym, d) in legs_df.items()
             }
 
+        at_times = pd.DatetimeIndex(times)
+
         def aligned(df):
             if df is None:
                 return [None] * len(times)
-            s = df["close"].reindex(times)
-            return [None if pd.isna(x) else float(x) for x in s]
+            closes = df["close"].reindex(at_times).to_numpy(dtype=float).tolist()
+            return [None if x != x else x for x in closes]  # NaN is the one value unlike itself
 
         fut_px = aligned(df_fut)
         spot_px = aligned(df_spot)
@@ -1208,6 +1246,10 @@ def _build_vega_analysis(
             series["ce_impact"], series["pe_impact"] = series["ce_change"], series["pe_change"]
         else:
             series = compute_vega_series(times, forward, legs, strikes, expiry_dt, rate)
+
+        steps.done("sums")
+        if took := steps.slow(SLOW_S):
+            logger.info(f"Vega analysis: {base} {day_str} took {took}")
 
         averages = {side: series[f"{side}_level"] for side in ("ce", "pe")}
         if asked_interval != interval:
