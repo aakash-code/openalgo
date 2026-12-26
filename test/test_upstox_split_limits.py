@@ -15,11 +15,11 @@ QUOTES = "/market-quote/quotes?instrument_key=NSE_FO|1"
 
 
 @pytest.fixture
-def budgets(monkeypatch):
+def budgets(monkeypatch, module_sleep):
     """Budgets of 5 requests in 30 minutes, and a clock that sleeping moves."""
     now = [1_000_000.0]
     monkeypatch.setattr(rate_limiter.time, "time", lambda: now[0])
-    monkeypatch.setattr(fork_budgets.time, "sleep", lambda s: now.__setitem__(0, now[0] + s))
+    module_sleep(fork_budgets, lambda s: now.__setitem__(0, now[0] + s))
     monkeypatch.setattr(rate_limiter, "max_queue_wait", lambda kind: None)
     monkeypatch.setattr(fork_budgets, "_refused_on", None)
     for limiter in (rate_limiter.STANDARD_LIMITER, *fork_budgets._own.values()):

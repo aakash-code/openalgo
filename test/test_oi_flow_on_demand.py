@@ -227,7 +227,7 @@ def test_an_underlying_nobody_charts_any_more_is_let_go(isolated, monkeypatch):
     assert "TECHM" not in dict(rec.recorded_underlyings())
 
 
-def test_the_history_fill_rests_between_calls(isolated, fake_broker, monkeypatch):
+def test_the_history_fill_rests_between_calls(isolated, fake_broker, monkeypatch, module_sleep):
     # `rec.time` is the process-wide time module, so every thread's sleep lands
     # here while it is patched: the scheduler's, and any a previous test left
     # running. Only the fill's own rests count; one stray sleep from another
@@ -235,9 +235,7 @@ def test_the_history_fill_rests_between_calls(isolated, fake_broker, monkeypatch
     rests = []
     me = threading.get_ident()
     monkeypatch.setattr(rec, "FILL_REST_SECONDS", 0.7)
-    monkeypatch.setattr(
-        rec.time, "sleep", lambda s: rests.append(s) if threading.get_ident() == me else None
-    )
+    module_sleep(rec, lambda s: rests.append(s) if threading.get_ident() == me else None)
     other = threading.Thread(target=lambda: time.sleep(0.01))
     other.start()
     other.join()
@@ -279,14 +277,16 @@ def test_the_chart_is_told_recording_started_and_the_page_starts_nothing(isolate
     assert "INFY" not in dict(rec.recorded_underlyings())
 
 
-def test_the_history_fill_stops_when_openalgo_is_stopping(isolated, fake_broker, monkeypatch):
+def test_the_history_fill_stops_when_openalgo_is_stopping(
+    isolated, fake_broker, monkeypatch, module_sleep
+):
     # The fill runs on a scheduler thread, which Python waits for before it
     # exits. Live on 19-Oct-2026 a stop signal left OpenAlgo running for minutes
     # while a fill worked through its legs, holding the Writer Flow database
     # the next start needed.
     from utils import stream_registry
 
-    monkeypatch.setattr(rec.time, "sleep", lambda s: None)
+    module_sleep(rec, lambda s: None)
     import services.history_service as hs
 
     asked = []

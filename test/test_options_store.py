@@ -310,7 +310,7 @@ def test_a_day_is_answered_before_it_is_written_and_asked_for_once(one_day):
     assert len(started) == 2  # the next chart starts the writer again
 
 
-def test_the_writer_waits_while_a_chart_is_being_read(one_day, monkeypatch):
+def test_the_writer_waits_while_a_chart_is_being_read(one_day, monkeypatch, module_sleep):
     _, started = one_day
     read()
     monkeypatch.setattr(store, "QUIET_SECONDS", 60.0)
@@ -320,7 +320,7 @@ def test_the_writer_waits_while_a_chart_is_being_read(one_day, monkeypatch):
         pauses.append(len(store._pending))
         monkeypatch.setattr(store, "QUIET_SECONDS", 0.0)
 
-    monkeypatch.setattr(store.time, "sleep", pause)
+    module_sleep(store, pause)
     started[0]()
     assert pauses == [1]
     assert store._pending == {}

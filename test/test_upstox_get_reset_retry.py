@@ -30,9 +30,9 @@ class _Client:
 
 
 @pytest.fixture
-def client(monkeypatch):
+def client(monkeypatch, module_sleep):
     monkeypatch.setattr(data, "apply_rate_limit", lambda *a, **k: None)
-    monkeypatch.setattr(data.time, "sleep", lambda s: None)
+    module_sleep(data, lambda s: None)
 
     def make(failures):
         c = _Client(failures)

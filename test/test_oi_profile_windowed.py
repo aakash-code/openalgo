@@ -63,13 +63,11 @@ def test_one_sided_window_uses_daily_path():
         windowed_mock.assert_not_called()
 
 
-def test_windowed_leg_without_history_is_unknown_not_zero():
+def test_windowed_leg_without_history_is_unknown_not_zero(module_sleep):
     # A zero here would be painted as "no change"; absent leaves the leg out.
     legs = [{"symbol": "NIFTY24000CE", "oi": 100}]
-    with (
-        patch.object(svc, "_history_rows", return_value=None),
-        patch.object(svc.time, "sleep"),
-    ):
+    module_sleep(svc, lambda s: None)
+    with patch.object(svc, "_history_rows", return_value=None):
         changes = svc._fetch_windowed_oi_changes(
             legs, "NFO", "5m", 1_700_000_000, 1_700_003_600, "test-key"
         )
