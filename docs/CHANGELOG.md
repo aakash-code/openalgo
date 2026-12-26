@@ -8,6 +8,17 @@ fix, live in [docs/releases](releases/).
 
 ## Fork changes since 2.0.4.4
 
+- **An indicator can run on a lower timeframe than the chart.** The Timeframe
+  setting of a `/trading` indicator now also offers intervals below the chart's,
+  down to 1 minute: a 1 minute RSI on a 5 minute chart. A candle has room for one
+  value, so it shows the last smaller candle that ended inside it, and a line that
+  crosses and crosses back within one candle is not visible. 2 and 3 minute candles
+  that end after the 5 minute candle count for the next one. The newest candle
+  moves with the market and bar replay never shows a later value. Only recent days
+  are loaded, about 29 for 1 minute and 87 for 3 minutes; older candles stay
+  empty. Intervals below a minute are refused. A saved layout that held a lower
+  timeframe, which used to show the chart's own values with a warning, now shows
+  the real ones.
 - **Vega Difference can mark dark candles only on higher volume.** With "Dark
   candles only on higher volume" on, a candle is dark green or dark red, outlined
   or boxed only when its volume beats the candle before it. A new highest or

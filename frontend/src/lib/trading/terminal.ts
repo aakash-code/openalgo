@@ -307,6 +307,7 @@ import { fmtPrice, money, priceDp, snapTick, tickSize } from './format'
 import {
   applyTimeframeToAll,
   hasOwnAttach,
+  MIN_LOWER_SECONDS,
   safeIntervalSeconds,
   TF_KEY,
 } from './indicatorTimeframe'
@@ -328,6 +329,7 @@ import {
 } from './legend'
 import { fileForScriptId, isScriptInstance } from './openscriptFiles'
 import { loadOpenScriptStudies, SCRIPT_ALERT_EVENT } from './openscriptStudies'
+import { syncPrimitiveVisibility } from './primitiveVisibility'
 import { profileIntervalSupported, selectProfileInterval } from './profileIntervals'
 import { ProfileLayer, type ProfileMenuAction } from './profileLayer'
 import {
@@ -338,7 +340,6 @@ import {
   readProfileSettings,
 } from './profileSettings'
 import { profileSettingsView } from './profileSettingsView'
-import { syncPrimitiveVisibility } from './primitiveVisibility'
 import {
   VOLUME_DEFAULTS,
   volumeAverage,
@@ -4903,14 +4904,16 @@ export class TradingTerminal {
       : this.availableIntervals
     // The empty entry is "the chart's own interval", which is how a study says
     // it is not folding at all.
-    // The Timeframe every study gets (indicatorTimeframe.ts) only folds up, so
-    // offer just the intervals above the chart's; a lower one could only ever
-    // produce the warning. A saved lower value still shows, below.
+    // The Timeframe every study gets (indicatorTimeframe.ts) takes any interval
+    // of a minute or more except the chart's own, which "Chart interval" is.
     let codes = offered
     if (field.key === TF_KEY) {
       const chartSec = safeIntervalSeconds(this.interval)
       if (chartSec !== null) {
-        codes = codes.filter((c) => (safeIntervalSeconds(c) ?? 0) > chartSec)
+        codes = codes.filter((c) => {
+          const sec = safeIntervalSeconds(c) ?? 0
+          return sec !== chartSec && (sec > chartSec || sec >= MIN_LOWER_SECONDS)
+        })
       }
     }
     const options = [

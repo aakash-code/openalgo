@@ -656,7 +656,11 @@ wraps each registered descriptor (`frontend/src/lib/trading/indicatorTimeframe.t
 with an `interval` input keyed `tf`: `calc` then runs on the higher bars and
 each column is spread back over the chart bars, while `draws`, `markers` and
 `table` are handed the higher bars, so time-anchored output lands at its real
-time. Write the study for one timeframe and do not add a timeframe input of
+time. On a timeframe below the chart's (1 minute or more), `calc` runs on the
+smaller bars, each chart bar shows the last smaller bar that ended inside it,
+and `draws` and `markers` get those bars with the time of the chart bar they
+show on, so several may share one time. Write the study for one timeframe and
+do not add a timeframe input of
 your own for that purpose. A descriptor that declares any `interval` input, or
 an input keyed `tf`, is left unwrapped, which is the opt-out for a study that
 folds its own timeframe with `securitySeries`.

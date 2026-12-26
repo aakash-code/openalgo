@@ -8,10 +8,11 @@
  * The descriptor is wrapped: its `calc` runs on higher-timeframe bars and each
  * output column is spread back over the chart bars inside each period.
  *
- * Only coarser timeframes are accepted, as charting terminals do. A past period shows
- * its final value across all of its chart bars, which is what the higher chart
- * itself shows; the period still forming is folded from the chart's own bars,
- * so it moves with every tick without a refetch.
+ * A past period of a higher timeframe shows its final value across all of its
+ * chart bars, which is what the higher chart itself shows; the period still
+ * forming is folded from the chart's own bars, so it moves with every tick
+ * without a refetch. A lower timeframe, down to 1 minute, runs on the smaller
+ * bars and shows one value per chart bar: see `lowerTimeframe.ts`.
  */
 import type {
   Bar,
@@ -24,6 +25,16 @@ import type {
 import { bucketStartOf, intervalToSeconds, tryResolveInterval } from 'openalgo-charts'
 
 import { ensureCalendarIntervals } from '@/lib/chart/intervalRegistry'
+import {
+  endedBy,
+  foldLive,
+  type LowerState,
+  lowerSpan,
+  lowerState,
+  mapLower,
+  settle,
+  takeSettleSlot,
+} from './lowerTimeframe'
 
 type Core = Pick<
   typeof import('openalgo-charts'),
@@ -52,6 +63,12 @@ const STORE_KEY = '__mtf'
  */
 const TRANSFORMED_KEY = '__mtfTransformed'
 const RESYNC_KEY = '__mtfResync'
+/** Set by the attach for calc: where replay stands, and a read of finished smaller bars. */
+const REPLAY_KEY = '__mtfReplay'
+const SETTLE_KEY = '__mtfSettle'
+
+/** The smallest timeframe a study may use below the chart's. */
+export const MIN_LOWER_SECONDS = 60
 
 /** Higher-timeframe bars a study needs before the first chart bar: warmup. */
 const WARMUP_BARS = 300
@@ -65,6 +82,15 @@ interface MtfState {
   bars: readonly Bar[] | null
   /** The chart's first bar when fetched; older chart history refetches. */
   coveredFrom: number
+  /** A lower timeframe only: where the fetch ended, and the bars as they move. */
+  coveredTo?: number
+  lower?: LowerState
+}
+
+interface ReplayPoint {
+  time: number
+  asOf?: number
+  forming: boolean
 }
 
 /** What the drawing hooks need, keyed by the values object `calc` returned. */
@@ -109,6 +135,14 @@ function secondsOf(core: Core, code: string | undefined): number | null {
   // against the chart and to size the warmup, and periods are cut by calendar.
   const cal = calendarOf(code)
   return cal ? CALENDAR_DAYS[cal.unit] * (cal.count ?? 1) * 86_400 : null
+}
+
+/** When the bar that starts at `t` ends. */
+function endOfBar(code: string | undefined, sec: number, zone: string | undefined) {
+  const cal = calendarOf(code)
+  if (!cal) return (t: number) => t + sec
+  const days = { month: 32, quarter: 93, year: 367 }[cal.unit] * (cal.count ?? 1)
+  return (t: number) => bucketStartOf(cal, t + days * 86_400, zone)
 }
 
 /**
@@ -264,26 +298,79 @@ export function withTimeframe(core: Core, original: IndicatorDescriptor): Indica
 
   const refuse = (tf: string, chart: string) =>
     new core.IndicatorInputError(
-      `Timeframe ${tf} is not higher than the chart's ${chart}. Pick a higher timeframe, or set it back to Chart interval.`
+      `Timeframe ${tf} cannot be shown on the ${chart} chart. Pick 1 minute or higher, or set it back to Chart interval.`
     )
 
   /**
-   * The active higher timeframe; null when the study runs on the chart's own;
-   * `refused` when the chart is at or above it. A refusal never throws: a
+   * The active timeframe, `lower` when it is below the chart's; null when the
+   * study runs on the chart's own; `refused` for one below a minute. A refusal never throws: a
    * layout restored onto a coarser chart must still load, so the study runs on
    * the chart's own bars and says why beside its name.
    */
   const active = (
     settings: Readonly<IndicatorSettings>,
     chartInterval: string | undefined
-  ): { tf: string; tfSec: number } | { refused: Error } | null => {
+  ):
+    | { tf: string; tfSec: number; chartSec: number; lower: boolean }
+    | { refused: Error }
+    | null => {
     const tf = tfOf(settings)
     if (!tf || tf === chartInterval) return null
     const tfSec = secondsOf(core, tf)
     const chartSec = secondsOf(core, chartInterval)
     if (tfSec === null || chartSec === null) return null
-    if (tfSec <= chartSec) return { refused: refuse(tf, chartInterval ?? '') }
-    return { tf, tfSec }
+    if (tfSec === chartSec) return null
+    const lower = tfSec < chartSec
+    if (lower && tfSec < MIN_LOWER_SECONDS) return { refused: refuse(tf, chartInterval ?? '') }
+    return { tf, tfSec, chartSec, lower }
+  }
+
+  const calcLower = (
+    bars: readonly Bar[],
+    settings: Readonly<IndicatorSettings>,
+    store: Record<string, unknown>,
+    ctx: IndicatorCalcContext | undefined,
+    want: { tf: string; tfSec: number; chartSec: number },
+    state: LowerState
+  ): IndicatorValues => {
+    const chartEnd = endOfBar(ctx?.interval, want.chartSec, ctx?.timezone)
+    const lowerEnd = endOfBar(want.tf, want.tfSec, ctx?.timezone)
+    const tail = bars[bars.length - 1]
+    const wait = (settings as Record<string, unknown>)[TF_WAIT_KEY] === true
+    let cutoff = tail ? chartEnd(tail.time) : 0
+    const replay = (store[REPLAY_KEY] as (() => ReplayPoint | undefined) | undefined)?.()
+    if (replay) {
+      // Without a clock, a candle replay is still drawing says nothing about
+      // how far inside it we are, so its smaller candles wait for its end.
+      if (replay.asOf !== undefined) cutoff = Math.min(cutoff, replay.asOf)
+      else if (replay.forming) cutoff = tail?.time ?? 0
+    } else if (tail && ctx?.now) {
+      const now = ctx.now()
+      const live = now >= tail.time && now < cutoff
+      if (live) {
+        foldLive(state, tail, cutoff, now, want.tfSec)
+        if (takeSettleSlot(state, now)) (store[SETTLE_KEY] as (() => void) | undefined)?.()
+        if (wait) cutoff = Math.min(cutoff, now)
+      }
+    }
+    const lower = endedBy(state.bars, lowerEnd, cutoff)
+    const values = d.calc(
+      lower,
+      settings,
+      store,
+      ctx && {
+        ...ctx,
+        interval: want.tf,
+        barState: { ...ctx.barState, lastIndex: lower.length - 1, isNew: false },
+      }
+    )
+    const { map, home } = mapLower(lower, lowerEnd, bars, chartEnd)
+    const out = spreadValues(values, map)
+    // A drawing or marker sits on the chart candle that shows its smaller
+    // candle: the chart has no place for 09:16 on a 5m axis.
+    const placed = lower.map((b, j) => ({ ...b, time: bars[home[j]]?.time ?? b.time }))
+    htfContext.set(out, { bars: placed, values, map })
+    return out
   }
 
   const wrapped: IndicatorDescriptor = {
@@ -297,7 +384,7 @@ export function withTimeframe(core: Core, original: IndicatorDescriptor): Indica
         default: '',
         group: 'Timeframe',
         tooltip:
-          "Calculate on a higher timeframe and show it on this chart. Chart interval keeps it on this chart's own bars.",
+          "Calculate on another timeframe and show it on this chart. On a lower one, each candle shows the last smaller candle that ended inside it, and only recent days are loaded (about 29 for 1 minute). Chart interval keeps it on this chart's own bars.",
       } as IndicatorDescriptor['inputs'][number],
       {
         key: TF_WAIT_KEY,
@@ -306,7 +393,7 @@ export function withTimeframe(core: Core, original: IndicatorDescriptor): Indica
         default: false,
         group: 'Timeframe',
         tooltip:
-          'Show each higher-timeframe value only once its period has closed, so it never changes while the period is forming.',
+          'Show each value only once its period on the chosen timeframe has closed, so it never changes while the period is forming.',
       } as IndicatorDescriptor['inputs'][number],
     ],
 
@@ -319,6 +406,7 @@ export function withTimeframe(core: Core, original: IndicatorDescriptor): Indica
       const sync = () => {
         const store = ctx.store as Record<string, unknown>
         store[RESYNC_KEY] = sync
+        store[REPLAY_KEY] = () => ctx.requestState?.().replay
         let decision = active(ctx.settings(), ctx.interval?.())
         // Renko and other transformed bars do not close on the clock, so they
         // have no higher period to sit in. The library refuses the same way.
@@ -351,13 +439,21 @@ export function withTimeframe(core: Core, original: IndicatorDescriptor): Indica
         const exchange = ctx.dataContext?.()?.exchange
         const key = `${symbol}|${exchange ?? ''}|${ctx.interval?.() ?? ''}|${want.tf}`
         const have = store[STORE_KEY] as MtfState | undefined
-        if (have && have.key === key && bars[0].time >= have.coveredFrom) return
+        const lastTime = bars[bars.length - 1].time
 
-        const span =
+        const warmup =
           want.tfSec >= 86_400
             ? WARMUP_BARS * want.tfSec * 1.5
             : Math.ceil(WARMUP_BARS / Math.max(1, SESSION_SECONDS / want.tfSec)) * 86_400 * 1.6
-        const state: MtfState = { key, bars: null, coveredFrom: bars[0].time }
+        // A lower timeframe loads recent days only: 1m bars for a year of a 5m
+        // chart would be a hundred thousand of them, recalculated on each tick.
+        const from = want.lower
+          ? Math.max(bars[0].time - warmup, lastTime - lowerSpan(want.tfSec))
+          : bars[0].time
+        const covered = have?.key === key && from >= have.coveredFrom
+        if (covered && lastTime <= (have?.coveredTo ?? Number.POSITIVE_INFINITY)) return
+
+        const state: MtfState = { key, bars: null, coveredFrom: from }
         store[STORE_KEY] = state
         aborter?.abort()
         aborter = new AbortController()
@@ -366,22 +462,37 @@ export function withTimeframe(core: Core, original: IndicatorDescriptor): Indica
         ctx.setDataStatus?.({ state: 'loading' })
         // Up to the later of the clock and the chart's last bar: a replay or a
         // clock behind the feed must not cut the higher history short.
-        const now = Math.max(
-          ctx.now?.() ?? Math.floor(Date.now() / 1000),
-          bars[bars.length - 1].time
-        )
-        ctx
-          .requestBars({
-            symbol,
-            exchange,
-            interval: want.tf,
-            from: Math.floor(bars[0].time - span),
-            to: now + want.tfSec,
-            signal,
-          })
+        const clock = () => ctx.now?.() ?? Math.floor(Date.now() / 1000)
+        const now = Math.max(clock(), lastTime)
+        // Replaying an old day: smaller bars around it, not all of them up to today.
+        const until = want.lower ? Math.min(now, lastTime + lowerSpan(want.tfSec)) : now
+        // Only a window that stops short of today can be outrun by the chart.
+        if (until < now) state.coveredTo = until
+        const provider = ctx.requestBars
+        const load = (start: number, end: number) =>
+          provider({ symbol, exchange, interval: want.tf, from: start, to: end, signal })
+        if (want.lower) {
+          store[SETTLE_KEY] = () => {
+            const live = state.lower
+            if (!live || signal.aborted || store[STORE_KEY] !== state) return
+            const start = Math.floor(live.settledTo - Math.max(want.chartSec, 300))
+            load(start, clock() + want.tfSec)
+              .then((fetched) => {
+                if (signal.aborted || store[STORE_KEY] !== state) return
+                settle(live, fetched, clock(), want.tfSec)
+                ctx.requestRecompute()
+              })
+              .catch(() => {
+                // The folded bars stay, and the next slot asks again from the
+                // same place.
+              })
+          }
+        }
+        load(Math.floor(want.lower ? from : from - warmup), until + want.tfSec)
           .then((fetched) => {
             if (signal.aborted || store[STORE_KEY] !== state) return
             state.bars = fetched
+            if (want.lower) state.lower = lowerState(fetched, now)
             ctx.setDataStatus?.({ state: fetched.length > 0 ? 'ready' : 'empty' })
             ctx.requestRecompute()
           })
@@ -423,9 +534,10 @@ export function withTimeframe(core: Core, original: IndicatorDescriptor): Indica
       if (transformed) return nullValues(d.calc(bars, settings, store, ctx), bars.length)
       const state = (store as Record<string, unknown>)[STORE_KEY] as MtfState | undefined
       if (!state?.bars) {
-        // Never flash the chart-timeframe values while the higher bars load.
+        // Never flash the chart-timeframe values while the other bars load.
         return nullValues(d.calc(bars, settings, store, ctx), bars.length)
       }
+      if (want.lower && state.lower) return calcLower(bars, settings, s, ctx, want, state.lower)
       // Nothing past the chart's last bar: in bar replay the fetched history runs
       // to today, and the period under the replay cursor would otherwise show
       // its final value, i.e. the future. Cut there and let the fold rebuild it.
