@@ -228,6 +228,8 @@ export default function ({ registerIndicator, withAlpha, onServerEvent }) {
     return csrf
   }
 
+  // On the left, below the pane's title: on the right it covers the latest candles.
+  const BOX = { position: 'top-left', margin: 26, cellWidth: 'auto', cellHeight: 15, fontSize: 10 }
   const num = (v, dp = 2) => (v == null || !Number.isFinite(v) ? '-' : v.toFixed(dp))
   const sel = (key, label, def, options, extra = {}) => ({ key, type: 'select', label, default: def, options, group: 'Contract', ...extra })
 
@@ -597,7 +599,7 @@ export default function ({ registerIndicator, withAlpha, onServerEvent }) {
       const reason = errId ? REASONS.get(errId) || 'Vega analysis could not be loaded.' : null
       if (ce == null && pe == null) {
         const wait = reason || (c.metric === 'stockmojo' ? "Loading the vega lines" : 'Fetching price histories, about 12 s the first time')
-        return { rows: [row(reading, wait, reason ? '#f0b429' : undefined)], options: { position: 'top-right', cellWidth: 'auto', cellHeight: 15, fontSize: 10 } }
+        return { rows: [row(reading, wait, reason ? '#f0b429' : undefined)], options: BOX }
       }
       const diff = ce != null && pe != null ? pe - ce : null
       const lead = diff == null || Math.abs(diff) < 0.01 ? 'level' : `${diff > 0 ? 'Put' : 'Call'} leading by ${Math.abs(diff).toFixed(2)}`
@@ -619,7 +621,7 @@ export default function ({ registerIndicator, withAlpha, onServerEvent }) {
       if (why) rows.push(row(left ? 'Left out' : 'Past days', why, '#f0b429'))
       // Today could not be read: the lines shown are an earlier session's.
       if (reason) rows.push(row('Today', reason, '#f0b429'))
-      return { rows, options: { position: 'top-right', cellWidth: 'auto', cellHeight: 15, fontSize: 10 } }
+      return { rows, options: BOX }
     },
   })
 }

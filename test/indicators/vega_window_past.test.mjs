@@ -205,3 +205,13 @@ test('the reason for a day left out long ago is not shown, only counted', async 
   assert.ok(!c.table().some((t) => t.startsWith('Left out')))
   c.close()
 })
+
+test('the details box stays off the latest candles, loaded or still loading', async () => {
+  const c = await chart({ bars: barsOf(['2026-12-23'], 60, 3), interval: '1m', answer: () => success([kept('2026-12-23', [0, 1, 2])]) })
+  const loaded = c.values()
+  const empty = { ...loaded, ce: [null, null, null], pe: [null, null, null] }
+  for (const values of [loaded, empty]) {
+    assert.equal(study.table({ bars: barsOf(['2026-12-23'], 60, 3), values, settings: DEFAULTS }).options.position, 'top-left')
+  }
+  c.close()
+})
