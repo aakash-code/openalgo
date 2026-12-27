@@ -209,6 +209,17 @@ def test_days_are_added_replaced_and_read_back():
     assert len(vh.history("M&M", second, second)["days"]) == 1
 
 
+@pytest.mark.parametrize("minutes", [5, 1440])
+def test_the_last_reading_stands_after_the_options_expired(minutes):
+    lines, note = keep(DAY, 1.0)
+    lines.loc[4:, store.COLUMNS[1:]] = np.nan
+    lines.loc[0, store.COLUMNS[1:]] = np.nan
+    store.save("ABC", {DAY: lines}, {DAY: note})
+    day = vh.history("ABC", DAY, DAY, "auto", minutes)["days"][0]
+    assert day["ce"][-1] == 4.0
+    assert vh.history("ABC", DAY, DAY)["days"][0]["ce"][:2] == [None, 2.0]
+
+
 @pytest.fixture
 def client(monkeypatch):
     monkeypatch.setattr(utils.session, "is_session_valid", lambda: True)

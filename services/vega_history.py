@@ -250,7 +250,8 @@ def _day_answer(
     picks = candle_picks([datetime.fromtimestamp(t, IST) for t in stamps], minutes)
 
     def picked(column: str) -> list[float | None]:
-        values = kept[column].tolist()
+        # On an expiry day the options end before the session does: the last reading stands.
+        values = kept[column].ffill().tolist()
         return [None if values[at] != values[at] else round(values[at], 2) for _, at in picks]
 
     made_from = note[mode]
