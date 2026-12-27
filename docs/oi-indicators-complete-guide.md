@@ -1045,6 +1045,18 @@ every number on it comes from the server endpoint `/vegaanalysis/api/data`.
   - Settings: `MINUTE_CANDLES_OTM` (18), `MINUTE_CANDLES_ITM` (5),
     `MINUTE_CANDLES_KEEP_DAYS` (1000), `CANDLE_LAKE_DIR`. Needs a broker with
     `broker/<name>/api/minute_candles.py`; today that is Upstox.
+- **Past days, kept (`db/vega_history/`):** each finished day's call and put
+  lines, one value a minute, for Auto and Fixed strikes. Vega Analysis (strike
+  window) draws them on the chart and loads more as you scroll back.
+  - A longer candle shows the last minute inside it: a daily candle shows the
+    day's closing value. Each day starts again from 0.
+  - Auto uses the ATM at the end of the day, which nobody knew that morning.
+    Fixed uses the first minute's ATM and nothing later.
+  - Added between 20:35 and midnight from the minutes collected above. NIFTY and
+    SENSEX, and a stock whose price left the strikes collected, are read from the
+    Vega Analysis page's own calculation. Off with `VEGA_HISTORY_ENABLED=false`.
+  - A day with a price missing is left out with its reason and tried again on
+    the next evenings.
 - **StockMojo data (optional):** with `VEGA_SOURCE=stockmojo_first` and a
   StockMojo login saved on the server (`db/stockmojo_auth.json`), the
   StockMojo reading is read from StockMojo itself for every F&O stock and NSE

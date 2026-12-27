@@ -82,3 +82,10 @@ def on_day(
     if not listed:
         return list(strikes)
     return [k for k in strikes if k in listed] or list(strikes)
+
+
+def of_expiry(underlying: str, exchange: str, expiry: date, day: date) -> list[float] | None:
+    """Every strike of an expiry that was listed on a past day, or None when that is not known."""
+    listing = _listing(exchange, day)
+    listed = listing.get((underlying.upper(), expiry)) if listing else None
+    return sorted(listed) if listed else None

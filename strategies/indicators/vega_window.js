@@ -10,6 +10,10 @@
  * colours: when StockMojo cannot answer, the table says why and no other
  * calculation is drawn in its place. The table's Data row names the source.
  *
+ * Earlier days come from the days OpenAlgo keeps (/vegaanalysis/api/history),
+ * many in one request, and more of them as the chart is scrolled back. They
+ * are kept for the total vega change on the nearest expiry only.
+ *
  * Readings:
  * - StockMojo: StockMojo's own call and put vega change since the open, with
  *   the Put-Call Difference. The default.
@@ -77,14 +81,13 @@ function drawTip(c, rc, x, y, lines) {
   c.restore()
 }
 
-export default function ({ registerIndicator, zonedDayIndex, DEFAULT_TIMEZONE, withAlpha, onServerEvent }) {
+export default function ({ registerIndicator, withAlpha, onServerEvent }) {
   // StockMojo's own line colours, so the two charts read alike.
   const CE_COLOR = '#4caf50'
   const PE_COLOR = '#f5695f'
   const DIFF_COLOR = '#8b5cf6'
   const BASE_COLOR = '#6b7280'
   const HIDDEN = 'rgba(0,0,0,0)'
-  const MONTHS = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC']
   const IST = 19800
   const TIMEFRAMES = new Set(['1m', '3m', '5m', '15m'])
   // StockMojo's own page refreshes its live lines every 30 seconds.
@@ -92,28 +95,46 @@ export default function ({ registerIndicator, zonedDayIndex, DEFAULT_TIMEZONE, w
   // Why a session could not be drawn, by number: a table reads only value
   // columns, so the latest session's reason travels as its number. A handful
   // of fixed sentences, kept to a bound all the same.
-  const REASONS = []
+  const REASONS = new Map()
+  let lastReason = 0
   const reasonId = (text) => {
-    const at = REASONS.indexOf(text)
-    if (at >= 0) return at + 1
-    if (REASONS.length >= 50) REASONS.shift()
-    REASONS.push(text)
-    return REASONS.length
+    for (const [id, known] of REASONS) if (known === text) return id
+    if (REASONS.size >= 50) REASONS.delete(REASONS.keys().next().value)
+    REASONS.set(++lastReason, text)
+    return lastReason
   }
 
   const istParts = (t) => {
     const d = new Date((t + IST) * 1000)
     return { y: d.getUTCFullYear(), m: d.getUTCMonth(), d: d.getUTCDate(), wd: d.getUTCDay(), hm: d.getUTCHours() * 100 + d.getUTCMinutes() }
   }
-  const isoDay = (t) => {
-    const p = istParts(t)
-    return `${p.y}-${String(p.m + 1).padStart(2, '0')}-${String(p.d).padStart(2, '0')}`
-  }
+  const isoDay = (t) => isoOfDay(dayOf(t))
   // Option session hours on a weekday (to 15:45, and one read after it); outside them a live session is not re-polled.
   function marketOpen(nowSec) {
     const p = istParts(nowSec)
     return p.wd >= 1 && p.wd <= 5 && p.hm >= 915 && p.hm <= 1546
   }
+
+  const DAY_S = 86400
+  const dayOf = (t) => Math.floor((t + IST) / DAY_S)
+  const dayFromIso = (iso) => Math.round(Date.parse(`${iso}T00:00:00Z`) / 1000 / DAY_S)
+  const isoOfDay = (day) => new Date(day * DAY_S * 1000).toISOString().slice(0, 10)
+  // One history request covers at most a year, and at least three months, so
+  // scrolling back does not ask again for every few candles.
+  const MOST_DAYS = 365
+  const LEAST_DAYS = 90
+  const NEAR_SESSIONS = 10
+
+  // Seconds in a chart interval: 5m, 1h, D, W, M ... Months and longer are only
+  // told apart from a day by being longer.
+  function intervalSeconds(code) {
+    const m = /^(\d*)\s*([smhHdDwWMQY])/.exec(String(code || '1m'))
+    if (!m) return 60
+    const unit = { s: 1, m: 60, h: 3600, H: 3600, d: DAY_S, D: DAY_S, w: 7 * DAY_S, W: 7 * DAY_S, M: 31 * DAY_S, Q: 92 * DAY_S, Y: 366 * DAY_S }[m[2]]
+    return (Number(m[1]) || 1) * unit
+  }
+
+  const dayName = (day) => new Date(day * DAY_S * 1000).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' })
 
   const BSE_ROOTS = new Set(['SENSEX', 'BANKEX', 'SENSEX50'])
   // The underlying a chart symbol belongs to: NIFTY, NIFTY29DEC26FUT and
@@ -136,6 +157,8 @@ export default function ({ registerIndicator, zonedDayIndex, DEFAULT_TIMEZONE, w
       mode: s.strikeMode === 'fixed' ? 'fixed' : 'auto',
       priceOn: ['spot', 'future', 'synthetic'].includes(s.priceOn) ? s.priceOn : 'spot',
       metric,
+      // The kept days hold the total vega change on the nearest expiry.
+      past: s.past !== false && metric === 'stockmojo' && !String(s.expiry || '').trim(),
       // Follow Chart History: every session the chart has loaded (up to 30),
       // so scrolling back, which loads older candles, brings their vega too.
       lookback:
@@ -144,7 +167,6 @@ export default function ({ registerIndicator, zonedDayIndex, DEFAULT_TIMEZONE, w
           : s.follow !== false
             ? 30
             : Math.min(5, Math.max(1, Math.floor(Number(s.lookback) || 1))),
-      zone: DEFAULT_TIMEZONE,
     }
   }
 
@@ -152,18 +174,51 @@ export default function ({ registerIndicator, zonedDayIndex, DEFAULT_TIMEZONE, w
     const out = []
     let cur = null
     for (let i = 0; i < bars.length; i++) {
-      const day = zonedDayIndex(bars[i].time, c.zone)
+      const day = dayOf(bars[i].time)
       if (!cur || cur.day !== day) {
         cur = { day, first: i, last: i }
         out.push(cur)
       } else cur.last = i
     }
-    return out.slice(-c.lookback).map((s) => ({
-      ...s,
-      date: isoDay(bars[s.first].time),
-      expiry: c.expiry || 'AUTO',
-    }))
+    return out.map((s) => ({ ...s, date: isoOfDay(s.day), expiry: c.expiry || 'AUTO' }))
   }
+
+  // The days to ask for next, [first, last] as day numbers, or null when the
+  // chart's sessions are all covered: the newest first, then further back.
+  function nextPast(past, first, last) {
+    if (first > last) return null
+    const back = (to) => [Math.max(to - MOST_DAYS + 1, Math.min(first, to - LEAST_DAYS + 1)), to]
+    if (past.from == null) return back(last)
+    if (last > past.to) return [Math.max(past.to + 1, last - MOST_DAYS + 1), last]
+    if (first < past.from && !past.done) return back(past.from - 1)
+    return null
+  }
+
+  // One session's readings, whichever way they came: {time, ce, pe, ...}.
+  function fromPage(d, metric) {
+    const level = metric === 'level'
+    // The level reading is shaded from its own opening value; the change readings from 0.
+    const first = (xs) => xs.find((x) => x != null) ?? 0
+    const strikes = [...(d.call_strikes || d.strikes || []), ...(d.put_strikes || [])]
+    return {
+      time: d.time,
+      ce: level ? d.ce_level : d.ce_impact,
+      pe: level ? d.pe_level : d.pe_impact,
+      synth: d.synthetic_future,
+      base: level ? Math.round(((first(d.ce_level) + first(d.pe_level)) / 2) * 100) / 100 : 0,
+      atm: d.atm,
+      avgCe: d.avg_ce_vega,
+      avgPe: d.avg_pe_vega,
+      kLo: strikes.length ? Math.min(...strikes) : null,
+      kHi: strikes.length ? Math.max(...strikes) : null,
+      // 1: StockMojo's own data; 0: OpenAlgo's calculation (another reading, or a commodity).
+      src: d.source === 'stockmojo' ? 1 : 0,
+      minute: d.data_time ? d.data_time.slice(11, 16) : null,
+    }
+  }
+  const fromKept = (d) => ({
+    time: d.time, ce: d.ce, pe: d.pe, base: 0, atm: d.atm, avgCe: d.avg_ce_vega, avgPe: d.avg_pe_vega, kLo: d.low, kHi: d.high, src: 0, minute: null,
+  })
 
   let csrf = null
   async function csrfToken() {
@@ -183,7 +238,7 @@ export default function ({ registerIndicator, zonedDayIndex, DEFAULT_TIMEZONE, w
     placement: 'pane',
     inputs: [
       sel('metric', 'Reading', 'stockmojo', [
-        { value: 'stockmojo', label: 'StockMojo (total vega change, OTM ±15)' },
+        { value: 'stockmojo', label: 'Total vega change (OTM ±15)' },
         { value: 'impact', label: 'Vega impact' },
         { value: 'level', label: 'Vega level' },
       ]),
@@ -193,16 +248,17 @@ export default function ({ registerIndicator, zonedDayIndex, DEFAULT_TIMEZONE, w
       sel('strikeMode', 'Strike', 'auto', [
         { value: 'auto', label: 'Auto (latest ATM)' },
         { value: 'fixed', label: 'Fixed (first-candle ATM)' },
-      ]),
+      ], { tooltip: 'On a past day Auto uses the ATM at the end of that day, which nobody knew that morning. To judge an old signal choose Fixed: it uses the ATM of the first minute.' }),
       { key: 'window', type: 'number', label: 'Strikes around ATM (±)', default: 2, min: 0, max: 4, step: 1, group: 'Contract', tooltip: 'Vega impact and Vega level only. StockMojo always uses ATM and 15 strikes beyond it.' },
       sel('priceOn', 'Price on', 'spot', [
         { value: 'spot', label: 'Spot to expiry' },
         { value: 'future', label: 'Front-month future' },
         { value: 'synthetic', label: 'Synthetic future' },
       ], { tooltip: 'Vega impact and Vega level only. StockMojo prices on the synthetic future.' }),
-      { key: 'history', type: 'boolean', label: 'Load Past Sessions', default: false, group: 'History', tooltip: 'On: also draw earlier sessions, as many as Sessions says. Off: today only.' },
-      { key: 'follow', type: 'boolean', label: 'Follow Chart History', default: true, group: 'History', tooltip: 'On: every session on the chart gets its vega, up to 30; scroll back and the older sessions load one by one. Off: only as many as Sessions says.' },
-      { key: 'lookback', type: 'number', label: 'Sessions (today included)', default: 3, min: 1, max: 5, step: 1, group: 'History', tooltip: 'Each past session is one request of up to 34 price histories, about 12 s the first time, then cached for hours.' },
+      { key: 'past', type: 'boolean', label: 'Show Past Days', default: true, group: 'History', tooltip: 'Draws the past days OpenAlgo keeps, and more as you scroll back. For the total vega change on the nearest expiry.' },
+      { key: 'history', type: 'boolean', label: 'Load Days Not Kept (slow)', default: false, group: 'History', tooltip: 'On: past days OpenAlgo does not keep, another reading or a typed expiry are fetched from the broker, one day at a time.' },
+      { key: 'follow', type: 'boolean', label: 'Follow Chart History', default: true, group: 'History', tooltip: 'For Load Days Not Kept. On: every session on the chart, up to 30. Off: only as many as Sessions says.' },
+      { key: 'lookback', type: 'number', label: 'Sessions (today included)', default: 3, min: 1, max: 5, step: 1, group: 'History', tooltip: 'For Load Days Not Kept. Each past session is one request of up to 34 price histories, about 12 s the first time, then cached for hours.' },
       { key: 'showSynth', type: 'boolean', label: 'Show synthetic future on price', default: false, group: 'Display' },
       { key: 'showDiff', type: 'boolean', label: 'Show Put-Call Difference', default: true, group: 'Display' },
       { key: 'showTable', type: 'boolean', label: 'Show details', default: true, group: 'Display' },
@@ -266,6 +322,33 @@ export default function ({ registerIndicator, zonedDayIndex, DEFAULT_TIMEZONE, w
         }
       }
 
+      // Many kept days in one answer. No broker is asked for them.
+      async function loadPast(past, root, mode, minutes, first, last) {
+        past.busy = true
+        try {
+          const query = new URLSearchParams({ underlying: root, from: isoOfDay(first), to: isoOfDay(last), strike_mode: mode, minutes })
+          const r = await fetch(`/vegaanalysis/api/history?${query}`, { credentials: 'same-origin', headers: { Accept: 'application/json' } })
+          const j = await r.json()
+          if (j.status !== 'success') throw new Error(j.message)
+          for (const d of j.data.days) past.days.set(dayFromIso(d.date), fromKept(d))
+          for (const [date, why] of Object.entries(j.data.missing)) past.missing.set(dayFromIso(date), why)
+          // An empty stretch further back is where the kept days begin.
+          if (past.from != null && last < past.from && !j.data.days.length && !Object.keys(j.data.missing).length) past.done = true
+          past.from = Math.min(past.from ?? first, first)
+          past.to = Math.max(past.to ?? last, last)
+          past.error = null
+        } catch {
+          past.error = 'The past days could not be loaded. They are asked for again in 30 seconds.'
+          past.retryAt = Date.now() / 1000 + LIVE_REFRESH_S
+        } finally {
+          past.busy = false
+        }
+        // The chart may have moved to another symbol meanwhile: its own store is asked for then.
+        if (cancelled || store.past !== past) return
+        ctx.requestRecompute()
+        sync()
+      }
+
       function sync() {
         if (cancelled) return
         const bars = ctx.bars()
@@ -273,6 +356,7 @@ export default function ({ registerIndicator, zonedDayIndex, DEFAULT_TIMEZONE, w
         const c = cfg(ctx.settings(), ctx.symbol?.())
         store.chartSymbol = ctx.symbol?.()
         const tf = ctx.interval?.() || '1m'
+        store.seconds = intervalSeconds(tf)
         const interval = TIMEFRAMES.has(tf) ? tf : '1m'
         // Only the inputs that change the request clear the store; the display toggles do not.
         const sig = JSON.stringify([c.root, c.exchange, c.expiry, c.window, c.mode, c.priceOn, c.metric, interval])
@@ -280,8 +364,35 @@ export default function ({ registerIndicator, zonedDayIndex, DEFAULT_TIMEZONE, w
           store.sig = sig
           store.days = new Map()
         }
+        const minutes = Math.min(1440, Math.max(1, Math.floor(store.seconds / 60)))
+        const pastSig = JSON.stringify([c.root, c.mode, minutes])
+        if (store.pastSig !== pastSig) {
+          store.pastSig = pastSig
+          store.past = { days: new Map(), missing: new Map(), from: null, to: null, done: false, busy: false, error: null, retryAt: 0 }
+        }
         const now = Date.now() / 1000
-        const list = sessions(bars, c)
+        const all = sessions(bars, c)
+        const past = store.past
+        if (c.past && !past.busy && now >= past.retryAt) {
+          // Today is live; on a weekly chart the last candle holds finished days as well.
+          const until = store.seconds > DAY_S ? dayOf(now) - 1 : Math.min(all[all.length - 1].day, dayOf(now) - 1)
+          const ask = nextPast(past, all[0].day, until)
+          if (ask) loadPast(past, c.root, c.mode, minutes, ask[0], ask[1])
+        }
+        // A candle longer than a day has no session of its own to load.
+        if (store.seconds > DAY_S) return
+        // The page's own answer, a day at a time: the latest session, and the
+        // earlier ones that are not kept when Load Days Not Kept is on.
+        const list = all.slice(-c.lookback).filter((s, n, some) => {
+          if (!c.past || s.date === isoDay(now)) return true
+          const latest = n === some.length - 1
+          // The kept days carry no synthetic future, so the latest is loaded for it.
+          if (latest && ctx.settings().showSynth === true) return true
+          const known = past.from != null && s.day >= past.from && s.day <= past.to
+          if (!known) return latest && past.error != null
+          return !past.days.has(s.day) && (latest || !past.missing.has(s.day))
+        })
+        if (!list.length) return
         // Past sessions load one at a time, newest first: each is up to 34
         // price histories, and thirty at once would hold the broker queue
         // for minutes. Today is never held back by them.
@@ -291,7 +402,7 @@ export default function ({ registerIndicator, zonedDayIndex, DEFAULT_TIMEZONE, w
           .reverse()
           .forEach(([s, n]) => {
           const key = `${s.date}|${s.expiry}`
-          const today = n === list.length - 1 && s.date === isoDay(now)
+          const today = s.date === isoDay(now)
           const have = store.days.get(key)
           const stale =
             (today && marketOpen(now) && (!store.lastLive || now - store.lastLive >= LIVE_REFRESH_S)) ||
@@ -390,58 +501,81 @@ export default function ({ registerIndicator, zonedDayIndex, DEFAULT_TIMEZONE, w
     calc(bars, settings, store) {
       const n = bars.length
       const col = () => new Array(n).fill(null)
-      const out = { zero: col(), ce: col(), pe: col(), diff: col(), synth: col(), atm: col(), avgCe: col(), avgPe: col(), kLo: col(), kHi: col(), src: col(), srcMin: col(), err: col() }
+      const out = { zero: col(), ce: col(), pe: col(), diff: col(), synth: col(), atm: col(), avgCe: col(), avgPe: col(), kLo: col(), kHi: col(), src: col(), srcMin: col(), err: col(), shown: col(), left: col(), why: col() }
       // Where the latest session's lines came from, for the hover tip.
       let source = null
       if (n === 0 || !store?.days) return out
       const c = cfg(settings, store.chartSymbol)
       const list = sessions(bars, c)
-      const latest = list[list.length - 1]
-      for (const s of list) {
+      const seconds = store.seconds || 60
+      const past = c.past ? store.past : null
+      const loaded = new Map()
+      for (const s of list.slice(-c.lookback)) {
         const d = store.days.get(`${s.date}|${s.expiry}`)
+        if (d?.time) loaded.set(s.day, d)
         // The latest session's reason goes on the last bar, for the table.
-        if (d?.error && s === latest) out.err[n - 1] = reasonId(d.error)
-        if (!d || d.error || !d.time) continue
-        const ceVals = c.metric === 'level' ? d.ce_level : d.ce_impact
-        const peVals = c.metric === 'level' ? d.pe_level : d.pe_impact
-        // The level reading is shaded from its own opening value; the change readings from 0.
-        let base = 0
-        if (c.metric === 'level') {
-          const first = (xs) => xs.find((x) => x != null) ?? 0
-          base = Math.round(((first(d.ce_level) + first(d.pe_level)) / 2) * 100) / 100
+        else if (d?.error && s === list[list.length - 1]) out.err[n - 1] = reasonId(d.error)
+      }
+      const place = (i, d, at) => {
+        out.zero[i] = d.base
+        out.ce[i] = at.ce
+        out.pe[i] = at.pe
+        if (settings.showDiff === true && at.ce != null && at.pe != null) out.diff[i] = Math.round((at.pe - at.ce) * 100) / 100
+        if (settings.showSynth === true) out.synth[i] = at.synth
+        out.atm[i] = d.atm
+        out.avgCe[i] = d.avgCe
+        out.avgPe[i] = d.avgPe
+        out.kLo[i] = d.kLo
+        out.kHi[i] = d.kHi
+        out.src[i] = d.src
+        out.srcMin[i] = d.minute ? Number(d.minute.slice(0, 2)) * 100 + Number(d.minute.slice(3)) : null
+        source = { src: d.src, minute: d.minute }
+      }
+      let shown = 0
+      if (seconds > DAY_S) {
+        // A week or a month shows the last kept day inside it.
+        const kept = [...(past?.days || [])].sort((a, b) => a[0] - b[0])
+        let k = 0
+        for (let i = 0; i < n; i++) {
+          const end = i + 1 < n ? dayOf(bars[i + 1].time) : dayOf(bars[i].time + seconds)
+          while (k < kept.length && kept[k][0] < dayOf(bars[i].time)) k++
+          let day = null
+          while (k < kept.length && kept[k][0] < end) day = kept[k++][1]
+          if (!day) continue
+          const z = day.time.length - 1
+          place(i, day, { ce: day.ce[z], pe: day.pe[z], synth: null })
+          shown++
         }
-        const allK = [...(d.call_strikes || d.strikes || []), ...(d.put_strikes || [])]
-        const kLo = allK.length ? Math.min(...allK) : null
-        const kHi = allK.length ? Math.max(...allK) : null
-        const byTime = new Map(d.time.map((t, i) => [t, i]))
-        // 1: StockMojo's own data; 0: OpenAlgo's calculation (another reading, or a commodity).
-        const src = d.source === 'stockmojo' ? 1 : 0
-        const srcMin = d.data_time ? Number(d.data_time.slice(11, 13)) * 100 + Number(d.data_time.slice(14, 16)) : null
-        source = { src, minute: d.data_time ? d.data_time.slice(11, 16) : null }
-        let lastCe = null
-        let lastPe = null
-        let lastSyn = null
-        for (let i = s.first; i <= s.last; i++) {
-          const k = byTime.get(bars[i].time)
-          if (k != null) {
-            if (ceVals[k] != null) lastCe = ceVals[k]
-            if (peVals[k] != null) lastPe = peVals[k]
-            if (d.synthetic_future?.[k] != null) lastSyn = d.synthetic_future[k]
+      } else {
+        for (const s of list) {
+          const page = loaded.get(s.day)
+          const d = page ? fromPage(page, c.metric) : past?.days.get(s.day)
+          if (!d) continue
+          shown++
+          const at = { ce: null, pe: null, synth: null }
+          let k = 0
+          for (let i = s.first; i <= s.last; i++) {
+            // A candle carries the last reading inside it, and never a later
+            // one: in a replay the last candle is not the end of the day.
+            const end = bars[i].time + Math.max(60, seconds)
+            for (; k < d.time.length && d.time[k] < end; k++) {
+              if (d.ce[k] != null) at.ce = d.ce[k]
+              if (d.pe[k] != null) at.pe = d.pe[k]
+              if (d.synth?.[k] != null) at.synth = d.synth[k]
+            }
+            if (at.ce != null || at.pe != null) place(i, d, at)
           }
-          if (lastCe == null && lastPe == null) continue
-          out.zero[i] = base
-          out.ce[i] = lastCe
-          out.pe[i] = lastPe
-          if (settings.showDiff === true && lastCe != null && lastPe != null) out.diff[i] = Math.round((lastPe - lastCe) * 100) / 100
-          if (settings.showSynth === true) out.synth[i] = lastSyn
-          out.atm[i] = d.atm
-          out.avgCe[i] = d.avg_ce_vega
-          out.avgPe[i] = d.avg_pe_vega
-          out.kLo[i] = kLo
-          out.kHi[i] = kHi
-          out.src[i] = src
-          out.srcMin[i] = srcMin
         }
+      }
+      if (past) {
+        out.shown[n - 1] = shown
+        const onChart = new Set(list.map((s) => s.day))
+        const left = [...past.missing.keys()].filter((day) => onChart.has(day) && !loaded.has(day)).sort((a, b) => b - a)
+        out.left[n - 1] = left.length
+        if (past.error) out.why[n - 1] = reasonId(past.error)
+        // The reason only while that day is near: it widens the box over the candles.
+        else if (left.length && left[0] >= (list[Math.max(0, list.length - NEAR_SESSIONS)]?.day ?? 0)) out.why[n - 1] = reasonId(`${dayName(left[0])}: ${past.missing.get(left[0])}`)
+        else if (past.from != null && !past.days.size) out.why[n - 1] = reasonId(`No past days are kept for ${c.root} yet.`)
       }
       if (store) store.hover = { times: bars.map((b) => b.time), out, metric: c.metric, source }
       return out
@@ -454,15 +588,15 @@ export default function ({ registerIndicator, zonedDayIndex, DEFAULT_TIMEZONE, w
       const ce = values.ce[i]
       const pe = values.pe[i]
       const c = cfg(settings)
-      const reading = c.metric === 'stockmojo' ? 'StockMojo' : c.metric === 'level' ? 'Vega level' : 'Vega impact'
+      const reading = c.metric === 'stockmojo' ? 'Vega change' : c.metric === 'level' ? 'Vega level' : 'Vega impact'
       const row = (k, v, color) => [
         { text: k, textColor: '#9aa4b2', bgColor: 'rgba(15,17,26,0.85)', align: 'left' },
         { text: v, textColor: color || '#e6e9ef', bgColor: 'rgba(15,17,26,0.85)', align: 'left' },
       ]
       const errId = values.err?.[bars.length - 1]
-      const reason = errId ? REASONS[errId - 1] || 'Vega analysis could not be loaded.' : null
+      const reason = errId ? REASONS.get(errId) || 'Vega analysis could not be loaded.' : null
       if (ce == null && pe == null) {
-        const wait = reason || (c.metric === 'stockmojo' ? "Loading StockMojo's data" : 'Fetching price histories, about 12 s the first time')
+        const wait = reason || (c.metric === 'stockmojo' ? "Loading the vega lines" : 'Fetching price histories, about 12 s the first time')
         return { rows: [row(reading, wait, reason ? '#f0b429' : undefined)], options: { position: 'top-right', cellWidth: 'auto', cellHeight: 15, fontSize: 10 } }
       }
       const diff = ce != null && pe != null ? pe - ce : null
@@ -478,6 +612,11 @@ export default function ({ registerIndicator, zonedDayIndex, DEFAULT_TIMEZONE, w
       const minute = m == null ? '' : `, last minute ${String(Math.floor(m / 100)).padStart(2, '0')}:${String(m % 100).padStart(2, '0')}`
       if (src === 1) rows.push(row('Data', `StockMojo${minute}`))
       else if (c.metric === 'stockmojo') rows.push(row('Data', "OpenAlgo's own calculation"))
+      const end = bars.length - 1
+      const why = values.why?.[end] ? REASONS.get(values.why[end]) : null
+      const left = values.left?.[end]
+      if (values.shown?.[end] > 1 || why) rows.push(row('Days', `${values.shown[end]} shown${left ? `, ${left} left out` : ''}`))
+      if (why) rows.push(row(left ? 'Left out' : 'Past days', why, '#f0b429'))
       // Today could not be read: the lines shown are an earlier session's.
       if (reason) rows.push(row('Today', reason, '#f0b429'))
       return { rows, options: { position: 'top-right', cellWidth: 'auto', cellHeight: 15, fontSize: 10 } }

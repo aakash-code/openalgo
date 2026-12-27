@@ -38,6 +38,7 @@ tmp/
 *.duckdb.writer
 db/vega_results/
 db/vega_store/
+db/vega_history/
 db/candles_1m/
 db/stock_oi/
 *.sqlite

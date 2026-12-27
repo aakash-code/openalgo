@@ -496,7 +496,12 @@ def past_day_candles(symbols: Sequence[str], day: date) -> dict[str, pd.DataFram
 
     A contract with a minute missing is left out: ask the broker for that one.
     """
-    minutes = session_minutes(day) if day < datetime.now(IST).date() else None
+    return day_candles(symbols, day) if day < datetime.now(IST).date() else {}
+
+
+def day_candles(symbols: Sequence[str], day: date) -> dict[str, pd.DataFrame | None]:
+    """past_day_candles, for today as well once its session is over and on disk."""
+    minutes = session_minutes(day)
     if not minutes:
         return {}
     try:
@@ -519,7 +524,7 @@ def init_minute_collector() -> None:
     from apscheduler.schedulers.background import BackgroundScheduler
     from apscheduler.triggers.cron import CronTrigger
 
-    from services import minute_gaps, stock_oi
+    from services import minute_gaps, stock_oi, vega_history_builder
 
     with _scheduler_lock:
         if _scheduler is not None:
@@ -531,6 +536,8 @@ def init_minute_collector() -> None:
             (finish, {"hour": 15, "minute": 52}),
             (stock_oi.finish_open_interest, {"hour": 15, "minute": 53}),
             (minute_gaps.fill_gaps, {"hour": "16-23", "minute": "20,50"}),
+            # After the first gap fills: a day whose candles are whole is added to the vega history.
+            (vega_history_builder.add_finished_days, {"hour": "20-23", "minute": 35}),
         ]
         for job, when in jobs:
             scheduler.add_job(

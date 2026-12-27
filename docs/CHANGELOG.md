@@ -8,6 +8,19 @@ fix, live in [docs/releases](releases/).
 
 ## Fork changes since 2.0.4.4
 
+- **Vega Analysis (strike window) shows its past days on the chart.** Scroll back
+  and earlier days are there, on every timeframe up to daily, weekly and longer
+  candles. They come from days OpenAlgo has already worked out and kept, so no
+  broker request is made for them: a year of 5 minute candles opens in about a
+  second. On by default ("Show Past Days"), for the total vega change on the
+  nearest expiry. A day whose prices are incomplete is left empty and counted in
+  the box, never estimated. Where `MINUTE_CANDLES_ENABLED` is on, NIFTY, SENSEX and
+  every F&O stock add their finished day each evening after 20:35; a stock whose
+  minutes still have gaps is added on a later evening. An install without kept
+  days shows the latest day only, as before. "Load Past Sessions" is now called
+  "Load Days Not Kept (slow)". On a past day Auto uses the ATM at the end of that
+  day, so judge an old signal with Fixed. `VEGA_HISTORY_ENABLED=false` stops the
+  evening additions.
 - **An indicator can run on a lower timeframe than the chart.** The Timeframe
   setting of a `/trading` indicator now also offers intervals below the chart's,
   down to 1 minute: a 1 minute RSI on a 5 minute chart. A candle has room for one

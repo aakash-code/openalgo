@@ -13,6 +13,7 @@ from flask_cors import cross_origin
 from database.auth_db import get_api_key_for_tradingview, get_auth_token
 from services import fno_calendar, stockmojo_service
 from services.vega_analysis_service import get_vega_analysis
+from services.vega_history import MODES, MOST_DAYS, history
 from services.vega_volume import minute_volume
 from utils.logging import get_logger
 from utils.session import check_session_validity
@@ -95,6 +96,38 @@ def vega_volume():
         return jsonify(
             {"status": "error", "message": "The future's volume could not be read."}
         ), 500
+
+
+@vegaanalysis_bp.route("/vegaanalysis/api/history", methods=["GET"])
+@check_session_validity
+def vega_history():
+    """The kept vega lines of finished days, many days in one answer. Asks no broker."""
+    mode = request.args.get("strike_mode", "auto")
+    try:
+        first = date.fromisoformat(request.args.get("from", ""))
+        last = date.fromisoformat(request.args.get("to", ""))
+        minutes = int(request.args.get("minutes", "1"))
+    except ValueError:
+        return jsonify({"status": "error", "message": "Choose valid dates and a timeframe."}), 400
+    if mode not in MODES or not 1 <= minutes <= 1440:
+        return jsonify(
+            {"status": "error", "message": "Choose Auto or Fixed strikes and a timeframe."}
+        ), 400
+    if not 0 <= (last - first).days < MOST_DAYS:
+        return jsonify({"status": "error", "message": "Choose at most one year at a time."}), 400
+    try:
+        data = history(request.args.get("underlying", ""), first, last, mode, minutes)
+    except ValueError:
+        return jsonify({"status": "error", "message": "Choose an underlying."}), 400
+    except Exception:
+        logger.exception("Vega history could not be read")
+        return jsonify(
+            {
+                "status": "error",
+                "message": "The past Vega days could not be read. The details are in the error log.",
+            }
+        ), 500
+    return jsonify({"status": "success", "data": data}), 200
 
 
 @vegaanalysis_bp.route("/vegaanalysis/api/stockmojo/calendar", methods=["GET"])
