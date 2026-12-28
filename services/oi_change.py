@@ -22,6 +22,7 @@ from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta
 from typing import Any
 
+import numpy as np
 import pandas as pd
 
 from database import oi_history as store
@@ -66,11 +67,18 @@ def since_close(
         whole: `before` names every contract that existed, so one it lacks is new.
     """
     held = readings[readings["oi"] > 0]
-    wide = held.pivot_table(
-        index="time", columns=["expiry", "strike", "side"], values="oi", aggfunc="last"
-    ).ffill()
-    if wide.empty:
-        return wide
+    if held.empty:
+        return pd.DataFrame()
+    # Placed by number rather than through pivot_table, which took over a second on a
+    # full day: the server does nothing else meanwhile.
+    contract = held.groupby(["expiry", "strike", "side"], sort=True)
+    column = contract.ngroup().to_numpy()
+    times, row = np.unique(held["time"].to_numpy(), return_inverse=True)
+    grid = np.full((len(times), contract.ngroups), np.nan)
+    # The last reading of a minute wins, as they come oldest first.
+    grid[row, column] = held["oi"].to_numpy()
+    names = pd.MultiIndex.from_tuples(sorted(contract.groups), names=["expiry", "strike", "side"])
+    wide = pd.DataFrame(grid, index=pd.Index(times, name="time"), columns=names).ffill()
     opened = wide.bfill().iloc[0]
     base = [before.get(c, 0 if whole else opened[c]) for c in wide.columns]
     return wide.sub(base, axis=1).fillna(0)
