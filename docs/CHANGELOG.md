@@ -19,6 +19,8 @@ fix, live in [docs/releases](releases/).
   measured from the exchange's official close; on days worked out from stored prices
   it is measured from the last price of the day before, so there it includes the
   settlement.
+  An index has no candles after 15:30, so its chart leaves out the options' last
+  minutes.
   Before 2-Dec-2026 the days come from 1 minute prices, whose open interest can
   land a minute early or late. Where `MINUTE_CANDLES_ENABLED` is on, the five
   expiries after the nearest are read each minute, about 6 broker requests a

@@ -41,6 +41,16 @@ test('candles without a reading stay empty, and readings before the chart are no
   assert.deepEqual(foldBars([], [day('2026-12-28', [1], [1])]).call, [])
 })
 
+test('minutes after the last candle of a day are not put on it', () => {
+  const t0 = open('2026-12-28')
+  const next = open('2026-12-29')
+  const days = [day('2026-12-28', [10, 30, 90], [0, 0, 5], 300), day('2026-12-29', [7], [1])]
+  const got = foldBars([t0, t0 + 300, next], days, 300)
+  assert.deepEqual(got.call, [10, 20, 7])
+  assert.deepEqual(got.put, [0, 0, 1])
+  assert.deepEqual(foldBars([t0, next], days).call, [90, 7])
+})
+
 test('strikes typed as numbers and ranges', () => {
   assert.deepEqual(strikesTyped('25400, 25300 25500-25600 x'), [25300, 25400, 25500, 25550, 25600])
   assert.deepEqual(strikesTyped(''), [])

@@ -6,6 +6,8 @@
  * Above zero positions were added, below zero they were closed.
  *
  * - The first candle of a day is measured from the close before.
+ * - An index has no candles after 15:30, so on its own chart the options' last
+ *   minutes are not shown; a futures or option chart has them.
  * - Expiries are chosen by nearness, so a chart left open rolls to the next one by
  *   itself; the pane names the dates it is showing.
  * - Strikes: every one, or a number either side of ATM. The window is fixed for a
@@ -71,8 +73,12 @@ export function strikesTyped(text) {
  * The days' readings as one change a candle. A reading belongs to the candle that
  * holds its time; a candle takes everything added in it, so one longer than a day
  * takes several days. Null where a candle holds no reading. Pure.
+ *
+ * `span` is a candle's length in seconds. Options trade on after an index's own
+ * last candle, and those minutes belong to no candle: added to the last one, they
+ * made it several times its size. Without `span` a candle runs to the next.
  */
-export function foldBars(times, days) {
+export function foldBars(times, days, span = Infinity) {
   const call = new Array(times.length).fill(null)
   const put = new Array(times.length).fill(null)
   if (!times.length) return { call, put }
@@ -83,7 +89,7 @@ export function foldBars(times, days) {
     for (let k = 0; k < day.time.length; k++) {
       const t = day.time[k]
       while (b + 1 < times.length && times[b + 1] <= t) b++
-      if (t >= times[0]) {
+      if (t >= times[0] && t < times[b] + span) {
         call[b] = (call[b] ?? 0) + day.call[k] - c
         put[b] = (put[b] ?? 0) + day.put[k] - p
       }
@@ -220,7 +226,7 @@ export default function ({ registerIndicator, onServerEvent }) {
     calc(bars, settings, store) {
       const times = bars.map((b) => b.time)
       const days = store?.held ? [...store.held.days.values()] : []
-      const { call, put } = foldBars(times, days)
+      const { call, put } = foldBars(times, days, store?.span)
       if (store) store.view = { times, call, put, closes: bars.map((b) => b.close), callColor: settings.callColor, putColor: settings.putColor, price: settings.price !== false }
       return { call, put, price: bars.map((b) => (settings.price === false ? null : b.close)) }
     },
@@ -264,6 +270,8 @@ export default function ({ registerIndicator, onServerEvent }) {
         const c = cfg(ctx.settings(), ctx.symbol?.())
         if (!c.underlying) return
         const minutes = Math.min(1440, Math.max(1, Math.floor(intervalSeconds(ctx.interval?.()) / 60)))
+        const seconds = intervalSeconds(ctx.interval?.())
+        store.span = seconds < DAY_S ? seconds : Infinity
         const sig = JSON.stringify([c, minutes])
         if (store.sig !== sig) {
           store.sig = sig
