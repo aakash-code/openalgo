@@ -23,6 +23,7 @@ from typing import Any, NamedTuple
 import numpy as np
 import pandas as pd
 
+from database.minute_lake import MinuteLake
 from database.stock_oi_lake import lake
 from services import broker_allowance
 from services import minute_collector as minutes
@@ -68,8 +69,16 @@ def due(minute: int, last: int, every: int = ROUND_MINUTES) -> bool:
 class Board:
     """Today's readings of a fixed list of contracts. Every method takes the lock."""
 
-    def __init__(self, day: date, listed: pd.DataFrame, opens: datetime, closes: datetime):
+    def __init__(
+        self,
+        day: date,
+        listed: pd.DataFrame,
+        opens: datetime,
+        closes: datetime,
+        kept_in: MinuteLake = lake,
+    ):
         self.day = day
+        self._lake = kept_in
         self.listed = listed.reset_index(drop=True)
         self.symbols: list[str] = self.listed["symbol"].tolist()
         self.opens = opens
@@ -139,7 +148,7 @@ class Board:
         end = min(up_to, self.minutes)
         if end <= self._flushed:
             return
-        lake.write_part(self.day, self.frame(start=self._flushed, end=end))
+        self._lake.write_part(self.day, self.frame(start=self._flushed, end=end))
         self._flushed = end
 
     def restore(self, rows: pd.DataFrame) -> None:

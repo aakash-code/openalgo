@@ -611,6 +611,69 @@ export function rightEdgeHeld(canvas, rc, except) {
   return px
 }
 
+// The part of a bar that has just changed: a colour neither side's bars, the
+// walls nor max pain use, and readable on the light and the dark chart.
+const FRESH_COLOR = '#3b82f6'
+// The bar slides to its new size, then blinks, for this long altogether.
+const SLIDE_MS = 700
+const BLINK_MS = 2400
+// The changed part is drawn at least this wide: 1L on a total of 80L is 2 px.
+const FRESH_MIN_PX = 4
+// Amounts are written beside the largest few only; one on every strike reads as none.
+const FRESH_LABELS = 6
+
+/**
+ * Which bars changed since the last look, kept in `book`.
+ *
+ * `news` holds the contracts whose feed sent a new open interest; null means a
+ * fresh answer from the server, which speaks for every contract. A number that
+ * moved for any other reason (a contract no longer streamed falls back to the
+ * older polled figure as the chart is panned) is taken over silently: nothing
+ * changed in the market. So is a strike seen for the first time.
+ *
+ * A change arriving while the last one is still marked adds to it, up to `holdMs`
+ * from the first. Returns the changes found now, largest first.
+ */
+export function noteChanges(book, chain, news, now, holdMs) {
+  const found = []
+  const seen = new Set()
+  for (const r of chain ?? []) {
+    for (const [side, value, legs] of [['ce', Number(r.ce_oi) || 0, r.ce_legs], ['pe', Number(r.pe_oi) || 0, r.pe_legs]]) {
+      const id = `${r.strike}|${side}`
+      seen.add(id)
+      const names = (Array.isArray(legs) ? legs : []).map((l) => String(l?.symbol).toUpperCase())
+      const contracts = names.join(',')
+      const was = book.get(id)
+      // Other contracts on the same strike (the next expiry) are not a change.
+      if (!was || was.contracts !== contracts) {
+        book.set(id, { contracts, value, from: value, since: 0, at: 0 })
+        continue
+      }
+      if (value === was.value) continue
+      const real = news === null || names.some((n) => news.has(n))
+      if (!real) {
+        book.set(id, { contracts, value, from: value, since: 0, at: 0 })
+        continue
+      }
+      const running = was.at > 0 && now - was.since < holdMs
+      const next = { contracts, value, from: running ? was.from : was.value, since: running ? was.since : now, at: now, slideFrom: was.value }
+      book.set(id, next)
+      found.push({ strike: Number(r.strike), side, by: next.value - next.from })
+    }
+  }
+  for (const id of book.keys()) if (!seen.has(id)) book.delete(id)
+  return found.filter((f) => f.by !== 0).sort((a, b) => Math.abs(b.by) - Math.abs(a.by))
+}
+
+/** A change's place in its animation: how far the bar has slid (0 to 1) and how strongly it blinks. */
+export function changeMotion(change, now, still = false) {
+  const age = now - change.at
+  if (still || age >= BLINK_MS) return { slid: 1, blink: 0 }
+  const t = Math.min(1, Math.max(0, age) / SLIDE_MS)
+  // Three slow blinks: enough to catch the eye, well under what can hurt it.
+  return { slid: 1 - (1 - t) ** 3, blink: Math.abs(Math.sin((Math.PI * age) / (BLINK_MS / 3))) }
+}
+
 export default function ({ registerIndicator, nulls, subscribeQuotes }) {
   registerIndicator({
     id: 'oi-profile-live',
@@ -674,6 +737,9 @@ export default function ({ registerIndicator, nulls, subscribeQuotes }) {
       { key: 'barWidth', type: 'number', label: 'Max Bar Width (px)', default: 140, min: 20, max: 400, step: 10, group: 'Display' },
       { key: 'opacity', type: 'number', label: 'Bar Opacity (%)', default: 55, min: 10, max: 100, step: 5, group: 'Display' },
       { key: 'refreshSeconds', type: 'number', label: 'Refresh (seconds)', default: 180, min: 60, max: 900, step: 30, group: 'Display' },
+      { key: 'highlight', type: 'boolean', label: 'Highlight Changes', default: true, group: 'Changes',
+        tooltip: 'When open interest changes, the bar slides and blinks. Solid blue is what was added, hollow blue what was closed.' },
+      { key: 'highlightSeconds', type: 'number', label: 'Keep Highlight For (seconds)', default: 30, min: 5, max: 300, step: 5, group: 'Changes' },
       { key: 'statusLine', type: 'boolean', label: 'Status Line (last update, problems)', default: true, group: 'Display' },
     ],
 
@@ -723,6 +789,49 @@ export default function ({ registerIndicator, nulls, subscribeQuotes }) {
         optionsExchange: '',
         atmStrike: null,
         walls: { support: null, resistance: null },
+        // The largest change of the last refresh that had one, for the status line.
+        lastChange: null,
+      }
+
+      // Changes in open interest, and the frames that show them.
+      const changes = new Map()
+      let newsFrom = new Set()
+      let repaint = null
+      let frame = 0
+      let highlightTimer = null
+      const holdMs = () => Math.max(5, Math.min(300, Number(ctx.settings().highlightSeconds) || 30)) * 1000
+      const stillPreferred = () => globalThis.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches === true
+      const forgetChanges = () => {
+        changes.clear()
+        newsFrom = new Set()
+        state.lastChange = null
+      }
+      const changeOf = (strike, side, now) => {
+        const c = changes.get(`${strike}|${side}`)
+        return c && c.at > 0 && now - c.at < holdMs() && c.value !== c.from ? c : null
+      }
+      // Frames only while something moves; then one more when the marks are due to go.
+      const animate = () => {
+        if (cancelled || frame || typeof requestAnimationFrame !== 'function') return
+        const until = Date.now() + BLINK_MS
+        const step = () => {
+          frame = 0
+          if (cancelled) return
+          repaint?.()
+          if (Date.now() < until && !stillPreferred()) frame = requestAnimationFrame(step)
+        }
+        frame = requestAnimationFrame(step)
+      }
+      const look = (fromServer) => {
+        // Nobody sees a hidden tab: the change is shown when the trader is back.
+        if (document.hidden || !state.chain) return
+        const found = noteChanges(changes, state.chain, fromServer ? null : newsFrom, Date.now(), holdMs())
+        newsFrom = new Set()
+        if (!found.length || ctx.settings().highlight === false) return
+        state.lastChange = { ...found[0], at: Date.now() }
+        animate()
+        if (highlightTimer) clearTimeout(highlightTimer)
+        highlightTimer = setTimeout(() => repaint?.(), holdMs() + 50)
       }
 
       // Where every bar lands this frame. draw() paints from it and hitTest()
@@ -882,6 +991,10 @@ export default function ({ registerIndicator, nulls, subscribeQuotes }) {
             if (sum.ratio != null) text += ` (change PCR ${sum.ratio.toFixed(2)})`
           }
         }
+        const last = state.lastChange
+        if (last && settings.highlight !== false) {
+          text += ` | Biggest change ${clockTime(last.at, ctx.timezone?.())}: ${last.strike} ${last.side === 'ce' ? 'Call' : 'Put'} ${last.by > 0 ? '+' : ''}${formatLakh(last.by)}`
+        }
         if (settings.walls !== false && (state.walls.support != null || state.walls.resistance != null)) {
           // Named with its window, as the ratio is: Writer Trend reads the
           // recorder's narrower window and can name a nearer resistance
@@ -941,6 +1054,10 @@ export default function ({ registerIndicator, nulls, subscribeQuotes }) {
       let edgeCanvas = null
 
       const primitive = {
+        attached(host) {
+          repaint = () => host.requestUpdate()
+        },
+
         zOrder() {
           return 'top'
         },
@@ -1012,6 +1129,9 @@ export default function ({ registerIndicator, nulls, subscribeQuotes }) {
           canvasCtx.save()
           // Read live, so dragging the slider repaints on the next frame.
           const barAlpha = Math.min(1, Math.max(0.1, (Number(settings.opacity) || 55) / 100))
+          const now = Date.now()
+          const still = stillPreferred()
+          const freshLabels = []
           for (const col of columns) {
             canvasCtx.globalAlpha = barAlpha
             const bar = (value, top, color) => {
@@ -1027,9 +1147,43 @@ export default function ({ registerIndicator, nulls, subscribeQuotes }) {
               )
               canvasCtx.closePath()
             }
+            const edge = (value) => Math.max(col.right - col.width, Math.min(col.right, col.originX - value * col.scale))
             for (const r of rows) {
-              bar(r[col.ce], r.y - halfPx, scheme.ce)
-              bar(r[col.pe], r.y + 1, scheme.pe)
+              for (const [side, key, top, color] of [['ce', col.ce, r.y - halfPx, scheme.ce], ['pe', col.pe, r.y + 1, scheme.pe]]) {
+                const change = settings.highlight === false ? null : changeOf(r.strike, side, now)
+                if (!change) {
+                  bar(r[key], top, color)
+                  continue
+                }
+                const { slid, blink } = changeMotion(change, now, still)
+                const value = r[key] - (change.value - change.slideFrom) * (1 - slid)
+                canvasCtx.globalAlpha = barAlpha + (1 - barAlpha) * blink
+                bar(value, top, color)
+                // From where the bar ended before the change to where it ends now.
+                const by = change.value - change.from
+                const before = edge(r[key] - by)
+                const to = edge(value)
+                let x = Math.min(before, to)
+                let w = Math.abs(before - to)
+                if (w < FRESH_MIN_PX) {
+                  // Inside the bar's end for an addition, just past it for a closing.
+                  x = by > 0 ? to : to - FRESH_MIN_PX
+                  w = FRESH_MIN_PX
+                }
+                const h = Math.max(1, halfPx - 1)
+                canvasCtx.globalAlpha = 1
+                if (by > 0) {
+                  canvasCtx.fillStyle = FRESH_COLOR
+                  canvasCtx.fillRect(x * dpr, top * dpr, w * dpr, h * dpr)
+                } else {
+                  canvasCtx.strokeStyle = FRESH_COLOR
+                  canvasCtx.lineWidth = Math.max(1, 1.5 * dpr)
+                  canvasCtx.strokeRect(x * dpr, top * dpr, w * dpr, h * dpr)
+                }
+                // Once a strike: beside the outer column, so it never covers the inner one.
+                if (col === columns[0]) freshLabels.push({ by, x, y: top + h / 2 })
+                canvasCtx.globalAlpha = barAlpha
+              }
             }
 
             // Yesterday's open interest, outlined over today's bar: the gap
@@ -1070,6 +1224,29 @@ export default function ({ registerIndicator, nulls, subscribeQuotes }) {
               canvasCtx.strokeStyle = ZERO_LINE_COLOR
               canvasCtx.stroke()
               canvasCtx.closePath()
+            }
+          }
+
+          // The amounts, largest first; one that would print over another is left out.
+          if (freshLabels.length) {
+            freshLabels.sort((a, b) => Math.abs(b.by) - Math.abs(a.by))
+            canvasCtx.globalAlpha = 1
+            canvasCtx.font = `bold ${10 * dpr}px ui-sans-serif, system-ui, sans-serif`
+            canvasCtx.textBaseline = 'middle'
+            const drawn = []
+            for (const l of freshLabels) {
+              if (drawn.length >= FRESH_LABELS) break
+              if (drawn.some((y) => Math.abs(y - l.y) < 13)) continue
+              drawn.push(l.y)
+              const text = `${l.by > 0 ? '+' : ''}${formatLakh(l.by)}`
+              const w = canvasCtx.measureText(text).width / dpr + 8
+              const x = l.x - w - 4
+              canvasCtx.fillStyle = FRESH_COLOR
+              canvasCtx.beginPath()
+              canvasCtx.roundRect(x * dpr, (l.y - 7) * dpr, w * dpr, 14 * dpr, 3 * dpr)
+              canvasCtx.fill()
+              canvasCtx.fillStyle = TOOLTIP_FG
+              canvasCtx.fillText(text, (x + 4) * dpr, l.y * dpr)
             }
           }
 
@@ -1426,7 +1603,7 @@ export default function ({ registerIndicator, nulls, subscribeQuotes }) {
         state.atmStrike = Number.isFinite(Number(body.atm_strike)) ? Number(body.atm_strike) : null
         state.beyond = Array.isArray(body.beyond_window?.rows) ? body.beyond_window.rows : null
         syncLive()
-        redraw()
+        redraw(true)
       }
 
       // Live open interest. Where the broker's feed carries `oi`, the ticks
@@ -1458,7 +1635,7 @@ export default function ({ registerIndicator, nulls, subscribeQuotes }) {
         return Number(leg.oi) || 0
       }
 
-      const redraw = () => {
+      const redraw = (fromServer = false) => {
         const chain = polledChain
         // A tick older than one refresh beat no longer counts as live: when the
         // next poll lands, a contract whose feed went quiet shows the poll.
@@ -1474,6 +1651,7 @@ export default function ({ registerIndicator, nulls, subscribeQuotes }) {
           state.maxPain = null
           state.walls = { support: null, resistance: null }
         }
+        look(fromServer)
         ctx.requestRecompute()
       }
 
@@ -1490,6 +1668,8 @@ export default function ({ registerIndicator, nulls, subscribeQuotes }) {
         const prev = liveOi.get(key)
         liveOi.set(key, { oi, at })
         if (prev?.oi !== oi) liveDirty = true
+        // The first tick of a contract only brings the polled number up to date.
+        if (prev && prev.oi !== oi) newsFrom.add(key)
       }
 
       const stopLive = () => {
@@ -1764,6 +1944,7 @@ export default function ({ registerIndicator, nulls, subscribeQuotes }) {
         }
         watchedKey = next
         watchedView = viewKey(settings)
+        forgetChanges()
         // A changed instrument invalidates what is on screen; clear it rather
         // than leave the previous underlying's bars up while the new one loads.
         polledChain = null
@@ -1805,6 +1986,8 @@ export default function ({ registerIndicator, nulls, subscribeQuotes }) {
       // request each time either.
       const onVisible = () => {
         if (document.hidden) return
+        // Changes that came in while the tab was hidden are shown now.
+        liveDirty = true
         const since = state.marketOpen ? beatSeconds() * 1000 : CLOSED_BEAT_SECONDS * 1000
         if (Date.now() - lastFetchAt < since) return
         fetchChain().finally(() => scheduleNext())
@@ -1814,6 +1997,8 @@ export default function ({ registerIndicator, nulls, subscribeQuotes }) {
       return () => {
         cancelled = true
         if (timer) clearTimeout(timer)
+        if (highlightTimer) clearTimeout(highlightTimer)
+        if (frame) cancelAnimationFrame(frame)
         clearInterval(watcher)
         clearInterval(liveTimer)
         stopLive()

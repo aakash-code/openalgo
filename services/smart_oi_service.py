@@ -344,6 +344,20 @@ _fetching_lock = threading.Lock()
 _failed = LockedTTLCache(maxsize=16, ttl=15 * 60)
 
 
+def official_close_book(exchange: str, day: date):
+    """The exchange's file for the session before `day`, or None while it is not in hand.
+
+    Never downloads in a request: it is then fetched in the background and used
+    from the next refresh.
+    """
+    from services.nse_oi_bhavcopy import cached_previous_session_oi
+
+    book = _books.get((exchange, day)) or cached_previous_session_oi(exchange, day)
+    if book is None:
+        _fetch_book(exchange, day)
+    return book
+
+
 def _official_close(day: date, samples: list[dict]):
     """(close per contract, its date) from NSE's file for the session before `day`, or None.
 
@@ -351,12 +365,11 @@ def _official_close(day: date, samples: list[dict]):
     open interest after the session's last trade. Never downloads in a request: a file not in
     hand is fetched in the background and used from the next refresh.
     """
-    from services.nse_oi_bhavcopy import cached_previous_session_oi, underlying_of
+    from services.nse_oi_bhavcopy import underlying_of
 
     exchange = str(samples[0].get("exchange") or "").upper() if samples else ""
-    book = _books.get((exchange, day)) or cached_previous_session_oi(exchange, day)
+    book = official_close_book(exchange, day)
     if book is None:
-        _fetch_book(exchange, day)
         return None
     symbols = {(float(s["strike"]), s["side"]): s["symbol"] for s in samples if s.get("symbol")}
     if not symbols or underlying_of(next(iter(symbols.values()))) not in book.underlyings:

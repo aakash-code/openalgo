@@ -8,6 +8,28 @@ fix, live in [docs/releases](releases/).
 
 ## Fork changes since 2.0.4.4
 
+- **New indicator on `/trading`: OI Change.** Two bars side by side on every
+  candle, call open interest added or closed in it (red) and put open interest
+  (green), with the price as a dashed line and a box of the numbers under the
+  pointer. Expiries are ticked by nearness, the nearest to the 6th, and added up;
+  strikes are all, 15, 10 or 5 either side of ATM, or the ones you type. Works on
+  every timeframe, and past days of NIFTY and SENSEX appear as you scroll back
+  where they are kept. Not covered: the exchange's settlement figure published in
+  the evening has no candle to sit on, so it shows in the next day's first candle.
+  Before 2-Dec-2026 the days come from 1 minute prices, whose open interest can
+  land a minute early or late. Where `MINUTE_CANDLES_ENABLED` is on, the five
+  expiries after the nearest are read each minute, about 6 broker requests a
+  minute; `OI_EXPIRIES_ENABLED=false` stops that. Those expiries show today only
+  from when the reading starts. Finished days are kept each evening after 20:45.
+- **OI Profile on `/trading` shows you what changed.** When open interest at a
+  strike changes, its bar slides to the new size and blinks for about 2 seconds.
+  The changed part stays blue for 30 seconds, solid for added and hollow for
+  closed, with the amount beside the six largest, and the status line keeps the
+  biggest change with its time until the next one. Changes that arrive while the
+  tab is hidden are shown when you come back. On by default; "Highlight Changes"
+  turns it off and "Keep Highlight For" sets 5 to 300 seconds. Between refreshes
+  it follows the live feed, so it needs a broker whose feed carries open interest;
+  with any other it marks what each refresh brings.
 - **Vega Analysis (strike window) shows its past days on the chart.** Scroll back
   and earlier days are there, on every timeframe up to daily, weekly and longer
   candles. They come from days OpenAlgo has already worked out and kept, so no

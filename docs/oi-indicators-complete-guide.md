@@ -290,6 +290,11 @@ the chart. Each strike has a call bar and a put bar, with:
 
 ### Worked example: NIFTY, 30-Nov-2026 at 15:14
 
+**Changes are marked.** A bar whose open interest changed slides and blinks, then
+keeps the changed part in blue for 30 seconds: solid is added, hollow is closed.
+The six largest carry their amount, and the status line keeps the biggest one with
+its time. Settings: "Highlight Changes" and "Keep Highlight For (seconds)".
+
 ![OI Profile, NIFTY 01DEC26, 30-Nov-2026 15:14](images/oi-guide/1-oi-profile.png)
 
 NIFTY was at **25,966.10**, so ATM was the **25,950** strike. Four strikes
@@ -1349,6 +1354,23 @@ The rest of this section is what the page draws, from either source.
   the plan, a name or expiry it does not list), both charts show why.
 - **Not copied:** StockMojo's Drawing mode (its drawing tools) and Custom
   Strikes.
+
+## OI Change (its own pane)
+
+`strategies/indicators/oi_change.js`. Two bars a candle: the change of call and of
+put open interest since the candle before. Above zero is added, below is closed.
+
+- **First candle of a day:** measured from the close before, using the exchange's
+  own file when it is in hand and the last recorded reading otherwise.
+- **Expiries Included:** by nearness, not by date, so a saved chart rolls on by
+  itself. The pane names the dates of the day under the pointer.
+- **Strikes Above/Below ATM:** a window fixed for the whole day around that day's
+  last price. Custom strikes replace it: `25300, 25400-25600` (a range takes
+  every 50).
+- **Where it comes from:** today from the OI Flow recorder (nearest expiry) and
+  `services/oi_expiries.py` (the next five, NIFTY and SENSEX). Past days from
+  `db/oi_history`, written each evening by `services/oi_change_days.py`.
+- **Not shown:** the settlement figure of the evening, which belongs to no candle.
 
 ## Smart OI
 

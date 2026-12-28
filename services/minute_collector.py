@@ -524,7 +524,7 @@ def init_minute_collector() -> None:
     from apscheduler.schedulers.background import BackgroundScheduler
     from apscheduler.triggers.cron import CronTrigger
 
-    from services import minute_gaps, stock_oi, vega_history_builder
+    from services import minute_gaps, oi_change_days, oi_expiries, stock_oi, vega_history_builder
 
     with _scheduler_lock:
         if _scheduler is not None:
@@ -532,12 +532,15 @@ def init_minute_collector() -> None:
         scheduler = BackgroundScheduler(timezone=IST)
         jobs: list[tuple[Callable[[], None], dict[str, Any]]] = [
             (stock_oi.read_open_interest, {"hour": "9-15", "second": stock_oi.SWEEP_SECOND}),
+            (oi_expiries.read_later_expiries, {"hour": "9-15", "second": oi_expiries.READ_SECOND}),
             (sweep, {"hour": "9-15", "second": SWEEP_SECOND}),
             (finish, {"hour": 15, "minute": 52}),
             (stock_oi.finish_open_interest, {"hour": 15, "minute": 53}),
+            (oi_expiries.finish_later_expiries, {"hour": 15, "minute": 54}),
             (minute_gaps.fill_gaps, {"hour": "16-23", "minute": "20,50"}),
             # After the first gap fills: a day whose candles are whole is added to the vega history.
             (vega_history_builder.add_finished_days, {"hour": "20-23", "minute": 35}),
+            (oi_change_days.keep_finished_days, {"hour": "20-23", "minute": 45}),
         ]
         for job, when in jobs:
             scheduler.add_job(
@@ -560,13 +563,14 @@ def stop_minute_collector() -> None:
     if scheduler is None:
         return
     scheduler.shutdown(wait=False)
-    from services import stock_oi
+    from services import oi_expiries, stock_oi
 
     board = _board
     try:
         if board is not None:
             board.flush(max(0, board.minute_of(datetime.now(IST))))
         stock_oi.keep_unsaved()
+        oi_expiries.keep_unsaved()
     except OSError:
         logger.exception("minute candles: the last minutes could not be kept")
 
