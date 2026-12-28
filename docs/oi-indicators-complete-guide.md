@@ -1371,6 +1371,7 @@ put open interest since the candle before. Above zero is added, below is closed.
   `services/oi_expiries.py` (the next five, NIFTY and SENSEX). Past days from
   `db/oi_history`, written each evening by `services/oi_change_days.py`.
 - **Not shown:** the settlement figure of the evening, which belongs to no candle.
+  On days worked out from stored prices it is part of the next day's first candle.
 
 ## Smart OI
 

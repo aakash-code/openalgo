@@ -15,7 +15,10 @@ fix, live in [docs/releases](releases/).
   strikes are all, 15, 10 or 5 either side of ATM, or the ones you type. Works on
   every timeframe, and past days of NIFTY and SENSEX appear as you scroll back
   where they are kept. Not covered: the exchange's settlement figure published in
-  the evening has no candle to sit on, so it shows in the next day's first candle.
+  the evening has no candle to sit on and is not shown. The first candle of a day is
+  measured from the exchange's official close; on days worked out from stored prices
+  it is measured from the last price of the day before, so there it includes the
+  settlement.
   Before 2-Dec-2026 the days come from 1 minute prices, whose open interest can
   land a minute early or late. Where `MINUTE_CANDLES_ENABLED` is on, the five
   expiries after the nearest are read each minute, about 6 broker requests a
