@@ -81,10 +81,12 @@ async function running(extra, body) {
   const paint = () => {
     const words = []
     const filled = []
+    const boxes = []
     let style
-    const c = new Proxy({ measureText: (t) => ({ width: t.length * 6 }), fillText: (t) => words.push(t), fillRect: (...r) => filled.push([style, ...r]) }, { get: (t, k) => (k in t ? t[k] : () => {}), set: (_t, k, v) => (k === 'fillStyle' && (style = v), true) })
+    let base
+    const c = new Proxy({ measureText: (t) => ({ width: t.length * 6 }), fillText: (t, x, y) => (words.push(t), boxes.push({ t, x, y: base === 'middle' ? y - 6 : y, w: t.length * 6, h: 12 })), fillRect: (...r) => filled.push([style, ...r]) }, { get: (t, k) => (k in t ? t[k] : () => {}), set: (_t, k, v) => (k === 'fillStyle' && (style = v), k === 'textBaseline' && (base = v), true) })
     layer.draw(c, { plotWidth: 800, plotHeight: 400, dpr: 1, hoverId: null, priceScale: { priceToY: () => 200 }, timeScale: {}, dataLayer: {}, theme: {} })
-    return { words, blue: filled.filter((f) => f[0] === '#3b82f6') }
+    return { words, boxes, blue: filled.filter((f) => f[0] === '#3b82f6') }
   }
   const oi = (value) => {
     tick({ symbol: 'N29DEC2625000CE', exchange: 'NFO', data: { oi: value } })
@@ -108,6 +110,18 @@ test('on the chart: the changed part in blue, its amount, and a line that stays'
     assert.ok(got.blue[0][3] >= 4)
     assert.ok(got.words.includes('+1.20L'))
     assert.ok(got.words.some((w) => /Biggest change .*: 25000 Call \+1\.20L/.test(w)))
+  }))
+
+test('a blue amount covers no level name when all three levels share its strike', () =>
+  running({ walls: true, maxPain: true }, ({ paint, oi }) => {
+    oi(8_010_000)
+    oi(8_130_000)
+    const boxes = paint().boxes.filter((b) => /^(Support|Resistance|Max Pain) 25000|^\+1\.20L$/.test(b.t))
+    assert.deepEqual(boxes.map((b) => b.t.split(' 25000')[0]).sort(), ['+1.20L', 'Max Pain', 'Resistance', 'Support'])
+    for (const a of boxes) for (const b of boxes) {
+      const over = a !== b && a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h
+      assert.ok(!over, `${a.t} covers ${b.t}`)
+    }
   }))
 
 test('a change made while the tab is hidden is shown when the trader is back', () =>

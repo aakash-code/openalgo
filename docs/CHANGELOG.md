@@ -35,6 +35,11 @@ fix, live in [docs/releases](releases/).
   turns it off and "Keep Highlight For" sets 5 to 300 seconds. Between refreshes
   it follows the live feed, so it needs a broker whose feed carries open interest;
   with any other it marks what each refresh brings.
+- **OI Profile's Support, Resistance and Max Pain names no longer cover each
+  other.** On expiry day all three can sit on one strike. Each name now keeps a
+  place of its own beside its line, and a blue change amount moves left of them.
+  Vega Difference writes the name of its dark green and dark red box at the box's
+  start, so it no longer runs over the profile's bars.
 - **Vega Analysis (strike window) shows its past days on the chart.** Scroll back
   and earlier days are there, on every timeframe up to daily, weekly and longer
   candles. They come from days OpenAlgo has already worked out and kept, so no

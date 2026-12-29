@@ -79,7 +79,7 @@ test('a day is read again while it runs, once after its close, and after a failu
 })
 
 /** Attach the indicator to a chart and run its own timer by hand; returns the addresses it asked. */
-async function asked(volumes, on = true) {
+async function asked(volumes, on = true, extra = {}) {
   const urls = []
   let tick
   const real = { fetch: globalThis.fetch, setInterval: globalThis.setInterval, document: globalThis.document }
@@ -92,12 +92,12 @@ async function asked(volumes, on = true) {
   }
   try {
     const bars = [0, 1].flatMap((day) => [0, 1].map((k) => ({ time: at(day, k), open: 1, high: 2, low: 1, close: 1, volume: volumes ? 5 : 0 })))
-    const settings = { volume: on, strike: 'auto' }
+    const settings = { volume: on, strike: 'auto', ...extra }
     const store = {}
     const recompute = () => descriptor.calc(bars, settings, store)
     const detach = descriptor.attach({
       store, settings: () => settings, bars: () => bars, symbol: () => 'NIFTY', dataContext: () => ({ exchange: 'NSE_INDEX' }),
-      requestRecompute: recompute, addPrimitive() {}, removePrimitive() {},
+      requestRecompute: recompute, addPrimitive: (p) => { store.layer = p }, removePrimitive() {},
     })
     for (let i = 0; i < 6; i++) {
       tick()
@@ -119,4 +119,19 @@ test("an index chart reads its future's volume for the day shown and the one bef
 test('a chart with its own volume, or the setting off, asks for none', async () => {
   assert.deepEqual((await asked(true)).urls, [])
   assert.deepEqual((await asked(false, false)).urls, [])
+})
+
+test('on the chart the names of the boxes start at the boxes, not at the right edge', async () => {
+  const settings = { zones: true, scheme: 'traffic', shape: 'none', decimals: '2' }
+  const { store } = await asked(true, false, settings)
+  store.days = new Map([['2026-12-23', dayOf(1, [3, 9])]])
+  const bars = [0, 1].map((k) => ({ time: at(1, k), open: 1, high: 2, low: 1, close: 1, volume: 5 }))
+  descriptor.calc(bars, settings, store)
+  const drawn = []
+  const c = new Proxy({ measureText: (t) => ({ width: t.length * 6 }), fillText: (t, x) => drawn.push([t, x, c.textAlign]) }, { get: (t, k) => (k in t ? t[k] : () => {}), set: (t, k, v) => ((t[k] = v), true) })
+  store.layer.draw(c, {
+    plotWidth: 1000, plotHeight: 400, dpr: 1, theme: {}, priceScale: { priceToY: (v) => 200 - v * 10 },
+    timeScale: { barSpacing: 10, indexToX: (i) => 300 + i * 100 }, dataLayer: { timeToIndexFloat: (t) => (t - at(1, 0)) / 300 },
+  })
+  assert.deepEqual(drawn.filter(([t]) => t.startsWith('Dark')), [['Dark green  1.00 to 2.00', 401, 'left'], ['Dark red  1.00 to 2.00', 301, 'left']])
 })

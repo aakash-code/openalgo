@@ -308,6 +308,14 @@ export function goesBelow(place, value) {
   return place === 'below'
 }
 
+/**
+ * Where a box's name starts: at the box's own start, since a profile's bars and names
+ * use the right of the chart; at the chart's edge once that candle is scrolled off it.
+ */
+export function zoneNameX(left, width, plotWidth) {
+  return Math.max(6, Math.min(left + 6, plotWidth - 6 - width))
+}
+
 function isDark(color) {
   const hex = /^#([0-9a-f]{6})/i.exec(String(color || ''))
   const rgb = hex
@@ -813,7 +821,7 @@ export default function ({ registerIndicator, zonedDayIndex, DEFAULT_TIMEZONE, o
     c.clip()
     c.lineWidth = rc.dpr
     c.font = `600 ${10 * rc.dpr}px system-ui, sans-serif`
-    c.textAlign = 'right'
+    c.textAlign = 'left'
     c.textBaseline = 'bottom'
     for (const zone of zones) {
       const today = zone.last === bars.length - 1
@@ -835,7 +843,8 @@ export default function ({ registerIndicator, zonedDayIndex, DEFAULT_TIMEZONE, o
         c.stroke()
         if (!today) continue
         c.fillStyle = isDark(rc.theme?.background) ? colour.night : colour.ink
-        c.fillText(`${name}  ${numbers[2].format(bars[i].low)} to ${numbers[2].format(bars[i].high)}`, (right - 6) * rc.dpr, (top - 2) * rc.dpr)
+        const text = `${name}  ${numbers[2].format(bars[i].low)} to ${numbers[2].format(bars[i].high)}`
+        c.fillText(text, zoneNameX(left, c.measureText(text).width / rc.dpr, rc.plotWidth) * rc.dpr, (top - 2) * rc.dpr)
       }
     }
     c.restore()

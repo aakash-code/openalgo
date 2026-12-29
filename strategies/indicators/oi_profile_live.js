@@ -146,27 +146,39 @@ export { maxPainStrike }
 // A label's height with its backing, in CSS pixels.
 const LABEL_PX = 14
 
-/** The y of each wall strike's row on screen. */
-export function wallYs(rows, walls) {
-  const out = []
-  for (const k of [walls?.support, walls?.resistance]) {
-    const row = k == null ? null : rows.find((r) => r.strike === k)
-    if (row) out.push(row.y)
+const touching = (a, b) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h
+
+/**
+ * `box` moved left until it touches none of `taken`. Left, because the bars and
+ * the price axis are on the right.
+ */
+export function clearOf(box, taken) {
+  let at = box
+  for (let hit = at; hit; ) {
+    hit = taken.find((t) => touching(at, t))
+    if (hit) at = { ...at, x: hit.x - at.w - 6 }
   }
-  return out
+  return at
 }
 
 /**
- * Where max pain's label goes: 'above' its line, or 'below' when a wall's
- * label (which hangs below the wall's line) fills the space above, or
- * 'beside' the wall labels when both are taken (support and resistance one
- * strike either side, as on NIFTY 23-Nov-2026: S 25300, max pain 25350,
- * R 25400). Not moved when max pain is itself a wall.
+ * Where the support, resistance and max pain labels go. `wants` are { y, w, above }
+ * in order of importance, `above` for the side of the line tried first; `left` and
+ * `right` are the ends of the levels' lines. A label takes its side of its own line,
+ * else the other side, else moves left past whatever is in the way. It never covers
+ * another label or another level's line: on expiry day all three can be one strike.
  */
-export function maxPainLabelPlace(y, wallY) {
-  const blocked = (top) => wallY.some((w) => w !== y && w + 2 < top + LABEL_PX && w + 2 + LABEL_PX > top)
-  if (wallY.includes(y) || !blocked(y - 2 - LABEL_PX)) return 'above'
-  return blocked(y + 2) ? 'beside' : 'below'
+export function placeLabels(wants, left, right) {
+  const placed = []
+  for (const { y, w, above } of wants) {
+    const box = (top) => ({ x: Math.min(left, right - w), y: top, w, h: LABEL_PX - 2 })
+    const lines = wants.filter((o) => o.y !== y).map((o) => ({ x: left, y: o.y - 1, w: right - left, h: 2 }))
+    const taken = [...placed, ...lines]
+    const sides = [box(y - LABEL_PX), box(y + 2)]
+    if (!above) sides.reverse()
+    placed.push(sides.find((b) => !taken.some((t) => touching(b, t))) ?? clearOf(sides[0], taken))
+  }
+  return placed
 }
 
 /**
@@ -586,16 +598,16 @@ export function keepLatestClear(rc, px) {
 }
 
 // A label drawn over bars or stripes, on a backing so it reads.
-function labelOnBacking(c, text, x, y, dpr, baseline) {
+function labelOnBacking(c, text, x, top, dpr) {
   const w = c.measureText(text).width / dpr
   const h = 12
-  const top = baseline === 'bottom' ? y - h : y
   c.save()
   c.globalAlpha = 0.75
   c.fillStyle = TOOLTIP_BG
   c.fillRect((x - 2) * dpr, top * dpr, (w + 4) * dpr, h * dpr)
   c.restore()
-  c.fillText(text, x * dpr, y * dpr)
+  c.textBaseline = 'top'
+  c.fillText(text, x * dpr, top * dpr)
 }
 
 export function rightEdgeHeld(canvas, rc, except) {
@@ -1227,6 +1239,28 @@ export default function ({ registerIndicator, nulls, subscribeQuotes }) {
             }
           }
 
+          // The levels this pane shows, and where their names go.
+          const bold = `bold ${10 * dpr}px ui-sans-serif, system-ui, sans-serif`
+          const plain = `${10 * dpr}px ui-sans-serif, system-ui, sans-serif`
+          const levels = [
+            ...(settings.walls === false ? [] : [
+              { strike: state.walls.support, name: 'Support', color: scheme.pe, font: bold, above: false },
+              { strike: state.walls.resistance, name: 'Resistance', color: scheme.ce, font: bold, above: false },
+            ]),
+            // With expiries combined, say which one max pain is for: it is the
+            // nearest expiry's, not the summed bars'.
+            ...(settings.maxPain === false ? [] : [
+              { strike: state.maxPain, name: 'Max Pain', note: state.nearestPrefix ? ` (${state.nearestExpiry})` : '', color: MAX_PAIN_COLOR, font: plain, above: true, dashed: true },
+            ]),
+          ].flatMap((l) => {
+            const row = l.strike == null ? null : rows.find((r) => r.strike === l.strike)
+            if (!row) return []
+            const text = `${l.name} ${l.strike}${l.note ?? ''}`
+            canvasCtx.font = l.font
+            return [{ ...l, y: row.y, text, w: canvasCtx.measureText(text).width / dpr + 4 }]
+          })
+          const levelBoxes = placeLabels(levels, left, rightEdge)
+
           // The amounts, largest first; one that would print over another is left out.
           if (freshLabels.length) {
             freshLabels.sort((a, b) => Math.abs(b.by) - Math.abs(a.by))
@@ -1240,7 +1274,7 @@ export default function ({ registerIndicator, nulls, subscribeQuotes }) {
               drawn.push(l.y)
               const text = `${l.by > 0 ? '+' : ''}${formatLakh(l.by)}`
               const w = canvasCtx.measureText(text).width / dpr + 8
-              const x = l.x - w - 4
+              const { x } = clearOf({ x: l.x - w - 4, y: l.y - 7, w, h: 14 }, levelBoxes)
               canvasCtx.fillStyle = FRESH_COLOR
               canvasCtx.beginPath()
               canvasCtx.roundRect(x * dpr, (l.y - 7) * dpr, w * dpr, 14 * dpr, 3 * dpr)
@@ -1273,80 +1307,26 @@ export default function ({ registerIndicator, nulls, subscribeQuotes }) {
             }
           }
 
-          // Max pain: where the most option value expires worthless. Taken
-          // over the whole chain and cached with it, so panning and zooming
-          // cost nothing and never move the line. Across every column, since
-          // it belongs to the strike rather than to either view of it.
-          if (settings.maxPain !== false) {
-            const strike = state.maxPain
-            const row = rows.find((r) => r.strike === strike)
-            if (row) {
-              canvasCtx.globalAlpha = 0.9
-              canvasCtx.strokeStyle = MAX_PAIN_COLOR
-              canvasCtx.lineWidth = Math.max(1, dpr)
-              canvasCtx.setLineDash([5 * dpr, 3 * dpr])
-              canvasCtx.beginPath()
-              canvasCtx.moveTo(left * dpr, row.y * dpr)
-              canvasCtx.lineTo(rightEdge * dpr, row.y * dpr)
-              canvasCtx.stroke()
-              canvasCtx.setLineDash([])
-              canvasCtx.fillStyle = MAX_PAIN_COLOR
-              canvasCtx.font = `${10 * dpr}px ui-sans-serif, system-ui, sans-serif`
-              // Above its line, unless a wall's label (drawn below the wall's
-              // line) sits in that space: on NIFTY 23-Nov-2026 max pain at
-              // 25350 printed under "Resistance 25400" one strike above.
-              const place = maxPainLabelPlace(row.y, settings.walls === false ? [] : wallYs(rows, state.walls))
-              let x = left
-              if (place === 'beside') {
-                // Past the wider of the two wall labels, in their bold font.
-                canvasCtx.font = `bold ${10 * dpr}px ui-sans-serif, system-ui, sans-serif`
-                const wide = [state.walls.support, state.walls.resistance]
-                  .map((k, i) => (k == null ? 0 : canvasCtx.measureText(`${i ? 'Resistance' : 'Support'} ${k}`).width / dpr))
-                x = left + Math.max(0, ...wide) + 14
-                canvasCtx.font = `${10 * dpr}px ui-sans-serif, system-ui, sans-serif`
-              }
-              const below = place === 'below'
-              canvasCtx.textBaseline = below ? 'top' : 'bottom'
-              labelOnBacking(
-                canvasCtx,
-                // With expiries combined, say which one it is for: it is the
-                // nearest expiry's, not the summed bars'.
-                state.nearestPrefix
-                  ? `Max Pain ${strike} (${state.nearestExpiry})`
-                  : `Max Pain ${strike}`,
-                x,
-                below ? row.y + 2 : row.y - 2,
-                dpr,
-                below ? 'top' : 'bottom'
-              )
-            }
+          // Support and resistance in the colours of the side holding them, and
+          // max pain: where the most option value expires worthless, taken over the
+          // whole chain and cached with it. Max pain's dashes go last, so they show
+          // on a wall at the same strike. Lines first, so none crosses a name.
+          for (const l of levels) {
+            canvasCtx.globalAlpha = 0.95
+            canvasCtx.strokeStyle = l.color
+            canvasCtx.lineWidth = l.dashed ? Math.max(1, dpr) : Math.max(1.5, 1.5 * dpr)
+            canvasCtx.setLineDash(l.dashed ? [5 * dpr, 3 * dpr] : [])
+            canvasCtx.beginPath()
+            canvasCtx.moveTo(left * dpr, l.y * dpr)
+            canvasCtx.lineTo(rightEdge * dpr, l.y * dpr)
+            canvasCtx.stroke()
           }
-
-          // Support and resistance walls, on their strikes' rows, in the
-          // colours of the side holding them.
-          if (settings.walls !== false) {
-            const scheme = COLOR_SCHEMES[settings.colors] ?? COLOR_SCHEMES['calls-red']
-            const marks = [
-              { strike: state.walls.support, label: 'Support', color: scheme.pe },
-              { strike: state.walls.resistance, label: 'Resistance', color: scheme.ce },
-            ]
-            for (const m of marks) {
-              if (m.strike == null) continue
-              const row = rows.find((r) => r.strike === m.strike)
-              if (!row) continue
-              canvasCtx.globalAlpha = 0.95
-              canvasCtx.strokeStyle = m.color
-              canvasCtx.lineWidth = Math.max(1.5, 1.5 * dpr)
-              canvasCtx.beginPath()
-              canvasCtx.moveTo(left * dpr, row.y * dpr)
-              canvasCtx.lineTo(rightEdge * dpr, row.y * dpr)
-              canvasCtx.stroke()
-              canvasCtx.fillStyle = m.color
-              canvasCtx.font = `bold ${10 * dpr}px ui-sans-serif, system-ui, sans-serif`
-              canvasCtx.textBaseline = 'top'
-              labelOnBacking(canvasCtx, `${m.label} ${m.strike}`, left, row.y + 2, dpr, 'top')
-            }
-          }
+          canvasCtx.setLineDash([])
+          levels.forEach((l, i) => {
+            canvasCtx.font = l.font
+            canvasCtx.fillStyle = l.color
+            labelOnBacking(canvasCtx, l.text, levelBoxes[i].x + 2, levelBoxes[i].y, dpr)
+          })
 
           // The hovered strike, named. `rc.hoverId` is the chart's own pick,
           // so this appears and disappears with the pointer without the
