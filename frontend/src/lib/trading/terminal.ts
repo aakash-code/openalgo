@@ -2689,7 +2689,10 @@ export class TradingTerminal {
         : { interval: this.interval }
     )
     // Trading hours for the axis past the last bar and the bottom bar's status.
-    applySessionHours(this.chart, this.sym?.exchange ?? '', this.apiKey)
+    // A combination takes its leg's: with none, the space after the close counted
+    // every minute of the night, and a linked chart scrolled there left this one
+    // hundreds of empty bars away from its candles.
+    applySessionHours(this.chart, this.sym ? this.hoursExchange() : '', this.apiKey)
     this.offBranding = this.chart.on('branding:changed', () => {
       this.cb.onBrandingChange?.(this.brandingLink())
     })

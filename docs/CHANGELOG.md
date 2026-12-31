@@ -172,6 +172,9 @@ fix, live in [docs/releases](releases/).
 
 - **Scrolling back no longer sticks** where one of the two options had no candles,
   and a chart with nothing older stops asking the server for it.
+- **A spread chart linked to another chart keeps its candles in view.** It had no
+  market calendar, so space shown past the close counted every minute of the night
+  and the spread was scrolled away from its candles, leaving an empty chart.
 - **Live prices reach a spread chart until the options market closes.** It
   followed the cash market's hours and took no tick after 15:30.
 - **Upstox: prices keep up with hundreds of contracts.** Each price searched the
