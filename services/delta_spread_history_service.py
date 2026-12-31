@@ -310,7 +310,12 @@ def replay(pair: dict, series: dict[str, list[tuple[int, float]]], lotsize: int)
     best = max(points, key=lambda p: p["pnl"])
     worst = min(points, key=lambda p: p["pnl"])
     cost = _round_trip_charges(
-        pair, end, short_close=series[short][-1][1], hedge_close=last_hedge or 0.0, lotsize=lotsize
+        pair,
+        opened=_ist_day(points[0]["t"]),
+        closed=_ist_day(end["t"]),
+        short_close=series[short][-1][1],
+        hedge_close=last_hedge or 0.0,
+        lotsize=lotsize,
     )
     return {
         "points": points,
@@ -325,24 +330,42 @@ def replay(pair: dict, series: dict[str, list[tuple[int, float]]], lotsize: int)
     }
 
 
+def _ist_day(epoch: int) -> date:
+    return datetime.fromtimestamp(epoch, IST).date()
+
+
 def _round_trip_charges(
-    pair: dict, end: dict, short_close: float, hedge_close: float, lotsize: int
+    pair: dict,
+    *,
+    opened: date,
+    closed: date,
+    short_close: float,
+    hedge_close: float,
+    lotsize: int,
 ) -> float:
+    """What the four fills are charged, each at the rates of its own day."""
     from sandbox.charges import classify_segment, compute_charges
 
     exchange = "BFO" if pair["short"]["symbol"].startswith(("SENSEX", "BANKEX")) else "NFO"
     seg = classify_segment(exchange, "NRML", pair["short"]["symbol"])
     fills = (
-        ("SELL", pair["short"]["ltp"]),
-        ("BUY", pair["hedge"]["ltp"]),
-        ("BUY", short_close),
-        ("SELL", hedge_close),
+        ("SELL", pair["short"]["ltp"], pair["short"]["symbol"], opened),
+        ("BUY", pair["hedge"]["ltp"], pair["hedge"]["symbol"], opened),
+        ("BUY", short_close, pair["short"]["symbol"], closed),
+        ("SELL", hedge_close, pair["hedge"]["symbol"], closed),
     )
     total = Decimal("0")
-    for action, px in fills:
+    for action, px, symbol, day in fills:
         value = Decimal(str(round(px * lotsize, 2)))
         total += compute_charges(
-            seg, exchange, action, value, BROKERAGE_PER_ORDER, Decimal("0")
+            seg,
+            exchange,
+            action,
+            value,
+            BROKERAGE_PER_ORDER,
+            Decimal("0"),
+            on=day,
+            symbol=symbol,
         ).total
     return float(round(total, 2))
 
