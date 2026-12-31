@@ -6877,7 +6877,7 @@ export class TradingTerminal {
           ...(this.timeframes &&
           sessionCalendar({
             symbol: '',
-            exchange: this.sym?.exchange || this.exprLegExchange,
+            exchange: this.hoursExchange(),
             interval: this.interval,
           })
             ? {
@@ -6885,7 +6885,7 @@ export class TradingTerminal {
                   this.timeframes!.bucketStart(
                     {
                       symbol: this.sym?.symbol ?? '',
-                      exchange: this.sym?.exchange || this.exprLegExchange,
+                      exchange: this.hoursExchange(),
                       interval: this.interval,
                     },
                     time
@@ -6969,7 +6969,7 @@ export class TradingTerminal {
           ...(this.timeframes &&
           sessionCalendar({
             symbol: '',
-            exchange: this.sym?.exchange || this.exprLegExchange,
+            exchange: this.hoursExchange(),
             interval: this.interval,
           })
             ? {
@@ -6977,7 +6977,7 @@ export class TradingTerminal {
                   this.timeframes!.bucketStart(
                     {
                       symbol: this.sym?.symbol ?? '',
-                      exchange: this.sym?.exchange || this.exprLegExchange,
+                      exchange: this.hoursExchange(),
                       interval: this.interval,
                     },
                     time
@@ -7018,6 +7018,17 @@ export class TradingTerminal {
     })
     this.legSubs = expr.symbols.map((leg) => resolveLeg(leg, this.exprLegExchange))
     for (const leg of this.legSubs) this.ws.subscribe('LTP', leg.symbol, leg.exchange)
+  }
+
+  /**
+   * The exchange whose hours the live candles follow. A combination has none of
+   * its own, so it takes its first leg's: options trade after the cash market
+   * closes, and NSE hours refused every tick of a spread from then on.
+   */
+  private hoursExchange(): string {
+    const leg = this.sym?.synthetic ? this.expr?.symbols[0] : undefined
+    if (leg) return resolveLeg(leg, this.exprLegExchange).exchange
+    return this.sym?.exchange || this.exprLegExchange
   }
 
   /** Which leg of the expression a tick belongs to, or null when it is not ours. */

@@ -1,4 +1,4 @@
-import type { Bar, BarsRequest, DataFeed } from 'openalgo-charts'
+import { type Bar, type BarsRequest, type DataFeed, DataLoadingController } from 'openalgo-charts'
 import { describe, expect, it, vi } from 'vitest'
 import { ExpressionFeed, isChartExpression, resolveLeg } from './expressionFeed'
 
@@ -241,5 +241,55 @@ describe('ExpressionFeed minute wicks for an option spread', () => {
     })
     const minute = requests.find((r) => r.interval === '1m')
     expect(minute).toMatchObject({ from: to - 7 * 86400, to })
+  })
+})
+
+describe('ExpressionFeed paging back through a real loading controller', () => {
+  const DAY = 86_400
+  const spread = 'NFO:NIFTY05JAN2724500CE-NFO:NIFTY05JAN2724900CE'
+
+  /** The short trades from day 10. The hedge misses days 60 to 80 of 100. */
+  function scrolled() {
+    const requests: BarsRequest[] = []
+    const feed: DataFeed = {
+      getBars: async (req) => {
+        requests.push(req)
+        const out: Bar[] = []
+        for (let day = 10; day <= 100; day++) {
+          if (req.symbol.includes('24900') && day >= 60 && day <= 80) continue
+          const time = day * DAY
+          if (time >= req.from! && time <= req.to!) out.push(bar(time, 100))
+        }
+        return out
+      },
+    }
+    const data = new DataLoadingController(new ExpressionFeed(feed, () => 'NFO'), {
+      pageSize: 500,
+      maxEmptyPages: 4,
+    })
+    const load = () =>
+      data.load({ symbol: spread, exchange: '', interval: '1m', from: 93 * DAY, to: 100 * DAY })
+    return { data, load, requests }
+  }
+
+  it('moves past a stretch where one option has no candles', async () => {
+    const { data, load } = scrolled()
+    await load()
+    for (let i = 0; i < 6; i++) await data.loadMore()
+    expect(data.getState().historyError).toBeUndefined()
+    expect(data.bars()[0].time).toBeLessThan(60 * DAY)
+  })
+
+  it('stops asking the server once there is nothing older, and starts again on a new load', async () => {
+    const { data, load, requests } = scrolled()
+    await load()
+    for (let i = 0; i < 20; i++) await data.loadMore()
+    expect(data.bars()[0].time).toBe(10 * DAY)
+    const asked = requests.length
+    for (let i = 0; i < 20; i++) await data.loadMore()
+    expect(requests).toHaveLength(asked)
+    await load()
+    await data.loadMore()
+    expect(data.bars()[0].time).toBeLessThan(93 * DAY)
   })
 })

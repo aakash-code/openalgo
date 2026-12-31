@@ -62,6 +62,21 @@ function isComputed(req: BarsRequest): boolean {
 }
 
 /**
+ * Older pages in a row with no shared candle before a combination is taken to
+ * have no more history: the number the loading controller tries per scroll.
+ */
+const MAX_EMPTY_PAGES = 4
+
+/**
+ * Whether this request pages back from the oldest bar loaded. The loading
+ * controller sends `before` on those requests alone, though `getBars` does not
+ * declare it.
+ */
+function isOlderPage(req: BarsRequest): boolean {
+  return 'before' in req
+}
+
+/**
  * A history feed that also answers for an expression symbol.
  *
  * `NIFTY22SEP2623200CE+NIFTY22SEP2623200PE` is not an instrument the history
@@ -77,6 +92,8 @@ export class ExpressionFeed implements DataFeed {
   legBars: Record<string, readonly Bar[]> = {}
   private readonly inner: DataFeed
   private readonly defaultExchange: () => string
+  /** Empty older pages in a row per chart, and where the last one ended, so a scroll past the first candle stops asking. */
+  private readonly emptyPages = new Map<string, { count: number; to: number }>()
 
   constructor(inner: DataFeed, defaultExchange: () => string) {
     this.inner = inner
@@ -89,27 +106,41 @@ export class ExpressionFeed implements DataFeed {
     // The pane's exchange. A folded request carries none of its own, by the
     // rule above, so this is the only source for a leg written without one.
     const fallback = this.defaultExchange()
+    const older = isOlderPage(req)
+    const chart = `${req.symbol}|${req.interval}`
+    const to = req.to ?? 0
+    const last = this.emptyPages.get(chart)
+    // Paging only ever steps back, so a later window is a chart loaded again.
+    const emptied = last && to < last.to ? last.count : 0
+    if (older && emptied >= MAX_EMPTY_PAGES) return []
     // The first failure wins: a combination missing a leg is not a chart with
     // a gap, it is no chart at all.
     const loaded = await Promise.all(
       expr.symbols.map(async (leg) => {
         const bars = await this.inner.getBars({ ...req, ...resolveLeg(leg, fallback) })
-        if (!bars.length) throw new Error(`no bars for ${leg}`)
+        // On an older page a leg can simply not have traded, or not been listed.
+        // An error there keeps the controller asking for that same window, and
+        // the chart never moves past it; an empty page lets it step further back.
+        if (!bars.length && !older) throw new Error(`no bars for ${leg}`)
         return [leg, bars] as const
       })
     )
     const legs: Record<string, readonly Bar[]> = Object.fromEntries(loaded)
-    this.legBars = legs
+    if (!older) this.legBars = legs
     // Combined leg activity uses each distinct leg once, independent of price
     // signs and coefficients. Price-only live quotes add no invented quantity.
     const bars = evaluateExpression(expr, legs, { volume: 'sum' })
+    if (older) {
+      this.emptyPages.set(chart, { count: bars.length ? 0 : emptied + 1, to })
+      return bars
+    }
     return isOptionSpread(req.symbol) ? this.withMinuteWicks(expr, req, bars, fallback) : bars
   }
 
   /**
    * A Delta Spreads chart above one minute takes its wicks from the legs'
    * minutes (see `addMinuteWicks`). Only the last week, as much as a one-minute
-   * chart loads, so the extra fetch is bounded; older bars keep their bodies.
+   * chart loads, so the extra fetch is bounded; older pages keep their bodies.
    */
   private async withMinuteWicks(
     expr: SymbolExpression,

@@ -168,6 +168,23 @@ fix, live in [docs/releases](releases/).
 
 ## [Unreleased]
 
+### Delta Spreads charts: scrolling back and the live candle (this fork)
+
+- **Scrolling back no longer sticks** where one of the two options had no candles,
+  and a chart with nothing older stops asking the server for it.
+- **Live prices reach a spread chart until the options market closes.** It
+  followed the cash market's hours and took no tick after 15:30.
+- **Upstox: prices keep up with hundreds of contracts.** Each price searched the
+  whole list of contracts followed, and the feed fell behind and was dropped.
+- **A contract that has not traded** is no longer sent on as an empty price, and
+  is logged once instead of on every update.
+- Older pages of a spread chart above one minute draw candle bodies without wicks.
+
+### Delta Spreads: a past day shows plain profit (this fork)
+
+- **Past day no longer takes charges off.** Each spread shows the profit or loss of
+  one lot from its prices alone, before brokerage and taxes.
+
 ### Sandbox: broker margin with the new fill rules (this fork)
 
 - **A derivative order is priced by the broker once, when it is placed.** The fill
@@ -175,9 +192,8 @@ fix, live in [docs/releases](releases/).
   quantity scales it.
 - **An order that only closes a position blocks no margin**, and an order that
   reverses one is priced without the position it closes.
-- **Delta Spreads and the Practice Simulator charge each fill at the rates of its
-  own day** (the Simulator at today's), as Sandbox does since BSE's January 2027
-  rates.
+- **The Practice Simulator charges each fill at today's rates**, as Sandbox does
+  since BSE's January 2027 rates.
 
 ### Firstock: symbols missing from the master contract
 

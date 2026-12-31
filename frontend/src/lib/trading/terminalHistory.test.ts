@@ -17,6 +17,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { quietVolumeStyle } from './chartTheme'
 import { CHART_TYPES } from './chartTypes'
 import { applyTimeframeToAll, withTimeframe } from './indicatorTimeframe'
+import * as sessionHours from './sessionHours'
 import { type SymbolView, TradingTerminal } from './terminal'
 import { WorkspaceReplayCoordinator } from './workspaceReplay'
 
@@ -75,6 +76,7 @@ type TerminalState = {
   expr: SymbolExpression | null
   exprFeed: { legBars: Record<string, readonly Bar[]> } | null
   exprLegExchange: string
+  timeframes: unknown
   legLtp: Map<string, number>
   replayPicking: boolean
   commitReplayPick(): void
@@ -1432,6 +1434,33 @@ describe('a combination stays live', () => {
     tick({ symbol: 'NIFTY29SEP26FUT', exchange: 'NFO', ltp: 23000, timeSec: T + 30 })
     expect(pushBar).toHaveBeenCalledTimes(2)
     expect(state.rawBars.at(-1)).toMatchObject({ time: T, close: 306 })
+  })
+
+  it('follows the hours of the options it is made of, not of the cash market', () => {
+    const { state, tick } = wire()
+    // What the pane showed before: a formula written with its exchanges keeps NSE here.
+    state.exprLegExchange = 'NSE'
+    state.sym = { ...state.sym, symbol: 'NFO:CE-NFO:PE' }
+    state.expr = parseExpression('NFO:CE-NFO:PE')
+    state.exprFeed = { legBars: { 'NFO:CE': [leg(T, 100)], 'NFO:PE': [leg(T, 40)] } }
+    const asked: string[] = []
+    vi.spyOn(sessionHours, 'sessionCalendar').mockImplementation((request) => {
+      asked.push(request.exchange)
+      return {} as ReturnType<typeof sessionHours.sessionCalendar>
+    })
+    state.timeframes = {
+      bucketStart: (request: { exchange: string }, time: number) => {
+        // The cash market has closed and the options have not.
+        if (request.exchange !== 'NFO') throw new Error('This tick is outside the exchange session')
+        return Math.floor(time / 60) * 60
+      },
+      destroy() {},
+    }
+    state.rawBars = [leg(T, 60)]
+    state.connectExpressionLive(state.expr)
+    tick({ symbol: 'CE', exchange: 'NFO', ltp: 105, timeSec: T + 65 })
+    expect(asked).toEqual(['NFO'])
+    expect(state.rawBars.at(-1)).toMatchObject({ time: T + 60, close: 65 })
   })
 
   it('preserves reconciled combined volume when a price-only leg quote arrives', () => {
