@@ -325,7 +325,7 @@ function PickCard({
         {fmt(l.strike, 0)} {pair.side}
       </span>
       <span
-        className={cn('text-right', !l.in_band && 'text-amber-600')}
+        className={cn('text-right', !l.in_band && 'text-warning')}
         title={l.in_band ? 'Delta' : 'Delta outside the target band'}
       >
         {l.delta.toFixed(2)}

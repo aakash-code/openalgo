@@ -5,9 +5,11 @@ Serves the pre-built React app for migrated routes.
 
 import mimetypes
 import os
+import re
 from pathlib import Path
 
 from flask import Blueprint, abort, request, send_file, send_from_directory
+from flask.typing import ResponseReturnValue
 
 react_bp = Blueprint("react", __name__)
 
@@ -26,6 +28,7 @@ react_bp = Blueprint("react", __name__)
 # emits brotli gets it served without a code change. Missing variants always
 # fall back to the raw asset.
 _PRECOMPRESSED_ENCODINGS = ((".br", "br"), (".gz", "gzip"))
+_CONNECTOR_NAME = re.compile(r"\A[a-z][a-z0-9_]{1,31}\Z")
 
 
 def _accepts_encoding(header: str, encoding: str) -> bool:
@@ -279,6 +282,12 @@ def react_playground():
 
 
 # Charting terminal (line-based chart trading, powered by openalgo-charts)
+@react_bp.route("/charts", strict_slashes=False)
+def react_charts():
+    return serve_react_app()
+
+
+# The charting terminal's former address: the app forwards it to /charts.
 @react_bp.route("/trading", strict_slashes=False)
 def react_trading():
     return serve_react_app()
@@ -356,18 +365,6 @@ def react_ivchart():
     return serve_react_app()
 
 
-# Vega Analysis: intraday call and put vega around ATM
-@react_bp.route("/vegaanalysis")
-def react_vegaanalysis():
-    return serve_react_app()
-
-
-# Option Simulator: replay a past NIFTY day and practise trades
-@react_bp.route("/simulator")
-def react_simulator():
-    return serve_react_app()
-
-
 # OI Tracker for open interest analysis
 @react_bp.route("/oitracker")
 def react_oitracker():
@@ -423,20 +420,9 @@ def react_oiprofile():
     return serve_react_app()
 
 
-@react_bp.route("/writerflow")
-def react_writerflow():
-    return serve_react_app()
-
-
 # Arbitrage - Futures calendar-spread scanner
 @react_bp.route("/arbitrage")
 def react_arbitrage():
-    return serve_react_app()
-
-
-# Screener - scan a watchlist with any chart indicator
-@react_bp.route("/screener")
-def react_screener():
     return serve_react_app()
 
 
@@ -478,6 +464,34 @@ def react_agent():
 # Error404Tracker reason as /agent above.
 @react_bp.route("/agent/config", strict_slashes=False)
 def react_agent_config():
+    return serve_react_app()
+
+
+# Each section of the agent configuration, so a link to one or a reload opens
+# it. Registered for the same Error404Tracker reason as /agent above.
+@react_bp.route(
+    "/agent/config/<any(models, engines, behaviour, usage, trading, 'chat-apps', connectors, 'web-search', voice, move):section>",
+    strict_slashes=False,
+)
+def react_agent_config_section(section: str):
+    return serve_react_app()
+
+
+# One connector's page: a bundled module by its slug, or one the trader added
+# by its key. Registered for the same Error404Tracker reason as /agent above.
+@react_bp.route("/agent/config/connectors/<any(module, custom):kind>/<name>", strict_slashes=False)
+def react_agent_connector(kind: str, name: str) -> ResponseReturnValue:
+    if not _CONNECTOR_NAME.match(name):
+        abort(404)
+    return serve_react_app()
+
+
+# A bot's automations: the built-in bot's, or one bot's by its id. Registered
+# for the same Error404Tracker reason as /agent above.
+@react_bp.route("/agent/automations", strict_slashes=False)
+@react_bp.route("/agent/automations/<any(builtin):bot>", strict_slashes=False)
+@react_bp.route("/agent/automations/<int:bot>", strict_slashes=False)
+def react_agent_automations(bot: str | int | None = None) -> ResponseReturnValue:
     return serve_react_app()
 
 
@@ -543,6 +557,11 @@ def react_websocket_test_30():
 
 @react_bp.route("/websocket/test/50")
 def react_websocket_test_50():
+    return serve_react_app()
+
+
+@react_bp.route("/websocket/test/200")
+def react_websocket_test_200():
     return serve_react_app()
 
 

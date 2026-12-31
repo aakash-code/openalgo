@@ -351,7 +351,8 @@ def charges_for(action: str, price: float, quantity: int) -> dict:
     if not enabled:
         return {"total": 0.0, "enabled": False}
     value = Decimal(str(price)) * quantity
-    c = compute_charges("fno_options", EXCHANGE, action, value, flat, percent)
+    today = datetime.now(ZoneInfo("Asia/Kolkata")).date()
+    c = compute_charges("fno_options", EXCHANGE, action, value, flat, percent, on=today)
     return {"total": float(c.total), "enabled": True}
 
 

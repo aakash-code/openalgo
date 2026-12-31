@@ -3,6 +3,7 @@ import importlib
 from typing import Any
 
 from database.auth_db import get_auth_token_broker
+from database.sandbox_types import quantity_announced
 from database.settings_db import get_analyze_mode
 from events import (
     AnalyzerErrorEvent,
@@ -188,7 +189,7 @@ def place_smart_order_with_auth(
                 symbol=order_data.get("symbol", ""),
                 exchange=order_data.get("exchange", ""),
                 action=order_data.get("action", ""),
-                quantity=int(order_data.get("quantity", 0)),
+                quantity=quantity_announced(order_data.get("quantity", 0)),
                 pricetype=order_data.get("pricetype", ""),
                 product=order_data.get("product", ""),
                 orderid=response_data.get("orderid", ""),
@@ -340,10 +341,11 @@ def place_smart_order(
     # Case 1: API-based authentication
     if api_key and not (auth_token and broker):
         # Check if order should be routed to Action Center (semi-auto mode)
-        from services.order_router_service import queue_order, should_route_to_pending
+        from services.order_router_service import hold_for_approval
 
-        if should_route_to_pending(api_key, "smartorder"):
-            return queue_order(api_key, original_data, "smartorder")
+        held = hold_for_approval(api_key, original_data, "smartorder")
+        if held is not None:
+            return held
 
         AUTH_TOKEN, broker_name = get_auth_token_broker(api_key)
         if AUTH_TOKEN is None:

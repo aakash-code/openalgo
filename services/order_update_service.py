@@ -76,6 +76,10 @@ _BROKER_FACTORIES: dict[str, tuple[str, str]] = {
         "broker.tradesmart.streaming.tradesmart_order_adapter",
         "create_tradesmart_order_adapter",
     ),
+    "firstock": (
+        "broker.firstock.streaming.firstock_order_adapter",
+        "create_firstock_order_adapter",
+    ),
     "pocketful": (
         "broker.pocketful.streaming.pocketful_order_adapter",
         "create_pocketful_order_adapter",
@@ -91,6 +95,10 @@ _BROKER_FACTORIES: dict[str, tuple[str, str]] = {
     "sahi": (
         "broker.sahi.streaming.sahi_order_adapter",
         "create_sahi_order_adapter",
+    ),
+    "rmoney": (
+        "broker.rmoney.streaming.rmoney_order_adapter",
+        "create_rmoney_order_adapter",
     ),
 }
 

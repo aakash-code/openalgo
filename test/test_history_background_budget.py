@@ -19,7 +19,7 @@ import services.history_service as hs
 
 
 @pytest.fixture
-def clock(monkeypatch):
+def clock(monkeypatch, module_sleep):
     now = [1000.0]
     slept = []
 
@@ -28,7 +28,7 @@ def clock(monkeypatch):
         now[0] += s
 
     monkeypatch.setattr(hs.time, "monotonic", lambda: now[0])
-    monkeypatch.setattr(hs.time, "sleep", sleep)
+    module_sleep(hs, sleep)
     monkeypatch.setattr(hs, "_background_starts", hs.deque())
     monkeypatch.setattr(hs, "_next_history_slot", 0.0)
     return types.SimpleNamespace(now=now, slept=slept)

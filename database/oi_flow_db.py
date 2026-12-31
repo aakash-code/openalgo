@@ -22,9 +22,13 @@ from collections import defaultdict
 from collections.abc import Callable
 from contextlib import contextmanager
 from datetime import date, datetime, timedelta
+from typing import TYPE_CHECKING
 
 from utils import real_threading
 from utils.logging import get_logger
+
+if TYPE_CHECKING:
+    import pandas as pd
 
 logger = get_logger(__name__)
 
@@ -480,6 +484,37 @@ def load_day(
                 pause()
     out = drop_bridged_fills(out)
     return out if full_chain else near_money(out, window_strikes())
+
+
+def load_open_interest(underlying: str, expiry: str, trade_date: date) -> pd.DataFrame:
+    """A day's open interest as a frame: sample_time, strike, side, symbol, oi, spot.
+
+    Every strike held, oldest first. A history fill with a live reading of the same
+    contract within FILL_BRIDGE_MINUTES on both sides is left out, as in
+    drop_bridged_fills.
+    """
+    where = _day_filter(underlying, expiry, trade_date)
+    with get_connection() as conn:
+        return conn.execute(
+            f"""
+            WITH day AS (
+                SELECT sample_time, strike, side, symbol, oi, spot,
+                       source = 'backfill' AS filled,
+                       CASE WHEN source <> 'backfill' THEN sample_time END AS live
+                FROM oi_flow_samples WHERE {where}
+            ), around AS (
+                SELECT *,
+                       max(live) OVER (PARTITION BY symbol ORDER BY sample_time) AS was,
+                       min(live) OVER (PARTITION BY symbol ORDER BY sample_time
+                                       ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING) AS next
+                FROM day
+            )
+            SELECT sample_time, strike, side, symbol, oi, spot FROM around
+            WHERE NOT (filled AND was IS NOT NULL AND next IS NOT NULL
+                       AND next - was <= INTERVAL {FILL_BRIDGE_MINUTES} MINUTE)
+            ORDER BY sample_time
+            """
+        ).df()
 
 
 # A minute holding fewer contracts than this share of the day's typical minute

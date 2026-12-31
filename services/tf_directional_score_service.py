@@ -31,7 +31,7 @@ from datetime import UTC, date, datetime
 
 from cachetools import TTLCache
 
-from services.history_service import get_history
+from services.tf_today_candles import today_candles
 from utils.logging import get_logger
 
 logger = get_logger(__name__)
@@ -90,24 +90,13 @@ def _compute_directional_score(
     candles so far, or the fetch failed)."""
     today_str = date.today().strftime("%Y-%m-%d")
     try:
-        success, data, _status = get_history(
-            symbol=symbol,
-            exchange=exchange,
-            interval="5m",
-            start_date=today_str,
-            end_date=today_str,
-            auth_token=auth_token,
-            broker=broker,
-            source="api",
-            # A cache fill on its own thread: chart loads go first.
-            background=True,
-        )
+        rows = today_candles(symbol, exchange, auth_token, broker)
     except Exception as e:
         logger.debug(f"tf_directional_score_service: history fetch failed for {symbol}: {e}")
         return None
-    if not success:
+    if rows is None:
         return None
-    rows = [r for r in (data.get("data") or []) if _row_date(r) == today_str]
+    rows = [r for r in rows if _row_date(r) == today_str]
     if len(rows) < 2:
         return None
 

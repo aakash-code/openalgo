@@ -157,6 +157,8 @@ def test_a_stale_frame_answers_at_once_and_is_refreshed_once(monkeypatch):
     monkeypatch.setattr(vas, "_fetch_history", fetch)
     vas._LIVE_HISTORY.clear()
     vas._LIVE_HISTORY[key] = (vas.time.monotonic() - vas.LIVE_HISTORY_TTL - 1, old)
+    # Its quotes have joined it to now, so it has no gap.
+    monkeypatch.setattr(vas, "_unbroken", lambda *a: True)
     try:
         # Three readers while the refresh is still running: all get the old
         # frame without waiting, and only one broker request is made.
@@ -211,6 +213,7 @@ def test_the_warm_up_skips_a_holiday_and_loads_a_trading_day(monkeypatch):
 def test_a_finished_past_day_is_computed_once_and_kept(tmp_path, monkeypatch):
     import services.vega_analysis_service as vas
 
+    monkeypatch.setattr(vas.fno_calendar, "last_days", lambda now: [])  # a session is on
     monkeypatch.setattr(vas, "RESULTS_DIR", str(tmp_path / "vega_results"))
     built = []
 

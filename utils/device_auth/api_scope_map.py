@@ -147,6 +147,7 @@ NOT_FOR_DEVICES: frozenset[tuple[str, str]] = frozenset(
         (f"{_P}/boostmovement", "POST"),
         (f"{_P}/boostsnapshots", "POST"),
         (f"{_P}/nseevents", "POST"),
+        (f"{_P}/deltaspreads", "POST"),
         (f"{_P}/tfjwtkeepalive", "POST"),
         (f"{_P}/tfmarketpulse", "POST"),
         (f"{_P}/tfsectorscope", "POST"),

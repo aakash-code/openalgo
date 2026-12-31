@@ -1,6 +1,6 @@
-# First, before any import registers an exit hook: see the module. Its hook
-# must run after every other one, and atexit runs them in reverse order.
-import utils.exit_after_cleanup  # noqa: F401, I001
+# fork: first, before any import registers an exit hook. Its hook must run after
+# every other one, and atexit runs them in reverse order.
+import utils.exit_after_cleanup  # noqa: F401, I001 (imported for its hook, and it has to be first)
 
 # Load and check environment variables before anything else
 from utils.env_check import load_and_check_env_variables  # Import the environment check function
@@ -54,6 +54,14 @@ from flask_wtf.csrf import CSRFProtect  # Import CSRF protection
 from blueprints.admin import admin_bp  # Import the admin blueprint
 from blueprints.agent import CSRF_EXEMPT_VIEWS as AGENT_CSRF_EXEMPT_VIEWS
 from blueprints.agent import agent_bp  # Import the agent blueprint
+from blueprints.agent_backtests import agent_backtests_bp  # The agent's backtest files
+from blueprints.agent_chat_apps import agent_chat_apps_bp  # Slack and Discord as chat apps
+from blueprints.agent_commands import agent_commands_bp  # Bots run commands
+from blueprints.agent_apps import agent_apps_bp  # Connector views (MCP Apps) in the Agent chat
+from blueprints.agent_media import agent_media_bp  # Connector media in the Agent chat
+from blueprints.agent_transfer import agent_transfer_bp
+from blueprints.agent_usage import agent_usage_bp  # The agent's usage by week
+from blueprints.agent_views import agent_views_bp  # Data and values of Agent chat views
 from blueprints.alert_channels import alert_channels_bp  # Alert channels (/alerts page)
 from blueprints.alerts import alerts_bp  # Import the chart alert log blueprint
 from blueprints.analyzer import analyzer_bp  # Import the analyzer blueprint
@@ -79,8 +87,6 @@ from blueprints.gex import gex_bp  # Import the GEX blueprint
 from blueprints.health import health_bp  # Import the health monitoring blueprint
 from blueprints.historify import historify_bp  # Import the historify blueprint
 from blueprints.ivchart import ivchart_bp  # Import the IV chart blueprint
-from blueprints.vegaanalysis import vegaanalysis_bp  # Import the Vega Analysis blueprint
-from blueprints.simulator import simulator_bp  # Option Simulator (fork)
 from blueprints.ivsmile import ivsmile_bp  # Import the IV Smile blueprint
 from blueprints.latency import latency_bp  # Import the latency blueprint
 from blueprints.leverage import leverage_bp  # Import the leverage blueprint
@@ -90,17 +96,12 @@ from blueprints.master_contract_status import (
     master_contract_status_bp,  # Import the master contract status blueprint
 )
 from blueprints.oiprofile import oiprofile_bp  # Import the OI Profile blueprint
-from blueprints.writer_flow import writer_flow_bp  # Writer Flow: option writers strike by strike
 from blueprints.oitracker import oitracker_bp  # Import the OI tracker blueprint
 from blueprints.openscript import openscript_bp  # Trader authored OpenScript sources
 from blueprints.openscript_runner import openscript_runner_bp  # Runs one saved strategy
 from blueprints.orders import orders_bp
-from blueprints.owner_lock import owner_lock_bp  # fork: owner passcode lock
 from blueprints.platforms import platforms_bp
 from blueprints.playground import playground_bp  # Import the API playground blueprint
-from blueprints.tradefinder_proxy import (
-    tradefinder_proxy_bp,
-)  # Import the tradefinder proxy blueprint
 from blueprints.pnltracker import pnltracker_bp  # Import the pnl tracker blueprint
 from blueprints.postback import postback_bp  # Import broker postback (order updates) blueprint
 from blueprints.python_strategy import initialize_with_app_context as init_python_strategy
@@ -126,6 +127,7 @@ from blueprints.system_permissions import (
 from blueprints.telegram import telegram_bp  # Import the telegram blueprint
 from blueprints.traffic import traffic_bp  # Import the traffic blueprint
 from blueprints.tv_json import tv_json_bp
+from blueprints.updates import updates_bp  # A newer OpenAlgo release, for the header
 from blueprints.vol_surface import vol_surface_bp  # Import the vol surface blueprint
 from blueprints.watchlist import (  # The charting watchlist, and its read for devices
     watchlist_bp,
@@ -150,13 +152,11 @@ from database.flow_db import init_db as ensure_flow_tables_exists
 from database.historify_db import init_database as ensure_historify_tables_exists
 from database.latency_db import init_latency_db as ensure_latency_tables_exists
 from database.leverage_db import init_db as ensure_leverage_tables_exists
-from database.owner_lock_db import init_db as ensure_owner_lock_tables_exists  # fork
 from database.sandbox_db import init_db as ensure_sandbox_tables_exists
 from database.scalping_db import init_db as ensure_scalping_tables_exists
 from database.settings_db import init_db as ensure_settings_tables_exists
 from database.strategy_module_db import init_db as ensure_strategy_module_tables_exists
 from database.symbol import init_db as ensure_master_contract_tables_exists
-from database.telegram_db import get_bot_config
 from database.traffic_db import init_logs_db as ensure_traffic_logs_exists
 from database.user_db import init_db as ensure_user_tables_exists
 from database.watchlist_db import init_db as ensure_watchlist_tables_exists
@@ -166,11 +166,11 @@ from database.whatsapp_db import (
 from extensions import socketio  # Import SocketIO
 from limiter import limiter  # Import the Limiter instance
 from restx_api import api, api_v1_bp
-from restx_api.signals import signals_bp
 from services.broker_keepalive_service import start_broker_keepalive
 from services.telegram_bot_service import telegram_bot_service
 from utils.health_monitor import init_health_monitoring  # Import health monitoring
 from utils.latency_monitor import init_latency_monitoring  # Import latency monitoring
+import fork_features  # fork: its pages, databases and background jobs
 from utils.logging import (  # Import centralized logging
     get_logger,
     highlight_url,
@@ -194,33 +194,11 @@ logger = get_logger(__name__)
 def create_app():
     # Initialize Flask application
     app = Flask(__name__)
-
-    # Behind a trusted reverse proxy (TRUST_PROXY_HEADERS=TRUE), rewrite the WSGI
-    # REMOTE_ADDR from the proxy's X-Forwarded-For so request.remote_addr is the
-    # real client IP. Without this, nginx over a unix socket leaves remote_addr
-    # empty, so flask_limiter's get_remote_address keys every client to one
-    # bucket -- the per-IP login limit becomes global and background bot hits on
-    # the login page lock a real user out on their first try. It also restores
-    # the client IP in log/errors.jsonl (otherwise ""). Gated, so the default
-    # direct install is unchanged and the header stays unspoofable there.
-    from utils.ip_helper import _trust_proxy_headers
-
-    if _trust_proxy_headers():
-        from werkzeug.middleware.proxy_fix import ProxyFix
-
-        # x_for restores the real client IP; x_proto keeps HTTPS redirects and
-        # secure cookies correct. x_host is deliberately NOT trusted -- not every
-        # install's proxy overwrites X-Forwarded-Host, so trusting it would allow
-        # Host-header poisoning.
-        app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1)
+    fork_features.wrap_proxy(app)  # fork
 
     # Initialize SocketIO
     socketio.init_app(app)  # Link SocketIO to the Flask app
-    # fork: a POST for a Socket.IO session that just closed is a 400, not a 500
-    # (python-engineio calls _get_socket outside its try; utils/socketio_closed_session.py).
-    from utils.socketio_closed_session import ClosedSessionGuard
-
-    app.wsgi_app = ClosedSessionGuard(app.wsgi_app)
+    fork_features.wrap_socketio(app)  # fork
 
     # Initialize EventBus subscribers
     from subscribers import register_all as register_event_subscribers
@@ -332,22 +310,20 @@ def create_app():
     # Warming here means the first backtest does not pay it and boot does not
     # block on it.
     from portfolio import warm_analytics
-
     warm_analytics()
 
     # Exempt API endpoints from CSRF protection (they use API key authentication)
     csrf.exempt(api_v1_bp)
-
-    # Signal distribution surface — separate blueprint so subscriber auth never
-    # shares a convention with the owner-only /api/v1 body-apikey surface.
-    app.register_blueprint(signals_bp)
-    csrf.exempt(signals_bp)
+    fork_features.register(app, csrf)  # fork
 
     # Device sign-in (mobile and TV apps): always registered, on or off by the
     # admin's switch on Admin, Device sign-in (stored in the database, read when
     # used), independent of MCP_HTTP_ENABLED. See docs/prd/device-auth.md.
     from utils.device_auth.startup import init_device_auth
     init_device_auth(app, csrf, api_v1_bp)
+
+    from services.agent.routine_keys import install as install_routine_keys
+    install_routine_keys(api_v1_bp, app)
 
     # Initialize security middleware before traffic logging
     init_security_middleware(app)
@@ -384,7 +360,6 @@ def create_app():
     app.register_blueprint(openscript_runner_bp)  # Register the OpenScript strategy runner
     app.register_blueprint(pnltracker_bp)  # Register PnL tracker blueprint
     app.register_blueprint(python_strategy_bp)  # Register Python strategy blueprint
-    app.register_blueprint(owner_lock_bp)  # fork: owner passcode lock
     app.register_blueprint(telegram_bp)  # Register Telegram blueprint
     app.register_blueprint(whatsapp_bp)  # Register WhatsApp blueprint
     app.register_blueprint(security_bp)  # Register Security blueprint
@@ -394,13 +369,12 @@ def create_app():
     app.register_blueprint(admin_bp)  # Register Admin blueprint
     app.register_blueprint(historify_bp)  # Register Historify blueprint
     app.register_blueprint(ivchart_bp)  # Register IV chart blueprint
-    app.register_blueprint(vegaanalysis_bp)  # Register Vega Analysis blueprint
-    app.register_blueprint(simulator_bp)  # Option Simulator (fork)
     app.register_blueprint(scalping_bp)  # Register Scalping terminal blueprint
     app.register_blueprint(watchlist_bp)  # Register charting watchlist blueprint
     app.register_blueprint(watchlist_device_bp)  # Devices read the watchlists (read:charts)
     app.register_blueprint(alerts_bp)  # Register chart alert log blueprint
     app.register_blueprint(alert_channels_bp)  # Register alert channels (/alerts page)
+    app.register_blueprint(updates_bp)  # A newer OpenAlgo release, for the header
     app.register_blueprint(oitracker_bp)  # Register OI tracker blueprint
     app.register_blueprint(gamma_density_bp)  # Register Gamma Density blueprint
     app.register_blueprint(straddle_bp)  # Register straddle chart blueprint
@@ -411,11 +385,17 @@ def create_app():
     app.register_blueprint(strike_profile_bp)  # Register Strike Profile blueprint
     app.register_blueprint(ivsmile_bp)  # Register IV Smile blueprint
     app.register_blueprint(oiprofile_bp)  # Register OI Profile blueprint
-    app.register_blueprint(writer_flow_bp)  # Register Writer Flow blueprint
-    app.register_blueprint(tradefinder_proxy_bp)  # Register tradefinder proxy blueprint
     app.register_blueprint(arbitrage_bp)  # Register Arbitrage blueprint
     app.register_blueprint(flow_bp)  # Register Flow blueprint
     app.register_blueprint(agent_bp)  # Register Agent blueprint
+    app.register_blueprint(agent_commands_bp)  # Bots run commands
+    app.register_blueprint(agent_apps_bp)  # Connector views (MCP Apps) in the Agent chat
+    app.register_blueprint(agent_media_bp)  # Connector media in the Agent chat
+    app.register_blueprint(agent_transfer_bp)
+    app.register_blueprint(agent_views_bp)  # Data and values of Agent chat views
+    app.register_blueprint(agent_backtests_bp)  # The agent's backtest files
+    app.register_blueprint(agent_usage_bp)  # The agent's usage by week
+    app.register_blueprint(agent_chat_apps_bp)  # Slack and Discord as chat apps
     app.register_blueprint(broker_credentials_bp)  # Register Broker credentials blueprint
     app.register_blueprint(broker_config_bp)  # Broker Configuration and Select Broker
     app.register_blueprint(system_permissions_bp)  # Register System permissions blueprint
@@ -493,14 +473,17 @@ def create_app():
         # Boot warnings for non-default security postures so an admin
         # who flipped these months ago and forgot is reminded on every
         # restart (security review finding L-3).
-        if os.getenv("MCP_OAUTH_WRITE_SCOPE_ENABLED", "True").lower() == "true":
+        from utils.mcp_oauth_policy import approval_required, order_placement_allowed
+
+        if order_placement_allowed():
             logger.warning(
-                "[MCP] write:orders scope is ENABLED — MCP clients can place real orders."
+                "[MCP] Order placement is ON: connected AI clients can place, modify "
+                "and cancel real orders. Turn it off under Admin > Remote MCP."
             )
-        if os.getenv("MCP_OAUTH_REQUIRE_APPROVAL", "False").lower() != "true":
+        if not approval_required():
             logger.warning(
-                "[MCP] DCR auto-approval is ENABLED — any DCR registration "
-                "can immediately complete OAuth without admin review."
+                "[MCP] Approval of new connectors is OFF: any registration can complete "
+                "sign-in without admin review. Turn it on under Admin > Remote MCP."
             )
 
         logger.info("Remote MCP blueprints registered (OAuth + JSON-RPC dispatch + SSE).")
@@ -661,7 +644,9 @@ def create_app():
 
         from utils.url_redaction import redact_url_credentials
 
-        logger.warning(f"CSRF Error on {redact_url_credentials(request.path)}: {error_description}")
+        logger.warning(
+            f"CSRF Error on {redact_url_credentials(request.path)}: {error_description}"
+        )
 
         # Check if it's a CSRF error
         if "CSRF" in error_description or "csrf" in error_description.lower():
@@ -749,7 +734,8 @@ def create_app():
         from utils.url_redaction import redact_url_credentials
 
         logger.warning(
-            f"Rate limit exceeded for {request.remote_addr}: {redact_url_credentials(request.path)}"
+            f"Rate limit exceeded for {request.remote_addr}: "
+            f"{redact_url_credentials(request.path)}"
         )
 
         # For API requests, return JSON response
@@ -831,7 +817,6 @@ def setup_environment(app):
             from database.chart_prefs_db import ensure_chart_prefs_tables_exists
             from database.market_calendar_db import ensure_market_calendar_tables_exists
             from database.qty_freeze_db import ensure_qty_freeze_tables_exists
-            from database.signal_db import init_db as ensure_signal_tables_exists
             from database.strategy_portfolio_db import (
                 ensure_strategy_portfolio_tables_exists,
             )
@@ -846,7 +831,7 @@ def setup_environment(app):
                 ("API Log DB", ensure_api_log_tables_exists),
                 ("Analyzer DB", ensure_analyzer_tables_exists),
                 ("Settings DB", ensure_settings_tables_exists),
-                ("Owner Lock DB", ensure_owner_lock_tables_exists),  # fork
+                *fork_features.databases(),  # fork
                 ("Chartink DB", ensure_chartink_tables_exists),
                 ("Traffic Logs DB", ensure_traffic_logs_exists),
                 ("Latency DB", ensure_latency_tables_exists),
@@ -854,7 +839,6 @@ def setup_environment(app):
                 ("Strategy Module DB", ensure_strategy_module_tables_exists),
                 ("Action Center DB", ensure_action_center_tables_exists),
                 ("Chart Prefs DB", ensure_chart_prefs_tables_exists),
-                ("Signal DB", ensure_signal_tables_exists),
                 ("Market Calendar DB", ensure_market_calendar_tables_exists),
                 ("Qty Freeze DB", ensure_qty_freeze_tables_exists),
                 ("Historify DB", ensure_historify_tables_exists),
@@ -983,90 +967,7 @@ def setup_environment(app):
             except Exception as e:
                 logger.error(f"Failed to initialize Historify scheduler: {e}")
 
-            # TradeFinder's background work: on or off from the TradeFinder panel
-            # (services.tf_settings), TF_BOOST_SNAPSHOT_ENABLED until first used.
-            try:
-                from services.tf_settings import background_enabled, start_background
-
-                if background_enabled():
-                    start_background()
-                    logger.debug("TF Boost snapshot scheduler initialized")
-            except Exception as e:
-                logger.error(f"Failed to initialize TF Boost snapshot scheduler: {e}")
-
-            # Writer Flow's minute record of option OI and premium. Opt-in: it
-            # spends one broker call per configured underlying per minute.
-            if os.getenv("OI_FLOW_RECORDER_ENABLED", "false").lower() == "true":
-                try:
-                    from services.oi_flow_recorder_service import init_oi_flow_recorder
-
-                    init_oi_flow_recorder()
-                except Exception:
-                    logger.exception("Could not start the OI Flow recorder")
-
-            # The live option book (fork): one feed subscription our own option
-            # tools read from instead of each polling the broker. No-op unless
-            # OI_BOOK_ENABLED is set.
-            try:
-                from services.live_option_book import init_live_option_book
-
-                init_live_option_book()
-            except Exception:
-                logger.exception("Could not start the live option book")
-
-            # Tick-level capture of index + option contracts to the Parquet lake.
-            # Opt-in and heavy: it streams every raw Depth tick for the ATM window
-            # and writes it off the hub on a real thread. The init is a no-op
-            # unless TICKS_RECORDER_ENABLED is set.
-            try:
-                from services.tick_capture_service import init_tick_capture
-
-                init_tick_capture()
-            except Exception:
-                logger.exception("Could not start the tick capture service")
-
-            # Opt-in inside the service itself (SIGNAL_SUMMARY_ENABLED), so the
-            # periodic channel summary never starts by accident.
-            try:
-                from services.signal_summary_service import init_signal_summary_scheduler
-
-                init_signal_summary_scheduler()
-            except Exception as e:
-                logger.error(f"Failed to initialize signal summary scheduler: {e}")
-
-            try:
-                # Keeps past option candles locally after each close, so the
-                # option and vega indicators read past days without the broker.
-                from services.options_store_service import init_options_store_scheduler
-
-                init_options_store_scheduler()
-            except Exception:
-                logger.exception("Failed to initialize the options store")
-
-            try:
-                # Loads today's Vega Analysis at 09:16:30 so the trader's first
-                # open does not wait on 34 paced history requests.
-                from services.vega_warmup_service import init_vega_warmup_scheduler
-
-                init_vega_warmup_scheduler()
-            except Exception:
-                logger.exception("Failed to initialize the Vega Analysis warm-up")
-
-            try:
-                # Picks the morning delta spreads at 09:15 (and 09:20) on trading days.
-                from services.delta_spread_service import init_delta_spread_scheduler
-
-                init_delta_spread_scheduler()
-            except Exception:
-                logger.exception("Failed to initialize the delta spreads job")
-
-            try:
-                from services.tf_jwt_keepalive_service import init_tf_jwt_keepalive_scheduler
-
-                init_tf_jwt_keepalive_scheduler()
-                logger.debug("TF JWT keep-alive scheduler initialized")
-            except Exception as e:
-                logger.error(f"Failed to initialize TF JWT keep-alive scheduler: {e}")
+            fork_features.start_jobs()  # fork
 
             try:
                 # Multi-leg options strategies with end-to-end risk management.
@@ -1121,17 +1022,54 @@ def setup_environment(app):
             ).start()
 
             try:
-                from blueprints.agent import start_unattended_turn
+                from blueprints.agent import (
+                    background_engine,
+                    queue_channel_message,
+                    start_channel_resume,
+                    start_channel_turn,
+                    start_unattended_turn,
+                )
+                from services.agent import chat_bridge
                 from services.agent import clock as agent_clock
 
-                agent_clock.start(app, start_unattended_turn)
+                agent_clock.start(app, start_unattended_turn, background_engine)
+                chat_bridge.connect(
+                    app, start_channel_turn, start_channel_resume, queue_channel_message
+                )
             except Exception:
                 logger.exception("Could not start the agent clock")
+
+            try:
+                from services.agent import chat_app_service
+                from utils.reloader import is_reloader_parent
+                from utils.shutdown import register_shutdown_hook
+
+                register_shutdown_hook(
+                    chat_app_service.stop_all,
+                    name="chat-apps",
+                    budget_s=chat_app_service.STOP_ALL_BUDGET_S,
+                )
+                if not is_reloader_parent(__name__ == "__main__"):
+                    chat_app_service.start_saved()
+            except Exception:
+                logger.exception("Could not connect Slack or Discord")
+
+            try:
+                from services.agent.engines import procs as engine_procs
+
+                engine_procs.protect_existing_root_in_background()
+            except Exception:
+                logger.exception("Could not make the engines' folder this account's alone")
 
             # Auto-start analyzer mode services (depends on DB being ready)
             try:
                 from database.agent_db import any_paper_bot
                 from database.settings_db import get_analyze_mode
+                from sandbox.contract_size import keep_contract_sizes
+
+                # With analyzer mode off as well: after the next contract download
+                # the broker may no longer list what the sandbox still holds.
+                keep_contract_sizes()
 
                 if get_analyze_mode() or any_paper_bot():
                     from sandbox.execution_thread import start_execution_engine
@@ -1185,28 +1123,20 @@ def setup_environment(app):
             except Exception as e:
                 logger.error(f"Error checking analyzer mode on startup: {e}")
 
-            # Auto-start Telegram bot if it was active (after DB tables exist).
-            # initialize_bot_sync is the one entry point: which validation path
-            # it takes for this runtime is the service's decision, so this
-            # block no longer inspects the runtime or builds an event loop.
+            # Bring the Telegram bot back if the trader left it running (after
+            # the DB tables exist). Returns at once; the bot's own thread keeps
+            # trying until Telegram answers.
             try:
-                bot_config = get_bot_config()
-                if bot_config.get("is_active") and bot_config.get("bot_token"):
-                    logger.debug("Auto-starting Telegram bot (background)...")
+                telegram_bot_service.resume_after_restart()
+            except Exception:
+                logger.exception("Could not resume the Telegram bot after the restart")
 
-                    success, message = telegram_bot_service.initialize_bot_sync(
-                        token=bot_config["bot_token"]
-                    )
-                    if success:
-                        success, message = telegram_bot_service.start_bot()
-                        if success:
-                            logger.debug(f"Telegram bot auto-started successfully: {message}")
-                        else:
-                            logger.error(f"Failed to auto-start Telegram bot: {message}")
-                    else:
-                        logger.error(f"Failed to initialize Telegram bot: {message}")
-            except Exception as e:
-                logger.error(f"Error auto-starting Telegram bot: {e}")
+            try:
+                from services.update_check import checker as update_checker
+
+                update_checker.start()
+            except Exception:
+                logger.exception("Could not start the update check")
 
     threading.Thread(target=_init_databases_and_schedulers, daemon=True).start()
 
@@ -1257,30 +1187,7 @@ def _restore_caches_background():
         except Exception as e:
             logger.debug(f"Cache restoration skipped: {e}")
 
-        try:
-            from services.nse_oi_bhavcopy import warm_up
-
-            # NSE's daily F&O file carries the previous session's open interest
-            # for every contract in the market - the anchor "Change in OI" is
-            # measured from. One ~1MB download, under a second, and it answers
-            # every underlying at once, so the first chart of the day draws its
-            # change columns immediately rather than falling back to the path
-            # that asks the broker for a history call per option leg.
-            #
-            # Here rather than at first use because this thread already waits
-            # for the database and holds an app context, which the market
-            # calendar needs to work out which session to anchor on. A failure
-            # here is not recorded, so it cannot hold off the first real request.
-            warm_up("NFO")
-            warm_up("BFO")  # BSE's, for SENSEX
-        except Exception as e:
-            logger.debug(f"NSE open interest warm-up skipped: {e}")
-
-    # The symbol cache and the rest of startup's state are in place: keep full
-    # garbage collections from walking them again (utils/gc_freeze.py).
-    from utils.gc_freeze import freeze_long_lived
-
-    freeze_long_lived("startup")
+        fork_features.caches_ready()  # fork
 
 
 threading.Thread(target=_restore_caches_background, daemon=True).start()
@@ -1298,6 +1205,7 @@ def shutdown_database_sessions(exception=None):
     from utils.db_sessions import remove_all_scoped_sessions
 
     remove_all_scoped_sessions()
+
 
 
 # Integrate the WebSocket proxy server with the Flask app. Where it runs is
@@ -1482,5 +1390,5 @@ if __name__ == "__main__":
         port=port,
         debug=debug,
         reloader_options=reloader_options,
-        allow_unsafe_werkzeug=True,
+        allow_unsafe_werkzeug=True,  # fork: started without a terminal, it refuses to run otherwise
     )

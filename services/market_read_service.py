@@ -208,24 +208,50 @@ _quoted_minute: datetime | None = None
 _filled_at: dict[date, datetime] = {}
 
 
+def quotes_wanted(recording: set[str]) -> list[tuple[str, str]]:
+    """The quotes the recorder should ask for beside its chains; none when the read is off.
+
+    Never raises: the record of the chains must not depend on the market read.
+    """
+    try:
+        if not recording & _watched() or not settings()["enabled"]:
+            return []
+        return _quote_targets(main_underlying())
+    except Exception:
+        logger.exception("Market read: could not list its quotes; it will ask for them itself")
+        return []
+
+
+def _ask_quotes(targets: list[tuple[str, str]], api_key: str) -> list[dict] | None:
+    """The targets' quotes in a request of their own, or None when refused."""
+    from services.quotes_service import get_multiquotes
+
+    ok, body, _ = get_multiquotes(
+        [{"symbol": s, "exchange": e} for s, e in targets], api_key=api_key
+    )
+    return (body.get("results") or []) if ok else None
+
+
 def _record_quotes(base: str, minute: datetime, api_key: str) -> None:
-    """One batch quote for this minute, once."""
+    """This minute's quotes, once: the recorder's, else one batch request."""
     global _quoted_minute
     if _quoted_minute == minute:
         return
     from database.oi_flow_db import insert_market_quotes
-    from services.quotes_service import get_multiquotes
+    from services.oi_flow_bulk import minute_quotes
 
     targets = _quote_targets(base)
-    ok, body, _ = get_multiquotes(
-        [{"symbol": s, "exchange": e} for s, e in targets], api_key=api_key
-    )
-    if not ok:
+    shared = minute_quotes(minute, targets)
+    if shared is not None:
+        results = [{"symbol": s, "exchange": e, "data": d} for (s, e), d in shared.items()]
+    else:
+        results = _ask_quotes(targets, api_key)
+    if results is None:
         logger.warning("Market read: the futures and India VIX quotes were not available")
         return
     _quoted_minute = minute
     rows = []
-    for item in body.get("results") or []:
+    for item in results:
         data = item.get("data") or {}
         ltp = data.get("ltp")
         if not ltp:

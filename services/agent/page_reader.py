@@ -116,7 +116,7 @@ class Reach:
 PUBLIC = Reach()
 
 
-class _GuardedBackend(httpcore.SyncBackend):
+class GuardedBackend(httpcore.SyncBackend):
     """Connects only to an address that passed ``allowed``, and to that address."""
 
     def __init__(self, allowed: AddressRule) -> None:
@@ -177,7 +177,7 @@ def read(url: str, *, reach: Reach = PUBLIC) -> Page:
     deadline = time.monotonic() + DEADLINE_SECONDS
     current = url
     with httpcore.ConnectionPool(
-        network_backend=_GuardedBackend(reach.address), max_connections=2, retries=0
+        network_backend=GuardedBackend(reach.address), max_connections=2, retries=0
     ) as pool:
         for _hop in range(MAX_REDIRECTS + 1):
             _check_hop(current, reach)
@@ -286,8 +286,8 @@ def _page(body: bytes, headers: list[tuple[bytes, bytes]], url: str, truncated: 
         title = ""
     if not text.strip():
         raise PageUnreadable(
-            "The page has no readable text without a browser. A Firecrawl or TinyFish key "
-            "under Web search in the agent settings reads such pages."
+            "The page has no readable text without a browser. An Exa, Firecrawl or TinyFish "
+            "key under Web search in the agent settings reads such pages."
         )
     return Page(text=text, title=title, final_url=url, truncated=truncated or cut)
 

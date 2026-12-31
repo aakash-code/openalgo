@@ -31,8 +31,8 @@ import { PANEL_HEADER, PanelShell } from './panelShell'
 
 /** Colour for a reading that supports a rise (1), weighs on price (-1) or neither. */
 function toneClass(tone: number): string {
-  if (tone > 0) return 'text-emerald-500'
-  if (tone < 0) return 'text-rose-500'
+  if (tone > 0) return 'text-profit'
+  if (tone < 0) return 'text-loss'
   return 'text-muted-foreground'
 }
 
@@ -165,7 +165,7 @@ function FlowChart({ series }: { series: NonNullable<MarketReadResponse['series'
             y={b.y}
             width={Math.max(shape.step * 0.8, 0.5)}
             height={Math.max(b.h, 0.3)}
-            className={b.up ? 'fill-emerald-500/70' : 'fill-rose-500/70'}
+            className={b.up ? 'fill-profit/70' : 'fill-loss/70'}
           />
         ))}
       </svg>

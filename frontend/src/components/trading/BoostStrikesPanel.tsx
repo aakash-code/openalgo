@@ -320,7 +320,7 @@ export function BoostStrikesPanel({ apiKey, onPick, activeSymbol }: Props) {
 
       <div className="min-h-0 flex-1 overflow-y-auto">
         {loading && <p className="px-2 py-3 text-[11px] text-muted-foreground">Loading…</p>}
-        {!loading && error && <p className="px-2 py-3 text-[11px] text-red-500">{error}</p>}
+        {!loading && error && <p className="px-2 py-3 text-[11px] text-loss">{error}</p>}
         {!loading && !error && liquid.length === 0 && selected && (
           <p className="px-2 py-3 text-[11px] text-muted-foreground">
             No strike on this stock has traded {MIN_VOLUME.toLocaleString()} contracts today.
@@ -355,10 +355,7 @@ export function BoostStrikesPanel({ apiKey, onPick, activeSymbol }: Props) {
                 >
                   <span className="truncate">
                     <span
-                      className={cn(
-                        'font-medium',
-                        row.side === 'CE' ? 'text-emerald-500' : 'text-red-500'
-                      )}
+                      className={cn('font-medium', row.side === 'CE' ? 'text-profit' : 'text-loss')}
                     >
                       {row.strike} {row.side}
                     </span>
@@ -368,7 +365,7 @@ export function BoostStrikesPanel({ apiKey, onPick, activeSymbol }: Props) {
                   </span>
                   <span className="text-right">{row.ltp.toFixed(2)}</span>
                   <span
-                    className={cn('text-right', spread != null && spread > 2 && 'text-amber-500')}
+                    className={cn('text-right', spread != null && spread > 2 && 'text-warning')}
                   >
                     {spread != null ? `${spread.toFixed(1)}%` : '—'}
                   </span>

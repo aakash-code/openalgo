@@ -401,6 +401,8 @@ describe('terminal header', () => {
     const menu = await screen.findByRole('menu')
     expect(within(menu).getByRole('menuitem', { name: 'Profile' })).toBeVisible()
     expect(within(menu).getByRole('menuitem', { name: 'Logout' })).toBeVisible()
+    // No rail or tabs here: the menu itself leads to the other pages.
+    expect(within(menu).getByRole('menuitem', { name: 'Docs' })).toBeVisible()
   })
 })
 
@@ -443,7 +445,7 @@ describe('opening a chart from a link', () => {
     fake.ready = new Promise<void>((resolve) => {
       settle = resolve
     })
-    window.history.replaceState(null, '', '/trading?symbol=NIFTY28MAR2420800CE&exchange=NFO')
+    window.history.replaceState(null, '', '/charts?symbol=NIFTY28MAR2420800CE&exchange=NFO')
     render(<Trading />)
     await waitFor(() => expect(screen.getByRole('button', { name: 'Replay p0' })).toBeVisible())
     await waitFor(() => expect(window.location.search).toBe(''))
@@ -459,7 +461,7 @@ describe('opening a chart from a link', () => {
   })
 
   it('drops a symbol without its exchange instead of guessing one', async () => {
-    window.history.replaceState(null, '', '/trading?symbol=SBIN')
+    window.history.replaceState(null, '', '/charts?symbol=SBIN')
     render(<Trading />)
     await waitFor(() => expect(screen.getByRole('button', { name: 'Replay p0' })).toBeVisible())
     await waitFor(() => expect(window.location.search).toBe(''))
@@ -839,16 +841,5 @@ describe('chart setup saves follow configuration changes only', () => {
     await user.click(entry)
     await later(500)
     expect(server.bodies.map((body) => body.mode)).toEqual(['mirror'])
-  })
-})
-
-describe('side panel on a phone', () => {
-  it('offers a Close panel button that closes the open panel, since a phone has no Escape key', async () => {
-    const user = userEvent.setup()
-    localStorage.setItem('oa-trading-panel', 'objects')
-    render(<Trading />)
-    const close = await screen.findByRole('button', { name: 'Close panel' })
-    await user.click(close)
-    await waitFor(() => expect(screen.queryByRole('button', { name: 'Close panel' })).toBeNull())
   })
 })

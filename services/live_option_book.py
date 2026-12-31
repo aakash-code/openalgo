@@ -39,8 +39,9 @@ import math
 import os
 import threading
 import time
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 
+from services import broker_allowance
 from utils import broker_call_stats
 from utils.keyed_locks import KeyedLocks
 from utils.logging import get_logger
@@ -200,6 +201,9 @@ class LiveOptionBook:
         self._pinned: dict[str, frozenset[float]] = {}
         # underlying -> (minute, rows, spot) copied at the last minute boundary
         self._minute: dict[str, tuple[datetime, list[dict]]] = {}
+        # key of an index or its front future -> (day, {minute start: price at its end}).
+        # The record holds options only. Replaced whole on every write.
+        self._closes = LockedTTLCache(maxsize=32, ttl=18 * 3600)
         self._ws = None
         self._ws_lock = threading.Lock()
         self._scheduler = None
@@ -723,7 +727,7 @@ class LiveOptionBook:
             per: dict[str, list[dict]] = {}
             spots: dict[str, float] = {}
             for k, meta in list(self._info.items()):
-                if meta.get("kind") == "spot":
+                if meta.get("kind") in ("spot", "future"):
                     row = self._ticks.get(k)
                     if (
                         row
@@ -731,7 +735,9 @@ class LiveOptionBook:
                         and row.get("ltp")
                         and not _earlier_session(row, day_start_ms)
                     ):
-                        spots[meta["underlying"]] = row["ltp"]
+                        self._keep_close(k, now, row["ltp"])
+                        if meta["kind"] == "spot":
+                            spots[meta["underlying"]] = row["ltp"]
                     continue
                 if meta.get("kind") != "option":
                     continue
@@ -759,6 +765,17 @@ class LiveOptionBook:
                 self._minute[underlying] = (now, rows, spots.get(underlying))
         except Exception:
             logger.exception("live option book: copying the minute failed")
+
+    def _keep_close(self, key: str, boundary: datetime, price: float) -> None:
+        held = self._closes.get(key)
+        kept = held[1] if held and held[0] == boundary.date() else {}
+        start = boundary - timedelta(minutes=1)
+        self._closes[key] = (boundary.date(), {**kept, start: price})
+
+    def minute_closes(self, key: str, day: date) -> dict[datetime, float]:
+        """{minute start (IST, no zone): the price at its end} of an index or its front future."""
+        held = self._closes.get(key)
+        return held[1] if held and held[0] == day else {}
 
     def minute_state(self, underlying: str, minute: datetime) -> dict[str, dict]:
         """{symbol: {ltp, oi, volume}} as the feed stood at `minute`'s boundary, or {}."""
@@ -797,7 +814,9 @@ class LiveOptionBook:
         snap = broker_call_stats.snapshot()
         logger.info(
             f"Broker calls by our option tools in the last {snap['seconds']}s: "
-            f"{snap['requests']} ({snap['by_caller']})"
+            f"{snap['requests']} ({snap['by_caller']}); the broker would take "
+            f"{broker_allowance.room()} more now, {broker_allowance.room('candles')} for "
+            f"minute candles and {broker_allowance.room('history')} for history"
         )
         lag, worst = self._lag_s, self._lag_worst_s
         self._lag_worst_s = 0.0

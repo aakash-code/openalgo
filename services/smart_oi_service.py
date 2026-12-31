@@ -127,11 +127,32 @@ def minute_totals(
     return {"rows": rows, "contracts": 2 * len(strikes), "base": base, "vol": vol}
 
 
+def every_minute(rows: list[dict]) -> list[dict]:
+    """The rows with each minute between two readings filled from the earlier one.
+
+    Longer candles are counted by their first minute, which may not be one that
+    was read. Nothing traded in a filled minute: its volume is in the next reading.
+    """
+    out: list[dict] = []
+    for row in rows:
+        while out and out[-1]["time"] + LABEL_SHIFT < row["time"]:
+            before = out[-1]
+            out.append(
+                {**before, "time": before["time"] + LABEL_SHIFT, "call_vol": 0, "put_vol": 0}
+            )
+        out.append(row)
+    return out
+
+
 @dataclass(frozen=True)
 class SmartOiView:
+    """underlying and day; `strikes` either side of the strike nearest `centre`
+    (the latest price when None), or every strike the record holds when 0."""
+
     underlying: str
     strikes: int = 15
     day: date | None = None
+    centre: float | None = None
 
 
 def smart_oi_payload(view: SmartOiView) -> dict:
@@ -147,15 +168,25 @@ def smart_oi_payload(view: SmartOiView) -> dict:
     import pytz
 
     from database.oi_flow_db import available_sessions, load_day
+    from services import stock_oi
 
-    held = [s for s in available_sessions() if s["underlying"] == view.underlying]
+    # A past day is looked for as far back as it is.
+    back = max(10, (_today() - view.day).days + 10) if view.day else 10
+    held = [s for s in available_sessions(back) if s["underlying"] == view.underlying]
     today = [s for s in held if not view.day or s["trade_date"] == view.day]
-    if not today:
-        return {"status": "empty", "message": f"Nothing recorded for {view.underlying} yet."}
-    chosen = today[0]
+    # The recorder holds the indices and commodities; the stocks are read apart.
+    stock = None if held else stock_oi.session(view.underlying, view.day)
+    if stock is not None:
+        chosen = {"expiry": stock.expiry, "trade_date": stock.day}
+        samples = stock.samples
+    elif today:
+        chosen = today[0]
+        # The whole record: a fixed window needs every strike, not each minute's own ATM +-15.
+        samples = load_day(view.underlying, chosen["expiry"], chosen["trade_date"], full_chain=True)
+    else:
+        when = f" on {view.day:%d %b %Y}" if view.day else " yet"
+        return {"status": "empty", "message": f"Nothing recorded for {view.underlying}{when}."}
     day = chosen["trade_date"]
-    # The whole record: a fixed window needs every strike, not each minute's own ATM +-15.
-    samples = load_day(view.underlying, chosen["expiry"], day, full_chain=True)
     before = [s for s in held if s["expiry"] == chosen["expiry"] and s["trade_date"] < day]
     previous = None
     prev_date = None
@@ -166,15 +197,24 @@ def smart_oi_payload(view: SmartOiView) -> dict:
         anchor = "official close"
     elif before:
         prev_date = max(s["trade_date"] for s in before)
-        previous = last_readings(load_day(view.underlying, chosen["expiry"], prev_date))
+        # Every strike: a window wider than the near-money minutes would otherwise
+        # count a contract's whole open interest as today's change.
+        previous = last_readings(
+            load_day(view.underlying, chosen["expiry"], prev_date, full_chain=True)
+        )
         anchor = "last reading"
     spots = [s["spot"] for s in samples if s.get("spot")]
     every = sorted({float(s["strike"]) for s in samples})
-    strikes = window(every, spots[-1], min(view.strikes, MAX_STRIKES)) if spots else every
+    price = view.centre or (spots[-1] if spots else None)
+    strikes = (
+        window(every, price, min(view.strikes, MAX_STRIKES)) if price and view.strikes else every
+    )
     live = minute_totals(samples, strikes, previous)
-    rows = live["rows"]
+    # A minute the recorder lost keeps the reading before it, and is counted for
+    # the page to say so: history's open interest is another series (above).
+    rows = every_minute(live["rows"])
     ist = pytz.timezone("Asia/Kolkata")
-    if day == _today():
+    if day == _today() and stock is None:
         symbols = {
             (float(s["strike"]), s["side"]): (s["symbol"], s.get("exchange") or "")
             for s in samples
@@ -200,6 +240,13 @@ def smart_oi_payload(view: SmartOiView) -> dict:
         # when the file cannot be had) or "open" (today's first reading).
         "anchor": anchor,
         "strikes": strikes,
+        "all_strikes": every,
+        "atm": min(every, key=lambda k: abs(k - price)) if price else None,
+        # A stock is read at each 3 minute candle's close, and every
+        # minute once somebody has it open: `sparse` when any minute is
+        # carried from the reading before, `missed` the readings that were lost.
+        "sparse": stock.sparse if stock is not None else False,
+        "missed": stock.missed if stock is not None else len(rows) - len(live["rows"]),
         "gap": _gap(strikes),
         "contracts": live["contracts"],
         "oi_unit": "lots" if str(samples[0].get("exchange", "")).upper() == "MCX" else "quantity",
@@ -297,6 +344,20 @@ _fetching_lock = threading.Lock()
 _failed = LockedTTLCache(maxsize=16, ttl=15 * 60)
 
 
+def official_close_book(exchange: str, day: date):
+    """The exchange's file for the session before `day`, or None while it is not in hand.
+
+    Never downloads in a request: it is then fetched in the background and used
+    from the next refresh.
+    """
+    from services.nse_oi_bhavcopy import cached_previous_session_oi
+
+    book = _books.get((exchange, day)) or cached_previous_session_oi(exchange, day)
+    if book is None:
+        _fetch_book(exchange, day)
+    return book
+
+
 def _official_close(day: date, samples: list[dict]):
     """(close per contract, its date) from NSE's file for the session before `day`, or None.
 
@@ -304,12 +365,11 @@ def _official_close(day: date, samples: list[dict]):
     open interest after the session's last trade. Never downloads in a request: a file not in
     hand is fetched in the background and used from the next refresh.
     """
-    from services.nse_oi_bhavcopy import cached_previous_session_oi, underlying_of
+    from services.nse_oi_bhavcopy import underlying_of
 
     exchange = str(samples[0].get("exchange") or "").upper() if samples else ""
-    book = _books.get((exchange, day)) or cached_previous_session_oi(exchange, day)
+    book = official_close_book(exchange, day)
     if book is None:
-        _fetch_book(exchange, day)
         return None
     symbols = {(float(s["strike"]), s["side"]): s["symbol"] for s in samples if s.get("symbol")}
     if not symbols or underlying_of(next(iter(symbols.values()))) not in book.underlyings:

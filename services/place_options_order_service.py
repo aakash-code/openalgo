@@ -12,7 +12,7 @@ Supports both live trading and sandbox (analyze) mode, just like place_order_ser
 import copy
 import os
 import time
-from typing import Any, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from database.auth_db import get_auth_token_broker
 from database.settings_db import get_analyze_mode
@@ -80,6 +80,7 @@ def place_single_split_order(
                 "quantity": int(order_data["quantity"]),
                 "status": "success",
                 "orderid": order_response.get("orderid"),
+                "mode": order_response.get("mode", "live"),
             }
         else:
             return {
@@ -147,10 +148,11 @@ def place_options_order(
 
         # Check if order should be routed to Action Center (semi-auto mode)
         if api_key and not (auth_token and broker):
-            from services.order_router_service import queue_order, should_route_to_pending
+            from services.order_router_service import hold_for_approval
 
-            if should_route_to_pending(api_key, "optionsorder"):
-                return queue_order(api_key, original_data, "optionsorder")
+            held = hold_for_approval(api_key, original_data, "optionsorder")
+            if held is not None:
+                return held
 
         # Extract option-specific parameters
         underlying = options_data.get("underlying")

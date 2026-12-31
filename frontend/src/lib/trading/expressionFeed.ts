@@ -1,5 +1,12 @@
 import type { Bar, BarsRequest, DataFeed } from 'openalgo-charts'
-import { evaluateExpression, isPlainSymbol, parseExpression } from 'openalgo-charts/transform'
+import {
+  evaluateExpression,
+  isPlainSymbol,
+  parseExpression,
+  type SymbolExpression,
+} from 'openalgo-charts/transform'
+import { addMinuteWicks, isOptionSpread } from './deltaSpread'
+import { intervalSeconds, lookbackDays } from './intervals'
 
 /**
  * Is this search text arithmetic rather than one instrument?
@@ -95,7 +102,47 @@ export class ExpressionFeed implements DataFeed {
     this.legBars = legs
     // Combined leg activity uses each distinct leg once, independent of price
     // signs and coefficients. Price-only live quotes add no invented quantity.
-    return evaluateExpression(expr, legs, { volume: 'sum' })
+    const bars = evaluateExpression(expr, legs, { volume: 'sum' })
+    return isOptionSpread(req.symbol) ? this.withMinuteWicks(expr, req, bars, fallback) : bars
+  }
+
+  /**
+   * A Delta Spreads chart above one minute takes its wicks from the legs'
+   * minutes (see `addMinuteWicks`). Only the last week, as much as a one-minute
+   * chart loads, so the extra fetch is bounded; older bars keep their bodies.
+   */
+  private async withMinuteWicks(
+    expr: SymbolExpression,
+    req: BarsRequest,
+    bars: Bar[],
+    fallback: string
+  ): Promise<Bar[]> {
+    const sec = intervalSeconds(req.interval)
+    if (!sec || sec <= 60 || !bars.length) return bars
+    const to = req.to ?? bars[bars.length - 1].time + sec
+    const from = Math.max(req.from ?? bars[0].time, to - lookbackDays('1m') * 86400)
+    try {
+      const loaded = await Promise.all(
+        expr.symbols.map(
+          async (leg) =>
+            [
+              leg,
+              await this.inner.getBars({
+                ...req,
+                ...resolveLeg(leg, fallback),
+                interval: '1m',
+                from,
+                to,
+              }),
+            ] as const
+        )
+      )
+      return addMinuteWicks(bars, evaluateExpression(expr, Object.fromEntries(loaded)), sec)
+    } catch {
+      // The wicks are extra detail: without the minutes the candles keep their
+      // exact open and close, which is what this chart drew before.
+      return bars
+    }
   }
 
   /** A warm snapshot exists only for instruments; a combination is always folded fresh. */

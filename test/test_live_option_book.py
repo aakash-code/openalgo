@@ -156,6 +156,40 @@ def _copied(book):
     return book.minute_state("NIFTY", minute), book.minute_spot("NIFTY", minute)
 
 
+def test_the_index_and_its_future_keep_the_price_each_minute_ended_on(book, monkeypatch):
+    from datetime import datetime
+
+    from services.oi_flow_recorder_service import IST
+
+    class Clock(datetime):
+        minute = 20
+
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2026, 12, 23, 10, cls.minute, 0, 9000, tzinfo=IST)
+
+    monkeypatch.setattr(lob, "datetime", Clock)
+    monkeypatch.setattr(lob, "_earlier_session", lambda *a: False)
+    spot, future, option = "NSE_INDEX:NIFTY", "NFO:NIFTY29DEC26FUT", "NFO:NIFTY29DEC2625400CE"
+    book._info = {
+        key: {"underlying": "NIFTY", "kind": kind}
+        for key, kind in ((spot, "spot"), (future, "future"), (option, "option"))
+    }
+    for Clock.minute, price in ((20, 25400.0), (21, 25410.0)):
+        for key in book._info:
+            book.apply(key, {"ltp": price, "oi": 1})
+        book.copy_minute()
+    book._ticks[future]["at"] = time.time() - 300  # the feed went quiet: no price is made up
+    Clock.minute = 22
+    book.copy_minute()
+    day = Clock.now().date()
+    ends = {datetime(2026, 12, 23, 10, 19): 25400.0, datetime(2026, 12, 23, 10, 20): 25410.0}
+    assert book.minute_closes(future, day) == ends
+    assert book.minute_closes(spot, day) == ends | {datetime(2026, 12, 23, 10, 21): 25410.0}
+    assert book.minute_closes(option, day) == {}
+    assert book.minute_closes(spot, day.replace(day=24)) == {}
+
+
 def _ms_days_ago(days: int, seconds: int = 0) -> int:
     return int((time.time() - days * 86400 - seconds) * 1000)
 

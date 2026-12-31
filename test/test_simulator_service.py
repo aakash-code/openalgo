@@ -2,6 +2,7 @@
 
 import ast
 from datetime import date
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
@@ -71,6 +72,16 @@ def test_charges_refuse_bad_fills():
         svc.charges_for("HOLD", 100, 75)
     with pytest.raises(svc.SimulatorError):
         svc.charges_for("BUY", 100, 0)
+
+
+def test_a_fill_is_charged_from_the_sandbox_plan(monkeypatch):
+    from sandbox import charge_manager
+
+    plan = (True, Decimal("20"), Decimal("0"))
+    monkeypatch.setattr(charge_manager, "brokerage_plan", lambda segment: plan)
+    charged = svc.charges_for("BUY", 100, 75)
+    assert charged["enabled"] is True
+    assert 23.6 < charged["total"] < 40  # brokerage and its GST, then the exchange's own lines
 
 
 def test_sessions_round_trip(tmp_path, monkeypatch):

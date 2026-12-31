@@ -223,9 +223,15 @@ def test_sensex_spread_is_charged_at_bse_rates():
         "short": {**nfo["short"], "symbol": "SENSEX04DEC2684000CE"},
         "hedge": {**nfo["hedge"], "symbol": "SENSEX04DEC2684500CE"},
     }
-    end = {"t": 1, "value": 90.0, "pnl": 0.0}
-    a = h._round_trip_charges(nfo, end, 120.0, 30.0, 20)
-    b = h._round_trip_charges(bfo, end, 120.0, 30.0, 20)
+    fills = {
+        "opened": date(2026, 9, 22),
+        "closed": date(2026, 9, 22),
+        "short_close": 120.0,
+        "hedge_close": 30.0,
+        "lotsize": 20,
+    }
+    a = h._round_trip_charges(nfo, **fills)
+    b = h._round_trip_charges(bfo, **fills)
     assert b < a  # BSE's transaction charge is lower than NSE's on the same premium
 
 

@@ -154,3 +154,92 @@ describe('helpers', () => {
     expect(isChartExpression('')).toBe(false)
   })
 })
+
+describe('ExpressionFeed minute wicks for an option spread', () => {
+  const S = 'NIFTY22DEC2625750CE'
+  const H = 'NIFTY22DEC2625950CE'
+  const spread = `NFO:${S}-NFO:${H}`
+  const ohlc = (time: number, open: number, high: number, low: number, close: number): Bar => ({
+    time,
+    open,
+    high,
+    low,
+    close,
+  })
+
+  function legFeed(fail = false) {
+    const requests: BarsRequest[] = []
+    const answers: Record<string, Bar[]> = {
+      [`5m:${S}`]: [ohlc(300, 100, 104, 97, 102)],
+      [`5m:${H}`]: [ohlc(300, 30, 31, 28.5, 29)],
+      // The spread by minute: 70 -> 75.5 -> 68 -> 73.
+      [`1m:${S}`]: [ohlc(300, 100, 0, 0, 105), ohlc(360, 105, 0, 0, 97), ohlc(420, 97, 0, 0, 102)],
+      [`1m:${H}`]: [ohlc(300, 30, 0, 0, 29.5), ohlc(360, 29.5, 0, 0, 29), ohlc(420, 29, 0, 0, 29)],
+    }
+    const feed: DataFeed = {
+      getBars: async (req) => {
+        requests.push(req)
+        if (fail && req.interval === '1m') throw new Error('history unavailable')
+        return answers[`${req.interval}:${req.symbol}`] ?? []
+      },
+    }
+    return { feed, requests }
+  }
+
+  it('gives a 5-minute spread candle the high and low its minutes reached', async () => {
+    const { feed, requests } = legFeed()
+    const bars = await new ExpressionFeed(feed, () => 'NFO').getBars({
+      symbol: spread,
+      exchange: '',
+      interval: '5m',
+      from: 0,
+      to: 600,
+    })
+    expect(bars.map(({ open, high, low, close }) => [open, high, low, close])).toEqual([
+      [70, 75.5, 68, 73],
+    ])
+    expect(requests.filter((r) => r.interval === '1m').map((r) => r.symbol)).toEqual([S, H])
+  })
+
+  it('asks for no minutes on a one-minute chart or for any other formula', async () => {
+    const { feed, requests } = legFeed()
+    const expression = new ExpressionFeed(feed, () => 'NFO')
+    await expression.getBars({ symbol: spread, exchange: '', interval: '1m', from: 0, to: 600 })
+    await expression.getBars({
+      symbol: `NFO:${S}+NFO:${H}`,
+      exchange: '',
+      interval: '5m',
+      from: 0,
+      to: 600,
+    })
+    expect(requests.filter((r) => r.interval === '1m').map((r) => r.symbol)).toEqual([S, H])
+    expect(requests.filter((r) => r.interval === '1m')).toHaveLength(2)
+  })
+
+  it('keeps the exact body when the minutes cannot be read', async () => {
+    const bars = await new ExpressionFeed(legFeed(true).feed, () => 'NFO').getBars({
+      symbol: spread,
+      exchange: '',
+      interval: '5m',
+      from: 0,
+      to: 600,
+    })
+    expect(bars.map(({ open, high, low, close }) => [open, high, low, close])).toEqual([
+      [70, 73, 70, 73],
+    ])
+  })
+
+  it('reads at most the last week of minutes', async () => {
+    const { feed, requests } = legFeed()
+    const to = 60 * 86400
+    await new ExpressionFeed(feed, () => 'NFO').getBars({
+      symbol: spread,
+      exchange: '',
+      interval: '5m',
+      from: 0,
+      to,
+    })
+    const minute = requests.find((r) => r.interval === '1m')
+    expect(minute).toMatchObject({ from: to - 7 * 86400, to })
+  })
+})

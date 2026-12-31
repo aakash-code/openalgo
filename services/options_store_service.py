@@ -42,14 +42,20 @@ from __future__ import annotations
 
 import os
 import threading
+import time
+from collections.abc import Sequence
+from concurrent.futures import ThreadPoolExecutor
 from contextvars import ContextVar
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
+import duckdb
 import pandas as pd
 
+from services import strict_history
 from utils.keyed_locks import KeyedLocks
 from utils.logging import get_logger
+from utils.shutdown import register_shutdown_hook
 from utils.thread_safe_cache import LockedTTLCache
 
 logger = get_logger(__name__)
@@ -71,6 +77,19 @@ _fetch_locks = KeyedLocks(name="options-store")
 _empty_days = LockedTTLCache(maxsize=4096, ttl=6 * 3600)
 # Underlyings someone looked at today (Vega Analysis, a chart), for the nightly fill.
 _asked = LockedTTLCache(maxsize=256, ttl=20 * 3600)
+
+# Days a chart has just read, waiting to be written: {(symbol, exchange, day): candles}.
+# Upstox answers one contract in about 20 ms and writing it takes about 0.4 s, so a chart
+# of 35 contracts is answered first and written once nothing more is being read.
+_pending: dict[tuple[str, str, date], pd.DataFrame] = {}
+_pending_lock = threading.Lock()
+_pending_since = 0.0
+_draining = False
+_stopping = False
+# About 40 MB of candles. A day past this is not kept, and is asked for again when needed.
+MAX_PENDING = 2000
+QUIET_SECONDS = 2.0
+_WRITER = ThreadPoolExecutor(max_workers=1, thread_name_prefix="options-store-write")
 
 _scheduler = None
 _scheduler_lock = threading.Lock()
@@ -100,6 +119,16 @@ def note_underlying(underlying: str, quote_exchange: str) -> None:
 
 
 # ------------------------------------------------------------ ownership
+
+
+_EMPTY_TABLE = """
+    CREATE TABLE IF NOT EXISTS options_store_empty (
+        symbol   VARCHAR NOT NULL,
+        exchange VARCHAR NOT NULL,
+        day      DATE NOT NULL,
+        PRIMARY KEY (symbol, exchange, day)
+    )
+"""
 
 
 def _owned_table(conn) -> None:
@@ -135,6 +164,111 @@ def _mark_owned(pairs: list[tuple[str, str]], days: list[date]) -> None:
         write()
     except Exception:
         logger.exception("options store: recording stored days failed")
+
+
+def mark_traded_nothing(symbol: str, exchange: str, day: date) -> None:
+    """Remember for good that a contract had no trade on a finished day."""
+    from database import historify_db as hdb
+
+    @hdb._serialized_write
+    def write() -> None:
+        with hdb.get_connection() as conn:
+            conn.execute(_EMPTY_TABLE)
+            conn.execute(
+                "INSERT INTO options_store_empty VALUES (?, ?, ?) ON CONFLICT DO NOTHING",
+                [symbol.upper(), exchange.upper(), day],
+            )
+
+    write()
+    _empty_days[(symbol.upper(), exchange.upper(), day)] = True
+
+
+def traded_nothing(symbol: str, exchange: str, day: date) -> bool:
+    """Whether the broker said after that day's close that the contract had no trade."""
+    from database import historify_db as hdb
+
+    key = (symbol.upper(), exchange.upper(), day)
+    if key in _empty_days:
+        return True
+    try:
+        with hdb.get_connection() as conn:
+            found = conn.execute(
+                "SELECT 1 FROM options_store_empty WHERE symbol = ? AND exchange = ? AND day = ?",
+                list(key),
+            ).fetchone()
+    except duckdb.CatalogException:
+        return False  # nothing was ever marked
+    except Exception:
+        logger.exception("options store: reading the days without trades failed")
+        return False
+    if found:
+        _empty_days[key] = True
+    return found is not None
+
+
+def _forget_empty_days(cutoff: date) -> None:
+    from database import historify_db as hdb
+
+    @hdb._serialized_write
+    def write() -> None:
+        with hdb.get_connection() as conn:
+            conn.execute(_EMPTY_TABLE)
+            conn.execute("DELETE FROM options_store_empty WHERE day < ?", [cutoff])
+
+    write()
+
+
+def keep_day(symbol: str, exchange: str, day: date, rows: list[dict]) -> None:
+    """Write one contract's finished day now."""
+    if _store_rows(symbol.upper(), exchange.upper(), rows, [day]):
+        _mark_owned([(symbol, exchange)], [day])
+
+
+def day_rows(symbol: str, exchange: str, day: date) -> list[dict]:
+    """One contract's kept one-minute candles of a day, oldest first."""
+    return _from_store(symbol.upper(), exchange.upper(), "1m", day, day)[1]["data"]
+
+
+def day_frames(symbols: Sequence[str], exchange: str, day: date) -> dict[str, pd.DataFrame | None]:
+    """Many contracts' kept one-minute candles of a past day, in one read.
+
+    None marks a contract the broker said did not trade that day. One neither
+    kept nor marked is left out, and so is everything when the read fails: the
+    caller asks for those one by one.
+    """
+    from database import historify_db as hdb
+
+    if not symbols or not enabled() or _bypass.get() or day >= today_ist():
+        return {}
+    names, exch = list(dict.fromkeys(s.upper() for s in symbols)), exchange.upper()
+    marks = ",".join("?" * len(names))
+    try:
+        with hdb.get_connection() as conn:
+            candles = conn.execute(
+                "SELECT symbol, timestamp, open, high, low, close, volume, oi FROM market_data "
+                f"WHERE symbol IN ({marks}) AND exchange = ? AND interval = '1m' "
+                "AND timestamp >= ? AND timestamp <= ? ORDER BY symbol, timestamp",
+                [*names, exch, *_epoch_range(day, day)],
+            ).fetchdf()
+            has_empty = conn.execute(
+                "SELECT 1 FROM information_schema.tables WHERE table_name = 'options_store_empty'"
+            ).fetchone()
+            empty = (
+                conn.execute(
+                    f"SELECT symbol FROM options_store_empty WHERE symbol IN ({marks}) "
+                    "AND exchange = ? AND day = ?",
+                    [*names, exch, day],
+                ).fetchall()
+                if has_empty
+                else []
+            )
+    except Exception:
+        logger.exception("options store: a day's contracts could not be read together")
+        return {}
+    out: dict[str, pd.DataFrame | None] = {row[0]: None for row in empty}
+    for symbol, frame in candles.groupby("symbol", sort=False):
+        out[str(symbol)] = frame.drop(columns="symbol").reset_index(drop=True)
+    return out
 
 
 def _delete_owned_days(cutoff: date | None = None, oldest: int | None = None) -> int:
@@ -218,6 +352,7 @@ def prune(today: date | None = None) -> dict:
         today = today or today_ist()
         keep = _int_env("OPTIONS_STORE_KEEP_DAYS", 60, 1, 3650)
         out["expired_rows"] = _delete_owned_days(cutoff=today - timedelta(days=keep))
+        _forget_empty_days(today - timedelta(days=keep))
         cap = _int_env("OPTIONS_STORE_MAX_MB", 5000, 50, 500000)
         for _ in range(400):  # one oldest day at a time, bounded
             mb = _store_mb()
@@ -266,6 +401,11 @@ def _stored_days(symbol: str, exchange: str, start: date, end: date) -> set[date
     return get_existing_dates(symbol, exchange, "1m", lo, hi)
 
 
+def holds_day(symbol: str, exchange: str, day: date) -> bool:
+    """Whether the local history has that contract's candles for the day."""
+    return day in _stored_days(symbol.upper(), exchange.upper(), day, day)
+
+
 def _from_store(symbol: str, exchange: str, interval: str, start: date, end: date):
     from database.historify_db import get_ohlcv
 
@@ -295,6 +435,75 @@ def _store_rows(symbol: str, exchange: str, rows: list[dict], days: list[date]) 
     return upsert_market_data(
         df[["timestamp", "open", "high", "low", "close", "volume", "oi"]], symbol, exchange, "1m"
     )
+
+
+def _keep_later(symbol: str, exchange: str, day: date, candles: pd.DataFrame) -> None:
+    """Have a day's candles written once the charts have stopped reading."""
+    global _pending_since, _draining
+    with _pending_lock:
+        if _stopping or len(_pending) >= MAX_PENDING:
+            return
+        _pending[(symbol, exchange, day)] = candles
+        _pending_since = time.monotonic()
+        if _draining:
+            return
+        _draining = True
+    _WRITER.submit(_write_pending)
+
+
+def _write_pending() -> None:
+    """Write what waits, one contract at a time, pausing while a chart is being read."""
+    global _draining
+    while True:
+        with _pending_lock:
+            if _stopping or not _pending:
+                _draining = False
+                return
+            quiet = time.monotonic() - _pending_since >= QUIET_SECONDS
+            crowded = len(_pending) >= MAX_PENDING // 2
+            key = next(iter(_pending))
+            candles = _pending[key]
+        if not quiet and not crowded:
+            time.sleep(0.1)
+            continue
+        symbol, exchange, day = key
+        try:
+            if _store_rows(symbol, exchange, candles.to_dict("records"), [day]):
+                _mark_owned([(symbol, exchange)], [day])
+        except Exception:
+            logger.exception(f"options store: {symbol} {day} could not be kept")
+        with _pending_lock:
+            _pending.pop(key, None)
+
+
+def _stop_writing() -> None:
+    """At shutdown: what still waits is only a copy of the broker's history."""
+    global _stopping
+    with _pending_lock:
+        _stopping = True
+
+
+register_shutdown_hook(_stop_writing, name="options_store_writer", budget_s=1.0)
+
+
+def _just_read(symbol: str, exchange: str, day: date):
+    """The answer for a day that is still waiting to be written, or None."""
+    with _pending_lock:
+        candles = _pending.get((symbol, exchange, day))
+    return None if candles is None else _answer(candles)
+
+
+def _answer(candles: pd.DataFrame):
+    rows = candles.to_dict("records")
+    return True, {"status": "success", "data": rows, "source": "store"}, 200
+
+
+def _read_first(symbol: str, exchange: str, day: date, rows: list[dict]):
+    """Answer with the broker's candles of one finished day now, and write them later."""
+    candles = pd.DataFrame(rows)[["timestamp", "open", "high", "low", "close", "volume", "oi"]]
+    candles = candles[(candles[["open", "high", "low", "close"]] > 0).all(axis=1)]
+    _keep_later(symbol, exchange, day, candles)
+    return _answer(candles)
 
 
 def stored_history(
@@ -333,7 +542,7 @@ def stored_history(
 
     def wanted() -> list[date]:
         held = _stored_days(sym, exch, start, end)
-        return [d for d in days if d not in held and (sym, exch, d) not in _empty_days]
+        return [d for d in days if d not in held and not traded_nothing(sym, exch, d)]
 
     try:
         if not wanted():
@@ -341,6 +550,10 @@ def stored_history(
         # One fetch per contract and range: a second caller waits, then reads
         # what the first one stored.
         with _fetch_locks.hold(key):
+            if iv == "1m" and start == end:
+                waiting = _just_read(sym, exch, start)
+                if waiting is not None:
+                    return waiting
             missing = wanted()
             if not missing:
                 return _from_store(sym, exch, iv, start, end)
@@ -348,7 +561,11 @@ def stored_history(
 
             token = _bypass.set(True)
             try:
-                ok, body, status = get_history(
+                # Background work keeps to the paced call and its own share.
+                strict = None
+                if len(missing) == 1 and not background:
+                    strict = strict_history.one_day(sym, exch, missing[0])
+                ok, body, status = strict or get_history(
                     sym,
                     exch,
                     "1m",
@@ -362,11 +579,13 @@ def stored_history(
             if not ok:
                 return ok, body, status
             rows = body.get("data") or []
+            if strict and rows and iv == "1m" and start == end:
+                return _read_first(sym, exch, start, rows)
             if _store_rows(sym, exch, rows, missing):
                 _mark_owned([(sym, exch)], missing)
             held = _stored_days(sym, exch, start, end)
             for d in missing:
-                if d not in held:
+                if d not in held and strict_history.published(d):
                     _empty_days[(sym, exch, d)] = True
             return _from_store(sym, exch, iv, start, end)
     except Exception:
@@ -567,6 +786,9 @@ def init_options_store_scheduler() -> None:
             DateTrigger(run_date=datetime.now(IST) + timedelta(minutes=3)),
             id=CATCHUP_JOB_ID,
         )
+        from services import evening_prices
+
+        evening_prices.schedule(scheduler)
         scheduler.start()
         _scheduler = scheduler
         logger.info("Options store: nightly fill at 15:50 (F&O) and 23:58 (MCX)")

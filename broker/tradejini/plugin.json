@@ -7,10 +7,5 @@
     "Author URI": "https://openalgo.in",
     "supported_exchanges": ["NSE", "BSE", "NFO", "BFO", "CDS", "MCX", "NSE_INDEX", "BSE_INDEX"],
     "broker_type": "IN_stock",
-    "leverage_config": false,
-    "capabilities": {
-        "futures_historical": "limited",
-        "options_historical": "none",
-        "expired_contracts": "none"
-    }
+    "leverage_config": false
 }

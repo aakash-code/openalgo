@@ -63,8 +63,8 @@ def lot_size(day):
     return 65
 
 
-def charges(action, price, qty):
-    c = compute_charges(SEG, "NFO", action, Decimal(str(round(price * qty, 2))), BROKERAGE, Decimal("0"))
+def charges(action, price, qty, day):
+    c = compute_charges(SEG, "NFO", action, Decimal(str(round(price * qty, 2))), BROKERAGE, Decimal("0"), on=day)
     return float(c.total)
 
 
@@ -175,7 +175,7 @@ def _trade_day(day, spot, exp_day, exp, groups, legs, args):
             pp = (pp if pp is not None else held["pe_in"]) + slip
             exit_px = pc + pp
             gross = (held["entry"] - exit_px) * qty
-            ch = held["charges"] + charges("BUY", pc, qty) + charges("BUY", pp, qty)
+            ch = held["charges"] + charges("BUY", pc, qty, day) + charges("BUY", pp, qty, day)
             trades.append({
                 "date": day, "expiry": exp_day, "dte": (exp_day - day).days, "strike": strike,
                 "entry_time": held["time"], "exit_time": f"{(close_minute + 1) // 60:02d}:{(close_minute + 1) % 60:02d}",
@@ -199,7 +199,7 @@ def _trade_day(day, spot, exp_day, exp, groups, legs, args):
             held = {"strike": strike, "ce_in": pc, "pe_in": pp, "entry": pc + pp, "vwap": vwap,
                     "time": f"{(close_minute + 1) // 60:02d}:{(close_minute + 1) % 60:02d}",
                     "minute": close_minute + 1,
-                    "charges": charges("SELL", pc, qty) + charges("SELL", pp, qty)}
+                    "charges": charges("SELL", pc, qty, day) + charges("SELL", pp, qty, day)}
     return trades
 
 

@@ -290,6 +290,11 @@ the chart. Each strike has a call bar and a put bar, with:
 
 ### Worked example: NIFTY, 30-Nov-2026 at 15:14
 
+**Changes are marked.** A bar whose open interest changed slides and blinks, then
+keeps the changed part in blue for 30 seconds: solid is added, hollow is closed.
+The six largest carry their amount, and the status line keeps the biggest one with
+its time. Settings: "Highlight Changes" and "Keep Highlight For (seconds)".
+
 ![OI Profile, NIFTY 01DEC26, 30-Nov-2026 15:14](images/oi-guide/1-oi-profile.png)
 
 NIFTY was at **25,966.10**, so ATM was the **25,950** strike. Four strikes
@@ -1008,6 +1013,92 @@ every number on it comes from the server endpoint `/vegaanalysis/api/data`.
     never recompute.
   - A warm-up at 09:16:30 preloads the day.
 - **Missing prices:** a leg's missing candle carries its last traded price.
+- **The StockMojo reading without StockMojo (the default):** OpenAlgo works the
+  same lines out from the broker's own candles (`services/vega_basis.py`). The
+  rules were read off StockMojo's lines of 11, 14 and 15 December 2026.
+  - The vegas are solved on the future of the option's own expiry. A weekly
+    has none, and takes strike + call - put of the latest ATM strike.
+  - A stock's ATM is the strike nearest that future, an index's the one
+    nearest its spot. Auto takes the latest price, Fixed the close of 09:15.
+  - A strike not traded at 09:15 starts from the previous session's close.
+  - When the broker refuses any price the lines need, the page says which and
+    draws nothing: a refusal is never shown as a strike that did not trade.
+  - A longer candle is the 1m line at its last minute, and the day runs to the
+    end of the option session (15:44).
+  - How close it is, on those days: the day's average vega within 0.06% for
+    every index and stock with complete candles; SENSEX's line within 0.01% of
+    the day's range at every minute, NIFTY's within 1%. What stays different:
+    StockMojo's own 09:15 reading is sometimes seconds old, most often in a
+    thinly traded stock (MARUTI, ABB), and that moves its whole line up or down
+    by a fixed amount.
+- **Every F&O stock's minutes, collected (`MINUTE_CANDLES_ENABLED=true`):**
+  12 seconds into each minute, OpenAlgo asks the broker for the minute just
+  finished of about 9,150 contracts: every F&O stock's future and the calls and
+  puts of its nearest expiry, 18 strikes out of the money and 5 in. That is
+  about 20 requests a minute (500 contracts each), about 600 of Upstox's 2,000
+  in 30 minutes, so run it on one server per broker account. Any stock then
+  opens from memory instead of 33 history requests.
+  - The candles are the broker's own. A contract with any minute missing is
+    asked of the broker as before, never drawn with a hole.
+  - Between 16:20 and midnight the missed minutes of the last five days kept are
+    filled from the broker's history (`MINUTE_CANDLES_FILL_GAPS`, on by default).
+    It stops while the request allowance is low, so many gaps can take more than
+    one evening.
+  - After the close the day becomes one file,
+    `db/candles_1m/date=<day>/day.parquet`, about 30 MB. The recorded indices
+    and commodities are not in it: the OI Flow record and Historify have them.
+  - Settings: `MINUTE_CANDLES_OTM` (18), `MINUTE_CANDLES_ITM` (5),
+    `MINUTE_CANDLES_KEEP_DAYS` (1000), `CANDLE_LAKE_DIR`. Needs a broker with
+    `broker/<name>/api/minute_candles.py`; today that is Upstox.
+- **Past days, kept (`db/vega_history/`):** each finished day's call and put
+  lines, one value a minute, for Auto and Fixed strikes. Vega Analysis (strike
+  window) draws them on the chart and loads more as you scroll back.
+  - A longer candle shows the last minute inside it: a daily candle shows the
+    day's closing value. Each day starts again from 0.
+  - Auto uses the ATM at the end of the day, which nobody knew that morning.
+    Fixed uses the first minute's ATM and nothing later.
+  - Added between 20:35 and midnight from the minutes collected above. NIFTY and
+    SENSEX, and a stock whose price left the strikes collected, are read from the
+    Vega Analysis page's own calculation. Off with `VEGA_HISTORY_ENABLED=false`.
+  - A day with a price missing is left out with its reason and tried again on
+    the next evenings.
+- **StockMojo data (optional):** with `VEGA_SOURCE=stockmojo_first` and a
+  StockMojo login saved on the server (`db/stockmojo_auth.json`), the
+  StockMojo reading is read from StockMojo itself for every F&O stock and NSE
+  or BSE index it lists: one request per underlying and day, no broker
+  history at all, under a second.
+  - The reading shows StockMojo's data only, laid out as StockMojo's own
+    Vega Analysis page: a settings column (Live or Historical, a date with
+    previous and next trading day, the expiry with its days left, 1m to 15m,
+    Chart or Chart + Table, Auto or Fixed strikes), StockMojo's last data
+    time in Live (the end of the last minute, as StockMojo prints it), the
+    four lines in StockMojo's colours (Future or Synth Future, as StockMojo
+    names it, Call Vega, Put Vega and Put-Call Difference), each toggled
+    from the legend, a tooltip, and under the chart, so the chart keeps the
+    full width, the minute table shaded as StockMojo shades it (the column's
+    high and low strong, every other value by its last move, the number
+    green, red or grey by its sign, "-0.00" kept), sortable by time.
+  - Candles are built from StockMojo's minutes the way its page builds them:
+    counted from the session's first minute, each taking its last minute.
+  - Historical mode reads StockMojo's historical lines, today included, as
+    StockMojo's page does (they can differ a little from the Live lines), and
+    offers the expiries open on that day, expired ones included.
+  - Live lines are refreshed every 30 s, the refresh rate of StockMojo's own
+    page. Finished past days are saved apart from OpenAlgo's own result.
+  - When StockMojo cannot answer (no login, a plan that ended, a day outside
+    the plan, a symbol or expiry it does not list, no answer in time), the
+    chart shows why and nothing else is drawn in its place. A refused login
+    pauses StockMojo requests for 10 minutes, or until a new login is saved
+    to the login file, whichever comes first. StockMojo allows one login at
+    a time, so a server can keep its own alive with a job that signs in
+    again with Google when the saved login is refused.
+  - The chart study on /trading uses StockMojo's colours, shows the Put-Call
+    Difference by default, refreshes every 30 s, and its table shows why when
+    StockMojo cannot answer. Its Data row names StockMojo and its last minute.
+  - Telegram (when the bot is on and notifications are enabled): one warning
+    when StockMojo refuses the saved login or it has expired, and one when the
+    plan ends within a day; each kind at most every 6 hours.
+  - Commodities (MCX) always use OpenAlgo's own calculation.
 
 ### Formulas
 For every leg, at every candle:
@@ -1220,6 +1311,128 @@ so its numbers on this day would differ a little. The formula is the same.
 
 ---
 
+## Premium Decay
+
+`/premiumdecay` works like StockMojo's Premium Decay page. By default OpenAlgo
+works the totals out itself from the broker's one-minute candles
+(`services/premium_decay_service.py`), with the strikes chosen by the rule
+below; every F&O stock and index can be chosen. With
+`VEGA_SOURCE=stockmojo_first` it reads StockMojo's totals with the StockMojo
+login instead. On OpenAlgo's own data:
+
+- a strike keeps its last price through minutes it does not trade in, and one
+  not traded yet counts from the previous session's close;
+- 5m, 15m and 1h show the chosen session only;
+- the totals have not been compared with StockMojo's, which refused the login
+  before a day of them was kept.
+
+The rest of this section is what the page draws, from either source.
+
+- **What it draws.** StockMojo adds up the call premiums and the put premiums
+  of the chosen strikes, minute by minute. The first chart (Premium Decay)
+  draws how far each total has moved since the day began (CE Change, PE
+  Change, shaded from zero), the second (Call vs Put Premium) the totals
+  themselves; both draw the future on the left scale. A falling line is
+  premium decaying.
+- **Baseline.** 1m Close measures from the first minute's close, Day Open
+  from the day's open; both come from StockMojo. Running Avg adds the
+  average of every value so far.
+- **Strikes, chosen as StockMojo's page chooses them.** ATM ± range (All, or
+  1 to 20 strikes either side) or a fixed centre strike ± range. ATM is the
+  strike nearest the centre price: the future of the chosen expiry, else a
+  synthetic future (the median of strike + call - put over the three strikes
+  whose call and put prices are closest, trusted within 5% of the nearest
+  future), else the nearest future, else the spot. Live reads the live option
+  chain and keeps the strikes it opened with on every 30 s refresh;
+  Historical reads the chain at the session's last minute (15:44 from 7 Dec
+  2026, 15:39 from 3 Aug 2026, 15:29 before) and asks for the strikes by
+  price. The Range shown is the lowest and highest strike taken.
+- **Timeframes.** 1m, 5m, 15m and 1h. Past 1m StockMojo sends a few days and
+  the chart shows all but the oldest, each day measured from its own
+  baseline, as StockMojo's page shows them.
+- **When StockMojo cannot answer** (no login, a plan that ended, a day outside
+  the plan, a name or expiry it does not list), both charts show why.
+- **Not copied:** StockMojo's Drawing mode (its drawing tools) and Custom
+  Strikes.
+
+## OI Change (its own pane)
+
+`strategies/indicators/oi_change.js`. Two bars a candle: the change of call and of
+put open interest since the candle before. Above zero is added, below is closed.
+
+- **First candle of a day:** measured from the close before, using the exchange's
+  own file when it is in hand and the last recorded reading otherwise.
+- **Expiries Included:** by nearness, not by date, so a saved chart rolls on by
+  itself. The pane names the dates of the day under the pointer.
+- **Strikes Above/Below ATM:** a window fixed for the whole day around that day's
+  last price. Custom strikes replace it: `25300, 25400-25600` (a range takes
+  every 50).
+- **Where it comes from:** today from the OI Flow recorder (nearest expiry) and
+  `services/oi_expiries.py` (the next five, NIFTY and SENSEX). Past days from
+  `db/oi_history`, written each evening by `services/oi_change_days.py`.
+- **Not shown:** the settlement figure of the evening, which belongs to no candle.
+  On days worked out from stored prices it is part of the next day's first candle.
+
+## Smart OI
+
+`/smartoi` works like StockMojo's Smart OI page, from the open interest
+OpenAlgo records itself. `VEGA_SOURCE=stockmojo_first` reads StockMojo with the
+StockMojo login instead, and falls back to the record with StockMojo's reason
+in a banner.
+
+- **Indices:** the OI Flow record (`OI_FLOW_UNDERLYINGS`), every minute.
+- **Stocks:** `services/stock_oi.py`, on with `MINUTE_CANDLES_ENABLED=true`.
+  Every strike of each stock's nearest expiry (about 15,000 contracts, 30
+  requests a reading) is read at the close of each 3m and 5m candle, so 3m, 5m
+  and 15m are exact. A stock somebody has open is read every minute from then
+  on; before that some 1m candles are empty, and the page says so. About 420
+  of Upstox's 2,000 requests in 30 minutes, on top of the candles' 600.
+- **Nothing partial.** A minute in which any strike of the stock was not
+  answered is left out, and the page says how many readings failed.
+- **Kept** in `db/stock_oi/date=<day>/day.parquet` (`STOCK_OI_DIR`), as many
+  days as `MINUTE_CANDLES_KEEP_DAYS`. A past day can be shown from the day
+  recording began, for the nearest expiry of that day only.
+- **A stock's ATM** is the strike nearest the future of that expiry.
+- **Not compared with StockMojo for stocks:** its login was refused before a
+  stock's Smart OI was saved. The arithmetic is the indices', checked below.
+
+- **What it draws.** StockMojo adds up the call OI and the put OI of the
+  chosen strikes, minute by minute, with the call and put volume traded
+  each minute. The main chart has the underlying's candles above, the Smart
+  OI candles below them (each candle's rise in put OI less its rise in call
+  OI: green is puts building faster than calls) and each candle's call and
+  put volume along the bottom. Beside it: Put OI, Call OI and PE-CE as the
+  day's change (Chg) or the totals (Total), and the OI PCR with the day's
+  volume PCR so far. Live, every change is measured from the session
+  before's close; a past day is measured from its open, as StockMojo's page
+  measures it.
+- **Candles.** 1m, 3m (the default), 5m and 15m, counted from the first
+  minute; a candle closes on the minute before the next one starts. Replay
+  steps through the session minute by minute.
+- **Strikes, chosen as StockMojo's page chooses them.** Auto ATM: All (every
+  strike) or 1 to 20 either side, live StockMojo picks ATM itself. Fixed: a
+  strike ± range, sent live as that strike's call and put ids; choosing
+  Fixed with All starts at 5, and choosing All goes back to Auto ATM. A past
+  day takes ATM from the chain at the session's last minute (the Premium
+  Decay rule) and asks for the strikes by price.
+- **Checked on 21-Dec-2026 NIFTY:** the page's port of StockMojo's arithmetic
+  gives StockMojo's own readings to the digit on 1m, 3m, 5m and 15m (Call OI
+  +6.41 Cr, Put OI -2.92 Cr, PE-CE -9.33 Cr, OI PCR 0.559, Vol PCR 0.986,
+  last 3m candle +17.78 L).
+- **The record is close, not identical.** Against StockMojo's 391 minutes
+  that day the record's totals match exactly on 122 of 780 sides, within
+  0.01% on most and 0.455% at worst (09:16); about 3 Smart OI candles in 4
+  on 1m are within 5% and nearly all take the same colour. Each side reads
+  the open interest at its own second of the minute. The record holds only
+  the expiry it records, and only from the day it started recording; asking
+  it for another expiry is refused with the expiry it does hold.
+  Live out of hours, it shows its latest recorded session.
+- **Layout.** The page fills the screen between the app's bars: one row of
+  settings, the main chart on the left, the OI chart (with its Chg/Total
+  switch in the legend) and the PCR chart on the right, as StockMojo lays
+  them out.
+- **When neither can answer,** the charts show both reasons.
+
 ## 9. Using them together
 
 1. **Open:** watch Writer Flow for 15–30 minutes. Note the call ceiling and
@@ -1260,6 +1473,9 @@ and the weakening 26,000 wall was the obvious test.
 | Option Levels core | `services/oi_levels/core.py`, `services/oi_levels_service.py` |
 | OI Profile | `services/oi_profile_service.py`, `services/nse_oi_bhavcopy.py`, `blueprints/oiprofile.py` |
 | Vega Analysis | `services/vega_analysis_service.py`, `services/vega_warmup_service.py`, `blueprints/vegaanalysis.py` |
+| Minute candles of every F&O stock | `services/minute_collector.py`, `database/candle_lake.py`, `broker/upstox/api/minute_candles.py` |
+| Premium Decay | `services/premium_decay_service.py`, `services/fno_calendar.py`, `services/stockmojo_premium_decay.py`, `blueprints/premiumdecay.py`, `frontend/src/pages/PremiumDecay.tsx`, `frontend/src/lib/premiumDecay.ts` |
+| Smart OI (StockMojo, record fallback) | `services/stockmojo_smart_oi.py`, `services/smart_oi_service.py`, `blueprints/smartoi.py`, `frontend/src/pages/SmartOi.tsx`, `frontend/src/lib/smartOi.ts` |
 | Options store | `services/options_store_service.py`, `database/historify_db.py` |
 | Worked examples (this guide's pictures and numbers) | `scripts/oi_guide_examples.py`, output in `docs/images/oi-guide/` |
 | Chart indicators | `strategies/indicators/oi_profile_live.js`, `writer_flow_live.js` (Writer Flow, Totals, Trend, Option Levels), `confluence_levels.js`, `vega_window.js`, `ce_pe_vega.js` |

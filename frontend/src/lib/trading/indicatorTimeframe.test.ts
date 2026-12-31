@@ -193,28 +193,6 @@ describe('withTimeframe', () => {
     expect(values.sma.every((v) => v === null)).toBe(true)
   })
 
-  it('runs a lower timeframe on the chart bars and says why, never throws', () => {
-    const w = withTimeframe(core, smaStudy())
-    const bars = sessions(1)
-    expect(run(w, bars, null, '1m').values).toEqual(
-      smaStudy().calc(bars, { length: 3 }, {}, ctx('5m'))
-    )
-    const statuses: unknown[] = []
-    w.attach!({
-      settings: () => ({ length: 3, tf: '1m' }),
-      interval: () => '5m',
-      bars: () => bars,
-      store: {},
-      requestRecompute: () => {},
-      setDataStatus: (s: unknown) => statuses.push(s),
-    } as never)
-    expect(statuses).toHaveLength(1)
-    const st = statuses[0] as { state: string; error: Error }
-    expect(st.state).toBe('error')
-    expect(st.error).toBeInstanceOf(core.IndicatorInputError)
-    expect(st.error.message).toMatch(/not higher than the chart's 5m/)
-  })
-
   it('hands drawings the higher bars, so they land at the higher times', () => {
     let seen: readonly Bar[] = []
     const w = withTimeframe(

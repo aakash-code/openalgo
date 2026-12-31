@@ -6,7 +6,7 @@ Handles scheduled historical data downloads using APScheduler (Flask/sync versio
 
 import threading
 from datetime import datetime, timedelta
-from typing import Any, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.cron import CronTrigger

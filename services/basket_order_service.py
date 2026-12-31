@@ -2,7 +2,7 @@ import copy
 import importlib
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from typing import Any, Optional, Union
+from typing import Any, Dict, List, Optional, Tuple, Union
 
 from database.auth_db import get_auth_token_broker
 from database.settings_db import get_analyze_mode
@@ -431,10 +431,11 @@ def place_basket_order(
     # Case 1: API-based authentication
     if api_key and not (auth_token and broker):
         # Check if order should be routed to Action Center (semi-auto mode)
-        from services.order_router_service import queue_order, should_route_to_pending
+        from services.order_router_service import hold_for_approval
 
-        if should_route_to_pending(api_key, "basketorder"):
-            return queue_order(api_key, original_data, "basketorder")
+        held = hold_for_approval(api_key, original_data, "basketorder")
+        if held is not None:
+            return held
 
         AUTH_TOKEN, broker_name = get_auth_token_broker(api_key)
         if AUTH_TOKEN is None:

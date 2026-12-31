@@ -47,6 +47,27 @@ export interface VegaAnalysisData {
   avg_pe_vega: number | null
   strike_table: VegaStrikeRow[]
   missing_legs: string[]
+  /** Where the lines came from: StockMojo's own data, or OpenAlgo's calculation. */
+  source?: 'stockmojo' | 'own'
+  /** StockMojo's last minute, "YYYY-MM-DD HH:MM:SS" IST. */
+  data_time?: string | null
+  /** What StockMojo calls the price line: "Future", or "Synth Future" when it builds one. */
+  price_label?: string
+  /** Live, when the last session has no prices yet: that day. `date` is the older one shown. */
+  missing_day?: string
+}
+
+/** StockMojo's expiries for an underlying (Live, or open on a day) and its trading days. */
+export interface StockMojoCalendar {
+  underlying: string
+  /** "YYYY-MM-DD", nearest first. */
+  expiries: string[]
+  days_to_expiry: number[]
+  prev_day: string | null
+  next_day: string | null
+  first_day: string | null
+  last_day: string | null
+  latest_day: string | null
 }
 
 export interface VegaAnalysisResponse {
@@ -68,6 +89,14 @@ export const vegaAnalysisApi = {
     method?: VegaMethod
   }): Promise<VegaAnalysisResponse> => {
     const response = await webClient.post<VegaAnalysisResponse>('/vegaanalysis/api/data', params)
+    return response.data
+  },
+
+  getStockMojoCalendar: async (params: {
+    underlying: string
+    date?: string
+  }): Promise<{ status: 'success' | 'error'; message?: string; data?: StockMojoCalendar }> => {
+    const response = await webClient.get('/vegaanalysis/api/stockmojo/calendar', { params })
     return response.data
   },
 }

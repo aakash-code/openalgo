@@ -27,7 +27,7 @@ for the exact client-facing payloads your normalized dict must be able to fill
 
 ### Depth levels beyond 5
 
-`depth_level` may be 5, 20, 30, or 50 depending on broker capability. Declare
+`depth_level` may be 5, 20, 30, 50, or 200 depending on broker capability. Declare
 what you actually support via `get_supported_depth_levels()`, fall back in
 `subscribe()` to a level you serve (your registry's `get_fallback_depth_level`,
 as `broker/angel/streaming/angel_adapter.py` does) and return that level as
@@ -48,7 +48,7 @@ levels than the book carries.
 
 ## Repo-wide invariants that apply here
 
-Read the two "do not break this" blocks in the root `CLAUDE.md` before writing
+Read the ZeroMQ bus and multi-session login invariants in the root `CLAUDE.md` before writing
 socket code:
 
 - **ZeroMQ bus: SUB binds, PUBs connect.** Your adapter is a publisher. It
@@ -70,6 +70,9 @@ socket code:
 - **Re-read a fresh token on reconnect** (`get_auth_token(user_id,
   bypass_cache=True)`) — Indian broker tokens roll over ~3 AM IST. Bounded
   auth-refresh retry instead of dying on the first 403.
+- **The certificate check stays on.** Pass `sslopt=verified_sslopt()` from
+  `utils/tls.py` to `run_forever` and `create_connection`: the feed carries the
+  access token, so a server that cannot prove its name must not receive it.
 - **Keepalive and the data-stall watchdog.** `run_forever(ping_interval,
   ping_timeout)` keeps the socket alive; it does not prove data is flowing. A
   Noren session kept answering heartbeats while sending no ticks for the rest

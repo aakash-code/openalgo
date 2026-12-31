@@ -98,7 +98,7 @@ from typing import TYPE_CHECKING, Any, ClassVar
 
 from agno.exceptions import RetryAgentRun
 
-from services.agent import prompts
+from database.sandbox_types import quantity_read
 from services.agent.safety import audit as audit_trail
 from services.agent.safety.risk import RiskCode, Verdict, get_guard
 from services.agent.tools.base import OpenAlgoToolkit, extract_detail
@@ -301,7 +301,7 @@ def _decimal(value: Any) -> Decimal | None:
     return parsed if parsed.is_finite() else None
 
 
-def _smart_order_leg(target: int, held: int, action: str, quantity: int) -> tuple[str, int]:
+def _smart_order_leg(target: int, held: float, action: str, quantity: int) -> tuple[str, float]:
     """The side and size a smart order sends: the difference between ``target`` and ``held``.
 
     With no position and no target it sends ``quantity`` in ``action``. A target
@@ -1296,7 +1296,7 @@ class OrdersToolkit(OpenAlgoToolkit):
         Returns:
             A ``<tool_result>`` block wrapping the capped JSON.
         """
-        return prompts.wrap_tool_result(tool, self.to_json(payload), **attributes)
+        return self.wrap_result(tool, payload, **attributes)
 
     def _guard(self) -> RiskGuard:
         """The risk guard for this agent session.
@@ -1617,96 +1617,12 @@ class OrdersToolkit(OpenAlgoToolkit):
     # -- reads the guard needs, all of them fail open ------------------------
 
     def _last_traded_price(self, symbol: str, exchange: str) -> Decimal | None:
-        """Fetch the last traded price for the guard's pricing checks.
-
-        The guard does no I/O, so the number it compares against is fetched
-        here. This read **fails open**: on any failure it returns None and the
-        guard skips the notional and deviation checks with a warning, because
-        refusing an order the operator already approved over a quote endpoint
-        hiccup is the worse failure, and the broker still runs its own checks.
-
-        Args:
-            symbol: OpenAlgo symbol.
-            exchange: Exchange code.
-
-        Returns:
-            The last traded price, or None when it could not be read.
-        """
-        try:
-            from services.quotes_service import get_quotes
-
-            success, response, status = get_quotes(
-                symbol=symbol, exchange=exchange, api_key=self.api_key
-            )
-        except Exception:
-            logger.exception(
-                "Agent order tools could not read a quote for %s on %s; the guard's pricing "
-                "checks will be skipped",
-                symbol,
-                exchange,
-            )
-            return None
-
-        if not success or not isinstance(response, Mapping):
-            logger.warning(
-                "Agent order tools got no usable quote for %s on %s (HTTP %s); the guard's "
-                "pricing checks will be skipped",
-                symbol,
-                exchange,
-                status,
-            )
-            return None
-
-        data = response.get("data")
-        source = data if isinstance(data, Mapping) else response
-        for key in _LTP_KEYS:
-            price = _decimal(source.get(key))
-            if price is not None and price > 0:
-                return price
-
-        logger.warning(
-            "Agent order tools found no last traded price in the quote for %s on %s",
-            symbol,
-            exchange,
-        )
-        return None
+        """The last traded price for the guard's pricing checks; see :func:`last_traded_price`."""
+        return last_traded_price(symbol, exchange, self.api_key)
 
     def _available_funds(self) -> Decimal | None:
-        """Fetch spendable cash for the guard's affordability check.
-
-        Fails open for the same reason as :meth:`_last_traded_price`.
-
-        Returns:
-            Available cash, or None when it could not be read.
-        """
-        try:
-            from services.funds_service import get_funds
-
-            success, response, status = get_funds(api_key=self.api_key)
-        except Exception:
-            logger.exception(
-                "Agent order tools could not read account funds; the guard's affordability "
-                "check will be skipped"
-            )
-            return None
-
-        if not success or not isinstance(response, Mapping):
-            logger.warning(
-                "Agent order tools got no usable funds payload (HTTP %s); the guard's "
-                "affordability check will be skipped",
-                status,
-            )
-            return None
-
-        data = response.get("data")
-        source = data if isinstance(data, Mapping) else response
-        for key in _FUNDS_KEYS:
-            cash = _decimal(source.get(key))
-            if cash is not None:
-                return cash
-
-        logger.warning("Agent order tools found no cash figure in the funds payload")
-        return None
+        """Spendable cash for the guard's affordability check; see :func:`available_funds`."""
+        return available_funds(self.api_key)
 
     def _analyzer_mode(self) -> bool | None:
         """Read the platform analyzer toggle for the guard.
@@ -1729,7 +1645,7 @@ class OrdersToolkit(OpenAlgoToolkit):
             logger.exception("Agent order tools could not read the platform analyzer toggle")
             return None
 
-    def _open_position_quantity(self, symbol: str, exchange: str, product: str) -> int | None:
+    def _open_position_quantity(self, symbol: str, exchange: str, product: str) -> float | None:
         """Read the signed quantity held in one symbol and product.
 
         Args:
@@ -1765,7 +1681,7 @@ class OrdersToolkit(OpenAlgoToolkit):
             return None
 
         held = _decimal(response.get("quantity"))
-        return int(held) if held is not None else None
+        return quantity_read(held, response.get("mode")) if held is not None else None
 
     def _square_off(self, symbol: str, exchange: str, product: str) -> Any:
         """Close one position by sending an offsetting order at market.
@@ -1831,6 +1747,102 @@ def _verify_toolkit() -> None:
             "list becomes a requires_confirmation_tools entry, and one that matches no tool "
             "silently removes the human approval gate instead of failing."
         )
+
+
+def last_traded_price(symbol: str, exchange: str, api_key: str | None) -> Decimal | None:
+    """Fetch the last traded price for the guard's pricing checks.
+
+    The guard does no I/O, so the number it compares against is fetched
+    here. This read **fails open**: on any failure it returns None and the
+    guard skips the notional and deviation checks with a warning, because
+    refusing an order the operator already approved over a quote endpoint
+    hiccup is the worse failure, and the broker still runs its own checks.
+
+    Args:
+        symbol: OpenAlgo symbol.
+        exchange: Exchange code.
+        api_key: The account's API key the quote is read with.
+
+    Returns:
+        The last traded price, or None when it could not be read.
+    """
+    try:
+        from services.quotes_service import get_quotes
+
+        success, response, status = get_quotes(symbol=symbol, exchange=exchange, api_key=api_key)
+    except Exception:
+        logger.exception(
+            "Agent order tools could not read a quote for %s on %s; the guard's pricing "
+            "checks will be skipped",
+            symbol,
+            exchange,
+        )
+        return None
+
+    if not success or not isinstance(response, Mapping):
+        logger.warning(
+            "Agent order tools got no usable quote for %s on %s (HTTP %s); the guard's "
+            "pricing checks will be skipped",
+            symbol,
+            exchange,
+            status,
+        )
+        return None
+
+    data = response.get("data")
+    source = data if isinstance(data, Mapping) else response
+    for key in _LTP_KEYS:
+        price = _decimal(source.get(key))
+        if price is not None and price > 0:
+            return price
+
+    logger.warning(
+        "Agent order tools found no last traded price in the quote for %s on %s",
+        symbol,
+        exchange,
+    )
+    return None
+
+
+def available_funds(api_key: str | None) -> Decimal | None:
+    """Fetch spendable cash for the guard's affordability check.
+
+    Fails open for the same reason as :func:`last_traded_price`.
+
+    Args:
+        api_key: The account's API key the funds are read with.
+
+    Returns:
+        Available cash, or None when it could not be read.
+    """
+    try:
+        from services.funds_service import get_funds
+
+        success, response, status = get_funds(api_key=api_key)
+    except Exception:
+        logger.exception(
+            "Agent order tools could not read account funds; the guard's affordability "
+            "check will be skipped"
+        )
+        return None
+
+    if not success or not isinstance(response, Mapping):
+        logger.warning(
+            "Agent order tools got no usable funds payload (HTTP %s); the guard's "
+            "affordability check will be skipped",
+            status,
+        )
+        return None
+
+    data = response.get("data")
+    source = data if isinstance(data, Mapping) else response
+    for key in _FUNDS_KEYS:
+        cash = _decimal(source.get(key))
+        if cash is not None:
+            return cash
+
+    logger.warning("Agent order tools found no cash figure in the funds payload")
+    return None
 
 
 _verify_toolkit()

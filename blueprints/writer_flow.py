@@ -5,6 +5,7 @@ Writer Flow API: what option writers did at each strike through the day.
     GET /writerflow/api/flow       the day read strike by strike, for the page and the chart
     GET /writerflow/api/read       the market read: who leads, futures, levels, volatility
     GET/POST /writerflow/api/read/settings   its switches (read, Telegram, sound)
+    GET /writerflow/api/oichange   call and put open interest added on each candle, past days too
 
 Reads only db/oi_flow.duckdb, which the OI Flow recorder fills; it makes no
 broker call of its own, so opening the page costs the broker nothing. The chart
@@ -399,3 +400,62 @@ def broker_calls():
     return jsonify(
         {"status": "success", "calls": broker_call_stats.snapshot(), "book": get_book().health()}
     )
+
+
+def _whole_numbers(text: str, low: int, high: int) -> tuple[int, ...]:
+    """The numbers of a comma list, each within bounds.
+
+    Raises:
+        ValueError: one is not a whole number, or outside them.
+    """
+    found = tuple(dict.fromkeys(int(part) for part in text.split(",") if part.strip()))
+    if any(not low <= n <= high for n in found):
+        raise ValueError("out of bounds")
+    return found
+
+
+@writer_flow_bp.route("/writerflow/api/oichange", methods=["GET"])
+@check_session_validity
+def oi_change():
+    """Call and put open interest added or closed since each day's start, many days in one answer."""
+    from services import oi_change as calc
+    from services.oi_change_days import answer
+
+    args = request.args
+    try:
+        ask = calc.Ask(
+            underlying=args.get("underlying", "").strip().upper(),
+            first=date.fromisoformat(args.get("from", "")),
+            last=date.fromisoformat(args.get("to", "")),
+            ranks=_whole_numbers(args.get("expiries", "1"), 1, calc.MOST_EXPIRIES),
+            window=int(args.get("strikes", "0")),
+            calls=_whole_numbers(args.get("calls", ""), 1, 1_000_000),
+            puts=_whole_numbers(args.get("puts", ""), 1, 1_000_000),
+            minutes=int(args.get("minutes", "1")),
+        )
+    except ValueError:
+        return jsonify(
+            {"status": "error", "message": "Choose valid dates, expiries, strikes and a timeframe."}
+        ), 400
+    if not UNDERLYING_RE.match(ask.underlying):
+        return jsonify({"status": "error", "message": "Choose an underlying, such as NIFTY."}), 400
+    if ask.window not in calc.WINDOWS or not 1 <= ask.minutes <= 1440 or not ask.ranks:
+        return jsonify(
+            {
+                "status": "error",
+                "message": "Choose at least one expiry, and All, 15, 10 or 5 strikes.",
+            }
+        ), 400
+    most = calc.MOST_DAYS_CUSTOM if ask.custom else calc.MOST_DAYS
+    if not 0 <= (ask.last - ask.first).days < most:
+        return jsonify(
+            {"status": "error", "message": f"Choose at most {most} days at a time."}
+        ), 400
+    try:
+        data = answer(ask, datetime.now(ZoneInfo("Asia/Kolkata")).date())
+    except Exception:
+        logger.exception(f"OI Change: reading {ask.underlying} failed")
+        return jsonify(
+            {"status": "error", "message": "Could not read OI Change. Try again in a moment."}
+        ), 500
+    return jsonify({"status": "success", "data": data}), 200

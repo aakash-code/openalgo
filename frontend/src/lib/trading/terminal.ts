@@ -8,13 +8,14 @@
  * chart, the 60fps tick path, and the WebSocket lifecycle stay off React's
  * render path, and unmount is a single `destroy()`.
  *
- * Ported from the standalone /trading page; the trading flow (history → live
+ * Ported from the standalone /charts page; the trading flow (history → live
  * candles → on-chart order lines, right-click to place, drag to modify, ✕ to
  * cancel, real-time order stream, REST fallback) is unchanged.
  */
 
 import type {
   ChartObjectSnapshot,
+  DataFeed,
   IndicatorBarSource,
   IndicatorInputCondition,
   IndicatorState,
@@ -111,6 +112,7 @@ import {
   storedComparisonMode,
 } from './comparisonScale'
 import { ExpressionFeed, isChartExpression, resolveLeg } from './expressionFeed'
+import { withFormulaBars } from './formulaBarsProvider'
 import {
   type IndicatorTemplateMode,
   planIndicatorTemplate,
@@ -305,6 +307,7 @@ import { fmtPrice, money, priceDp, snapTick, tickSize } from './format'
 import {
   applyTimeframeToAll,
   hasOwnAttach,
+  MIN_LOWER_SECONDS,
   safeIntervalSeconds,
   TF_KEY,
 } from './indicatorTimeframe'
@@ -326,6 +329,7 @@ import {
 } from './legend'
 import { fileForScriptId, isScriptInstance } from './openscriptFiles'
 import { loadOpenScriptStudies, SCRIPT_ALERT_EVENT } from './openscriptStudies'
+import { syncPrimitiveVisibility } from './primitiveVisibility'
 import { profileIntervalSupported, selectProfileInterval } from './profileIntervals'
 import { ProfileLayer, type ProfileMenuAction } from './profileLayer'
 import {
@@ -336,7 +340,6 @@ import {
   readProfileSettings,
 } from './profileSettings'
 import { profileSettingsView } from './profileSettingsView'
-import { syncPrimitiveVisibility } from './primitiveVisibility'
 import {
   VOLUME_DEFAULTS,
   volumeAverage,
@@ -2978,23 +2981,46 @@ export class TradingTerminal {
     // broker session, the same bar cache, and the same rule about never
     // serving a forming bar from it. Nothing about the key reaches a chart
     // setting, so a saved layout carries the study's symbol and no credential.
-    if (this.timeframes) this.chart.setBarsProvider(this.timeframes.provider)
+    // A study on a formula chart reads the formula through the feed the chart
+    // draws it from (fork: formulaBarsProvider.ts); everything else is as before.
+    const formulaFeed: DataFeed = {
+      getBars: (request) => {
+        const inner = this.timeframes?.feed ?? this.cachedBars ?? this.rest
+        const feed =
+          this.exprFeed ?? (inner ? new ExpressionFeed(inner, () => this.exprLegExchange) : null)
+        if (!feed) return Promise.reject(new Error('The chart has no history source yet.'))
+        return feed.getBars(request)
+      },
+    }
+    const isChartFormula = (symbol: string) =>
+      this.sym?.synthetic === true && this.sym.symbol === symbol
+    if (this.timeframes)
+      this.chart.setBarsProvider(
+        withFormulaBars(this.timeframes.provider, formulaFeed, nowSec, isChartFormula)
+      )
     else
-      this.chart.setBarsProvider(async (request) => {
-        const feed = this.timeframes?.feed ?? this.cachedBars ?? this.rest
-        if (!feed) return []
-        const bars = await feed.getBars({
-          symbol: request.symbol,
-          // An indicator naming only a symbol means "on this chart's exchange",
-          // which is the common case for a benchmark on the same venue.
-          exchange: request.exchange ?? this.sym?.exchange ?? '',
-          interval: request.interval,
-          from: request.from,
-          to: request.to,
-          signal: request.signal,
-        })
-        return bars
-      })
+      this.chart.setBarsProvider(
+        withFormulaBars(
+          async (request) => {
+            const feed = this.timeframes?.feed ?? this.cachedBars ?? this.rest
+            if (!feed) return []
+            const bars = await feed.getBars({
+              symbol: request.symbol,
+              // An indicator naming only a symbol means "on this chart's exchange",
+              // which is the common case for a benchmark on the same venue.
+              exchange: request.exchange ?? this.sym?.exchange ?? '',
+              interval: request.interval,
+              from: request.from,
+              to: request.to,
+              signal: request.signal,
+            })
+            return bars
+          },
+          formulaFeed,
+          nowSec,
+          isChartFormula
+        )
+      )
   }
 
   /** Safe link metadata for the active chart branding, if it supplies a destination. */
@@ -4878,14 +4904,16 @@ export class TradingTerminal {
       : this.availableIntervals
     // The empty entry is "the chart's own interval", which is how a study says
     // it is not folding at all.
-    // The Timeframe every study gets (indicatorTimeframe.ts) only folds up, so
-    // offer just the intervals above the chart's; a lower one could only ever
-    // produce the warning. A saved lower value still shows, below.
+    // The Timeframe every study gets (indicatorTimeframe.ts) takes any interval
+    // of a minute or more except the chart's own, which "Chart interval" is.
     let codes = offered
     if (field.key === TF_KEY) {
       const chartSec = safeIntervalSeconds(this.interval)
       if (chartSec !== null) {
-        codes = codes.filter((c) => (safeIntervalSeconds(c) ?? 0) > chartSec)
+        codes = codes.filter((c) => {
+          const sec = safeIntervalSeconds(c) ?? 0
+          return sec !== chartSec && (sec > chartSec || sec >= MIN_LOWER_SECONDS)
+        })
       }
     }
     const options = [

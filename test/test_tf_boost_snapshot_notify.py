@@ -140,6 +140,14 @@ def test_a_tick_that_writes_rows_announces_them(monkeypatch):
 # --- watchdog: a scheduler that stops must not stay stopped -------------------
 
 
+class _WednesdayMorning(datetime):
+    """The watchdog rests at weekends, so its tests bring their own weekday."""
+
+    @classmethod
+    def now(cls, tz=None):
+        return cls(2026, 9, 16, 11, 0, tzinfo=tz)
+
+
 def _run_watchdog_once(monkeypatch):
     """Drive one pass of the loop.
 
@@ -157,6 +165,7 @@ def _run_watchdog_once(monkeypatch):
         return calls["n"] > 1
 
     monkeypatch.setattr(rt, "wait_for", fake_wait)
+    monkeypatch.setattr(svc, "datetime", _WednesdayMorning)
     svc._watchdog_loop(object())
 
 

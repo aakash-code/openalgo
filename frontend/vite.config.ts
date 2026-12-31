@@ -2,12 +2,16 @@ import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 import path from 'path'
+import { chartNumbersInIndia } from './vite/chartNumbers'
+import { dashboardNumbersInIndia } from './vite/dashboardNumbers'
 
 // https://vite.dev/config/
 export default defineConfig({
   plugins: [
     react(),
     tailwindcss(),
+    dashboardNumbersInIndia(),
+    chartNumbersInIndia(),
     // No build-time compression plugin. The .br/.gz variants it used to emit
     // were force-committed with frontend/dist/ by CI, and because compressed
     // output can be neither deflated nor delta-compressed by git, they grew
@@ -22,9 +26,26 @@ export default defineConfig({
   define: {
     global: 'globalThis',
   },
+  // Vite 8 pre-bundles dependencies for its dev server without running plugin
+  // transforms on them, so the dashboard library would skip its locale switch,
+  // and react-components' charts get theirs from the pre-bundling plugins. An
+  // excluded package's own dependencies are not discovered, so recharts is
+  // named, else react-redux inside it loads a CommonJS shim the browser cannot.
+  optimizeDeps: {
+    exclude: ['@openuidev/dashboard-library'],
+    include: ['@openuidev/dashboard-library > recharts'],
+    rolldownOptions: {
+      plugins: [chartNumbersInIndia()],
+    },
+  },
   resolve: {
     alias: {
       '@': path.resolve(__dirname, './src'),
+      '@openuidev/devtools': path.resolve(__dirname, './src/lib/agent/openuiDevtoolsStub.ts'),
+      'lucide-react/dynamicIconImports.mjs': path.resolve(
+        __dirname,
+        './src/lib/agent/viewIcons.ts'
+      ),
     },
   },
   server: {
@@ -42,6 +63,10 @@ export default defineConfig({
         target: 'http://localhost:5000',
         changeOrigin: true,
       },
+      '/updates': {
+        target: 'http://localhost:5000',
+        changeOrigin: true,
+      },
       // User indicator modules are served by Flask from strategies/indicators,
       // never bundled, so the dev server has to pass them through too.
       '/custom-indicators': {
@@ -51,13 +76,13 @@ export default defineConfig({
       // Historify serves its own routes under /historify rather than /api/v1
       // (session auth, not API key), and webClient addresses them relatively.
       // Without this the dev server answers them itself and returns the SPA
-      // shell, so the screener's bar fetch and the expired-F&O calls fail on a
-      // JSON parse rather than a status code.
+      // shell, so the expired-F&O calls fail on a JSON parse
+      // rather than a status code.
       '/historify': {
         target: 'http://localhost:5000',
         changeOrigin: true,
       },
-      // Watchlists are the screener's symbol source, same arrangement.
+      // Watchlists, same arrangement.
       '/watchlist': {
         target: 'http://localhost:5000',
         changeOrigin: true,
@@ -77,13 +102,18 @@ export default defineConfig({
         // so an app-code change doesn't bust react/router/query for returning
         // users, and the browser can fetch vendor + page chunks in parallel.
         // Vite already splits the heavy charting libs (plotly, openalgo-charts)
-        // automatically, so we only carve out the framework core here.
-        manualChunks(id) {
-          if (!id.includes('node_modules')) return
-          if (/[\\/]node_modules[\\/](react|react-dom|react-router|react-router-dom|scheduler)[\\/]/.test(id)) {
-            return 'react-vendor'
-          }
-          if (id.includes('tanstack/react-query')) return 'tanstack'
+        // automatically. An icon that several pages use would be a chunk of its
+        // own, over a hundred of a few hundred bytes each, so those share one.
+        // The first group to match a module keeps it, with what it imports.
+        codeSplitting: {
+          groups: [
+            {
+              name: 'react-vendor',
+              test: /[\\/]node_modules[\\/](react|react-dom|react-router|react-router-dom|scheduler)[\\/]/,
+            },
+            { name: 'tanstack', test: /tanstack[\\/]react-query/ },
+            { name: 'icons', test: /[\\/]node_modules[\\/]lucide-react[\\/]/, minShareCount: 2 },
+          ],
         },
       },
     },
