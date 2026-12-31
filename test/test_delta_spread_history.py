@@ -123,11 +123,11 @@ def test_replay_profits_when_the_spread_value_falls_and_loses_when_it_rises():
     pair = _pair("CE", 150.0, 50.0)
     falling = {"S": [(1, 150.0), (2, 120.0), (3, 90.0)], "H": [(1, 50.0), (2, 40.0), (3, 30.0)]}
     r = h.replay(pair, falling, 65)
-    assert r["gross_pnl"] == pytest.approx((100 - 60) * 65)
-    assert r["net_pnl"] < r["gross_pnl"]
+    assert r["pnl"] == pytest.approx((100 - 60) * 65)
+    assert not {"charges", "net_pnl"} & r.keys()
     assert r["best"]["t"] == 3 and r["worst"]["t"] == 1
     rising = {"S": [(1, 150.0), (2, 200.0)], "H": [(1, 50.0), (2, 60.0)]}
-    assert h.replay(pair, rising, 65)["gross_pnl"] == pytest.approx((100 - 140) * 65)
+    assert h.replay(pair, rising, 65)["pnl"] == pytest.approx((100 - 140) * 65)
 
 
 def test_replay_carries_the_last_hedge_price_over_a_missing_minute():
@@ -209,30 +209,6 @@ def test_replay_reports_a_stretch_with_no_prices():
     r = h.replay(pair, series, 65)
     assert r["gap"] == {"from": 120, "to": 3000}
     assert h.replay(pair, {"S": [(60, 150.0), (120, 149.0)], "H": [(60, 50.0)]}, 65)["gap"] is None
-
-
-def test_sensex_spread_is_charged_at_bse_rates():
-    base = _pair("CE", 150.0, 50.0)
-    nfo = {
-        **base,
-        "short": {**base["short"], "symbol": "NIFTY08DEC2625600CE"},
-        "hedge": {**base["hedge"], "symbol": "NIFTY08DEC2626000CE"},
-    }
-    bfo = {
-        **nfo,
-        "short": {**nfo["short"], "symbol": "SENSEX04DEC2684000CE"},
-        "hedge": {**nfo["hedge"], "symbol": "SENSEX04DEC2684500CE"},
-    }
-    fills = {
-        "opened": date(2026, 9, 22),
-        "closed": date(2026, 9, 22),
-        "short_close": 120.0,
-        "hedge_close": 30.0,
-        "lotsize": 20,
-    }
-    a = h._round_trip_charges(nfo, **fills)
-    b = h._round_trip_charges(bfo, **fills)
-    assert b < a  # BSE's transaction charge is lower than NSE's on the same premium
 
 
 def test_lot_comes_from_the_expired_contract_record(monkeypatch):

@@ -18,7 +18,7 @@ are closest. That needs no index price, which Historify often lacks for older
 days. A tick that does carry a delta keeps it.
 
 The replay follows both legs minute by minute from the pick to 15:25 (or the
-expiry close) and reports the profit or loss of one lot after charges.
+expiry close) and reports the profit or loss of one lot, before charges.
 
 Only data already on this server is read: nothing here calls the broker.
 """
@@ -32,7 +32,6 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
-from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -40,8 +39,8 @@ import duckdb
 import pytz
 
 from services import delta_spread_service as live
-from utils.logging import get_logger
 from utils.keyed_locks import KeyedLocks, LockBusy
+from utils.logging import get_logger
 from utils.thread_safe_cache import LockedTTLCache
 
 logger = get_logger(__name__)
@@ -60,7 +59,6 @@ WEEKLY_UNDERLYINGS = ("NIFTY", "SENSEX")
 WEEKLY_DAYS = 9
 MONTHLY_DAYS = 35
 MAX_DAYS_LISTED = 400
-BROKERAGE_PER_ORDER = Decimal("20")
 _SYMBOL = re.compile(r"^([A-Z&-]+?)(\d{2}[A-Z]{3}\d{2})(\d+(?:\.\d+)?)(CE|PE)$")
 
 _frames: LockedTTLCache = LockedTTLCache(maxsize=8, ttl=900)
@@ -278,7 +276,7 @@ def build_chain(
 
 
 def replay(pair: dict, series: dict[str, list[tuple[int, float]]], lotsize: int) -> dict | None:
-    """Minute-by-minute profit of one lot of a ready pair, gross and after charges at the end.
+    """Minute-by-minute profit of one lot of a ready pair, before charges.
 
     series: symbol -> [(epoch seconds, close)] from the pick onward.
     """
@@ -309,65 +307,15 @@ def replay(pair: dict, series: dict[str, list[tuple[int, float]]], lotsize: int)
     )
     best = max(points, key=lambda p: p["pnl"])
     worst = min(points, key=lambda p: p["pnl"])
-    cost = _round_trip_charges(
-        pair,
-        opened=_ist_day(points[0]["t"]),
-        closed=_ist_day(end["t"]),
-        short_close=series[short][-1][1],
-        hedge_close=last_hedge or 0.0,
-        lotsize=lotsize,
-    )
     return {
         "points": points,
         "exit_time": end["t"],
         "exit_value": end["value"],
-        "gross_pnl": end["pnl"],
-        "charges": cost,
-        "net_pnl": round(end["pnl"] - cost, 2),
+        "pnl": end["pnl"],
         "best": {"t": best["t"], "pnl": best["pnl"]},
         "worst": {"t": worst["t"], "pnl": worst["pnl"]},
         "gap": gap,
     }
-
-
-def _ist_day(epoch: int) -> date:
-    return datetime.fromtimestamp(epoch, IST).date()
-
-
-def _round_trip_charges(
-    pair: dict,
-    *,
-    opened: date,
-    closed: date,
-    short_close: float,
-    hedge_close: float,
-    lotsize: int,
-) -> float:
-    """What the four fills are charged, each at the rates of its own day."""
-    from sandbox.charges import classify_segment, compute_charges
-
-    exchange = "BFO" if pair["short"]["symbol"].startswith(("SENSEX", "BANKEX")) else "NFO"
-    seg = classify_segment(exchange, "NRML", pair["short"]["symbol"])
-    fills = (
-        ("SELL", pair["short"]["ltp"], pair["short"]["symbol"], opened),
-        ("BUY", pair["hedge"]["ltp"], pair["hedge"]["symbol"], opened),
-        ("BUY", short_close, pair["short"]["symbol"], closed),
-        ("SELL", hedge_close, pair["hedge"]["symbol"], closed),
-    )
-    total = Decimal("0")
-    for action, px, symbol, day in fills:
-        value = Decimal(str(round(px * lotsize, 2)))
-        total += compute_charges(
-            seg,
-            exchange,
-            action,
-            value,
-            BROKERAGE_PER_ORDER,
-            Decimal("0"),
-            on=day,
-            symbol=symbol,
-        ).total
-    return float(round(total, 2))
 
 
 # ---------------------------------------------------------------------------

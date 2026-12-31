@@ -79,9 +79,8 @@ export interface Replay {
   points: ReplayPoint[]
   exit_time: number
   exit_value: number
-  gross_pnl: number
-  charges: number
-  net_pnl: number
+  /** Profit or loss of one lot at the exit, before charges. */
+  pnl: number
   best: { t: number; pnl: number }
   worst: { t: number; pnl: number }
   /** The longest stretch with no stored price, when over five minutes. */

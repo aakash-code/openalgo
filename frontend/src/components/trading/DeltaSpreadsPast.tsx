@@ -260,16 +260,12 @@ function PastCard({
         <>
           <PnlLine points={r.points} />
           <div className="flex items-baseline justify-between">
-            <span className="text-muted-foreground">
-              Closed at {clock(r.exit_time)}, 1 lot, after charges
-            </span>
-            <span className="text-[14px] font-semibold" style={{ color: tone(r.net_pnl) }}>
-              {money(r.net_pnl)}
+            <span className="text-muted-foreground">Closed at {clock(r.exit_time)}, 1 lot</span>
+            <span className="text-[14px] font-semibold" style={{ color: tone(r.pnl) }}>
+              {money(r.pnl)}
             </span>
           </div>
-          <div className="grid grid-cols-4 gap-1.5">
-            <Stat label="Gross" value={money(r.gross_pnl)} color={tone(r.gross_pnl)} />
-            <Stat label="Charges" value={fmt(r.charges, 0)} />
+          <div className="grid grid-cols-2 gap-1.5">
             <Stat
               label="Best"
               value={money(r.best.pnl)}
@@ -449,7 +445,7 @@ export function DeltaSpreadsPast({
   const putF = formulaFor('PE')
   const bothFormulas = callF && putF ? ([callF, putF] as const) : null
 
-  const total = result?.pairs.reduce((s, p) => s + (p.replay?.net_pnl ?? 0), 0) ?? 0
+  const total = result?.pairs.reduce((s, p) => s + (p.replay?.pnl ?? 0), 0) ?? 0
 
   return (
     <div>
@@ -605,14 +601,14 @@ export function DeltaSpreadsPast({
           {result.pairs.some((p) => p.replay) && (
             <div className="m-3 space-y-1 rounded border bg-muted/40 px-3 py-2 text-[12px] tabular-nums">
               <div className="flex items-baseline justify-between">
-                <span className="font-medium">Both spreads, after charges</span>
+                <span className="font-medium">Both spreads, 1 lot each</span>
                 <span className="text-[14px] font-semibold" style={{ color: tone(total) }}>
                   {money(total)}
                 </span>
               </div>
               <div className="text-[10px] leading-snug text-muted-foreground">
-                Filled at last traded prices. Selling at the bid and buying at the ask would have
-                cost about Rs 20 to 60 more per lot for the round trip.
+                Filled at last traded prices, before brokerage and taxes. Selling at the bid and
+                buying at the ask would have cost about Rs 20 to 60 more per lot for the round trip.
               </div>
             </div>
           )}
