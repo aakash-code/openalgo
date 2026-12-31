@@ -29,6 +29,9 @@ class UpstoxWebSocketAdapter(BaseBrokerWebSocketAdapter):
     - Compatible with eventlet/gunicorn deployments
     """
 
+    # Subscriptions by instrument key and token; None after any change to them.
+    _feed_routes: dict[str, list[tuple[str, dict[str, Any]]]] | None = None
+
     # NOTE: there is deliberately no THREAD_JOIN_TIMEOUT here. Nothing in this
     # package joins a thread — join() under eventlet becomes a green wait that
     # raises Timeout (see UpstoxWebSocketClient.disconnect) — so a constant
@@ -231,6 +234,7 @@ class UpstoxWebSocketAdapter(BaseBrokerWebSocketAdapter):
                 "instrument_key": instrument_key,
             }
             self.subscriptions[correlation_id] = subscription_info
+            self._feed_routes = None
             self.subscription_queue.append(subscription_info)
             self.logger.debug(f"Queued subscription: {correlation_id} -> {subscription_info}")
 
@@ -368,6 +372,7 @@ class UpstoxWebSocketAdapter(BaseBrokerWebSocketAdapter):
             with self.lock:
                 before = self._needed_upstox_mode(instrument_key)
                 sub_info = self.subscriptions.pop(correlation_id, None)
+                self._feed_routes = None
                 after = self._needed_upstox_mode(instrument_key)
 
             if after is not None:
@@ -378,6 +383,7 @@ class UpstoxWebSocketAdapter(BaseBrokerWebSocketAdapter):
                     with self.lock:
                         if sub_info is not None:
                             self.subscriptions.setdefault(correlation_id, sub_info)
+                            self._feed_routes = None
                     return self._create_error_response(
                         "UNSUBSCRIBE_FAILED",
                         f"Failed to change {symbol} on {exchange} to {after} mode",
@@ -400,6 +406,7 @@ class UpstoxWebSocketAdapter(BaseBrokerWebSocketAdapter):
                 with self.lock:
                     if sub_info is not None:
                         self.subscriptions.setdefault(correlation_id, sub_info)
+                        self._feed_routes = None
                 return self._create_error_response(
                     "UNSUBSCRIBE_FAILED", f"Failed to unsubscribe from {symbol} on {exchange}"
                 )
@@ -472,6 +479,7 @@ class UpstoxWebSocketAdapter(BaseBrokerWebSocketAdapter):
 
             with self.lock:
                 self.subscriptions.clear()
+                self._feed_routes = None
                 self.subscription_queue.clear()
                 self._snapshots.clear()
 
@@ -776,18 +784,29 @@ class UpstoxWebSocketAdapter(BaseBrokerWebSocketAdapter):
                 if status and status != (previous[key].get(segment) or {}).get("status"):
                     self.logger.info(f"{key} {segment}: {status}")
 
+    def _subscriptions_for(self, feed_key: str) -> list[tuple[str, dict[str, Any]]]:
+        """Subscriptions a tick belongs to, by its instrument key (caller holds lock).
+
+        Read from a map kept until a subscription changes. Every tick passes
+        here, and searching the whole list for each one put the reader so far
+        behind on 700 contracts that Upstox's keep-alive answers were read too
+        late and the feed was dropped (seen 31-Dec-2026). Token numbers repeat
+        across exchanges, so a token is tried only when no key matches.
+        """
+        if self._feed_routes is None:
+            routes: dict[str, list[tuple[str, dict[str, Any]]]] = {}
+            for correlation_id, sub_info in self.subscriptions.items():
+                names = {sub_info.get("instrument_key"), sub_info.get("token")} - {None}
+                for name in names:
+                    routes.setdefault(name, []).append((correlation_id, sub_info))
+            self._feed_routes = routes
+        return self._feed_routes.get(feed_key) or self._feed_routes.get(feed_key.split("|")[-1], [])
+
     def _process_feed(self, feed_key: str, feed_data: dict[str, Any], current_ts: int):
         """Process individual feed data"""
         try:
-            matching_subscriptions = []
             with self.lock:
-                for correlation_id, sub_info in self.subscriptions.items():
-                    if sub_info.get("instrument_key") == feed_key:
-                        matching_subscriptions.append((correlation_id, sub_info))
-                    elif "|" in feed_key:
-                        token = feed_key.split("|")[-1]
-                        if sub_info.get("token") == token or sub_info.get("token") == feed_key:
-                            matching_subscriptions.append((correlation_id, sub_info))
+                matching_subscriptions = self._subscriptions_for(feed_key)
 
             if not matching_subscriptions:
                 self.logger.warning(f"No subscription found for feed key: {feed_key}")
@@ -938,7 +957,9 @@ class UpstoxWebSocketAdapter(BaseBrokerWebSocketAdapter):
             iep = self._read_optional_double(self._extract_tick_ltpc(feed_data).get("iep"))
             if iep is not None:
                 result["indicative_equilibrium_price"] = iep
-            return result
+            # A contract that has not traded has no price to send. Its book still
+            # moves, and passing each of those updates on cost the live prices.
+            return result if "ltp" in result or iep is not None else {}
 
         if mode not in (2, 3):
             return {}

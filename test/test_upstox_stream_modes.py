@@ -138,3 +138,79 @@ def test_reconnect_replays_each_key_once_in_its_richest_mode(adapter):
     adapter._on_connect()
 
     assert frames(adapter) == [("sub", "full", [NIFTY_KEY])], frames(adapter)
+
+
+class _CountedSubscriptions(dict):
+    """The subscription list, counting how often it is searched from end to end."""
+
+    searches = 0
+
+    def items(self):
+        self.searches += 1
+        return super().items()
+
+
+def _hold(a, count):
+    a.subscriptions = _CountedSubscriptions()
+    for i in range(count):
+        for mode in (1, 3):
+            a.subscriptions[f"OPT{i}_NFO_{mode}"] = {
+                "symbol": f"OPT{i}",
+                "exchange": "NFO",
+                "mode": mode,
+                "token": str(i),
+                "instrument_key": f"NSE_FO|{i}",
+            }
+
+
+def test_a_tick_does_not_search_every_subscription(adapter):
+    """700 contracts searched on every tick made the reader too late for the keep-alive."""
+    _hold(adapter, 700)
+    for i in range(500):
+        assert len(adapter._subscriptions_for(f"NSE_FO|{i}")) == 2
+    assert adapter.subscriptions.searches == 1
+
+
+def test_ticks_follow_every_subscribe_and_unsubscribe(adapter):
+    subscribe(adapter, 1)
+    assert [k for k, _ in adapter._subscriptions_for(NIFTY_KEY)] == ["NIFTY_NSE_INDEX_1"]
+    subscribe(adapter, 2)
+    assert len(adapter._subscriptions_for(NIFTY_KEY)) == 2
+    adapter.unsubscribe("NIFTY", "NSE_INDEX", mode=2)
+    assert [k for k, _ in adapter._subscriptions_for(NIFTY_KEY)] == ["NIFTY_NSE_INDEX_1"]
+    adapter.unsubscribe("NIFTY", "NSE_INDEX", mode=1)
+    assert adapter._subscriptions_for(NIFTY_KEY) == []
+
+
+def test_the_same_token_on_two_exchanges_stays_apart(adapter):
+    _hold(adapter, 1)
+    adapter.subscriptions["SENSEXOPT_BFO_1"] = {
+        "symbol": "SENSEXOPT",
+        "exchange": "BFO",
+        "mode": 1,
+        "token": "0",
+        "instrument_key": "BSE_FO|0",
+    }
+    assert [k for k, _ in adapter._subscriptions_for("BSE_FO|0")] == ["SENSEXOPT_BFO_1"]
+    assert len(adapter._subscriptions_for("NSE_FO|0")) == 2
+
+
+@pytest.mark.parametrize("ltpc, sent", [({}, False), ({"ltp": 12.5}, True), ({"iep": 11.0}, True)])
+def test_a_contract_with_no_price_sends_no_price_update(adapter, ltpc, sent):
+    subscription = {"symbol": "OPT", "exchange": "NFO", "mode": 1, "token": "1"}
+    snapshot = {"oi": 5, **{k: v for k, v in ltpc.items() if k == "ltp"}}
+    payload = adapter._build_payload({"ltpc": ltpc}, snapshot, subscription, 0)
+    assert bool(payload) is sent
+
+
+def test_a_symbol_with_no_price_is_warned_about_once(monkeypatch):
+    from services import market_data_service as mds
+
+    service = mds.MarketDataService.__new__(mds.MarketDataService)
+    service._refused_logged = set()
+    lines = []
+    monkeypatch.setattr(mds.logger, "warning", lines.append)
+    for _ in range(50):
+        for symbol in ("A", "B"):
+            service._log_refused({"symbol": symbol, "exchange": "NFO"}, "Missing LTP value")
+    assert len(lines) == 2

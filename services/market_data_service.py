@@ -29,6 +29,9 @@ from utils.logging import get_logger
 # Initialize logger
 logger = get_logger(__name__)
 
+# Symbols whose refused updates are remembered, so the record cannot grow all year.
+MAX_REFUSED_LOGGED = 5000
+
 
 class SubscriberPriority(IntEnum):
     """Priority levels for subscribers - lower number = higher priority"""
@@ -373,11 +376,32 @@ class MarketDataService:
         self._trade_management_paused = False
         self._pause_reason = ""
 
+        # (exchange, symbol, reason) already warned about.
+        self._refused_logged: set[tuple[str | None, str | None, str | None]] = set()
+
         # Start cleanup thread
         self.cleanup_thread = threading.Thread(target=self._cleanup_loop, daemon=True)
         self.cleanup_thread.start()
 
         logger.debug("Enhanced MarketDataService initialized")
+
+    def _log_refused(self, data: dict[str, Any], error: str | None) -> None:
+        """Warn once per symbol and reason, then log the repeats at debug.
+
+        Contracts that have not traded send updates with no price all day. A
+        warning for each one wrote 220,000 lines in the session of 31-Dec-2026
+        and slowed the live prices it shares a process with.
+        """
+        key = (data.get("exchange"), data.get("symbol"), error)
+        if key in self._refused_logged:
+            logger.debug(f"Data validation failed: {error}")
+            return
+        if len(self._refused_logged) >= MAX_REFUSED_LOGGED:
+            self._refused_logged.clear()
+        self._refused_logged.add(key)
+        logger.warning(
+            f"Data validation failed: {error} ({key[0]}:{key[1]}, repeats are not logged)"
+        )
 
     def process_market_data(self, data: dict[str, Any]) -> bool:
         """
@@ -395,7 +419,7 @@ class MarketDataService:
 
             if not validation_result.valid:
                 self.metrics["validation_errors"] += 1
-                logger.warning(f"Data validation failed: {validation_result.error}")
+                self._log_refused(data, validation_result.error)
                 return False
 
             if validation_result.warnings:
