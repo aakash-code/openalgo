@@ -127,9 +127,19 @@ def price(strike, side, future):
     return inside + 3.0 * 0.97 ** abs(strike - future) + (0.4 if side == "PE" else 0)
 
 
+class AWeekLater(datetime):
+    """22-Dec-2026 at noon: 14-Dec is over and its contracts are still listed."""
+
+    @classmethod
+    def now(cls, tz=None):
+        naive = datetime(2026, 12, 22, 12, 0)
+        return naive if tz is None else vas.IST.localize(naive)
+
+
 @pytest.fixture
 def session(monkeypatch):
     """Seven minutes of a stock whose future is a strike above its share price."""
+    monkeypatch.setattr(vas, "datetime", AWeekLater)
     futures = [105.0, 105.5, 106.0, 104.5, 105.5, 106.0, 105.0]
     data = {"XYZ": frame([100.0] * 5), "XYZ29DEC26FUT": frame(futures)}
     for k in STRIKES:
@@ -145,11 +155,11 @@ def session(monkeypatch):
     return data
 
 
-def build(interval="1m", mode="auto"):
+def build(interval="1m", mode="auto", expiry="29DEC26"):
     ok, body, status = vas._build_vega_analysis(
         "XYZ",
         "NSE",
-        "29DEC26",
+        expiry,
         interval,
         "k",
         date="2026-12-14",
@@ -181,6 +191,81 @@ def test_a_strike_listed_after_that_day_is_left_out(session, monkeypatch):
     assert STRIKES[-1] not in data["call_strikes"]
     assert STRIKES[-2] in data["call_strikes"]
     assert len(asked) == 1
+
+
+@pytest.fixture
+def expired(session, monkeypatch):
+    """The same day once its contracts have left the symbol table, which names the next month's."""
+    asked = []
+
+    def listing(exchange, day):
+        asked.append((exchange, day))
+        return {
+            ("XYZ", date(2026, 12, 29)): frozenset(STRIKES),
+            ("XYZ", date(2027, 1, 25)): frozenset(STRIKES),
+            ("ABC", date(2026, 12, 15)): frozenset(STRIKES),
+        }
+
+    monkeypatch.setattr("services.listed_strikes._listing", listing)
+    monkeypatch.setattr(
+        vas, "get_expiry_dates", lambda *a: (True, {"data": ["25-JAN-27", "23-FEB-27"]}, 200)
+    )
+    return asked
+
+
+@pytest.mark.parametrize("expiry", ["AUTO", ""])
+def test_a_past_day_is_drawn_from_the_expiry_that_was_open_then(expired, expiry):
+    """1-Jan-2027: 29-Dec, an expiry day, was drawn from the 5-Jan contracts."""
+    data = build(expiry=expiry)
+    assert data["expiry"] == "29DEC26"
+    assert data["ce_change"] == build()["ce_change"]
+    assert set(expired) == {("NFO", DAY)}
+
+
+def test_a_day_whose_expiry_is_not_known_is_refused_and_not_drawn_from_another(
+    expired, monkeypatch
+):
+    monkeypatch.setattr("services.listed_strikes._listing", lambda exchange, day: None)
+    ok, body, status = vas._build_vega_analysis(
+        "XYZ", "NSE", "AUTO", "1m", "k", date="2026-12-14", method="stockmojo"
+    )
+    assert (ok, status) == (False, 503)
+    assert "contract list of 14 Dec 2026 is not available now" in body["message"]
+
+
+def test_today_and_a_commodity_take_the_nearest_expiry_still_listed(expired):
+    today = date(2026, 12, 22)
+    assert vas.automatic_expiry("XYZ", "NFO", today, today) == "25JAN27"
+    assert vas.automatic_expiry("CRUDEOIL", "MCX", DAY, today) == "25JAN27"
+    assert expired == []
+
+
+def test_a_name_without_options_that_day_has_no_expiry(expired):
+    assert vas.automatic_expiry("NEW", "NFO", DAY, date(2026, 12, 22)) is None
+
+
+def test_a_day_kept_from_another_weeks_contracts_is_not_served_again(
+    expired, tmp_path, monkeypatch
+):
+    monkeypatch.setattr(vas, "RESULTS_DIR", str(tmp_path))
+    monkeypatch.setattr(vas.stockmojo_service, "vega_source", lambda: "own")
+    asked = {
+        "underlying": "XYZ",
+        "exchange": "NSE",
+        "expiry_date": "AUTO",
+        "interval": "1m",
+        "date": "2026-12-14",
+        "strike_mode": "auto",
+        "window": 2,
+        "price_on": "spot",
+        "method": "stockmojo",
+    }
+    kept = {"status": "success", "data": {"expiry": "25JAN27"}}
+    vas._keep_result(vas._result_path({**asked, "rules": vas.STOCKMOJO_RULES}), kept)
+    ask = lambda: vas.get_vega_analysis(**asked, api_key="k")[1]["data"]["expiry"]  # noqa: E731
+    assert ask() == "29DEC26"
+    monkeypatch.setattr(vas, "_build_vega_analysis", lambda **k: pytest.fail("worked out twice"))
+    assert ask() == "29DEC26"
 
 
 @pytest.fixture

@@ -21,7 +21,7 @@ FUTURE = {"symbol": "NIFTY29DEC26FUT", "expiry_date": date(2026, 12, 29)}
 def one_future(monkeypatch):
     vega_volume._TODAY.clear()
     monkeypatch.setattr(broker_allowance, "spare", lambda keep, api="standard": True)
-    monkeypatch.setattr(vega_volume, "was_nearest", lambda expires, day: True)
+    monkeypatch.setattr(vega_volume, "was_nearest", lambda expires, day, weekday: True)
     monkeypatch.setattr(vega_basis, "upcoming_futures", lambda base, exchange, day: [FUTURE])
 
 
@@ -86,9 +86,28 @@ def test_a_wrong_request_is_refused(asked, exchange, day):
 )
 def test_a_future_is_the_nearest_from_the_day_after_the_last_expiry(monkeypatch, day, nearest):
     monkeypatch.undo()
-    assert vega_volume.was_nearest(date(2026, 12, 29), date.fromisoformat(day)) is nearest
+    assert vega_volume.was_nearest(date(2026, 12, 29), date.fromisoformat(day), 1) is nearest
+
+
+@pytest.mark.parametrize(
+    ("day", "symbol"),
+    [("2026-12-29", None), ("2026-12-30", "NIFTY25JAN27FUT"), ("2027-01-25", "NIFTY25JAN27FUT")],
+)
+def test_a_holiday_expiry_does_not_take_the_expiry_day_before_it(monkeypatch, day, symbol):
+    """26-Jan-2027 is a holiday: that month's future expires on Monday, the others on Tuesday."""
+    monkeypatch.undo()
+    expiries = [date(2027, 1, 25), date(2027, 2, 23), date(2027, 3, 30)]
+    listed = [{"symbol": f"NIFTY{e:%d%b%y}FUT".upper(), "expiry_date": e} for e in expiries]
+    monkeypatch.setattr(vega_basis, "upcoming_futures", lambda base, exchange, on: listed)
+    assert vega_volume.future_on("NIFTY", "NFO", date.fromisoformat(day)) == symbol
+
+
+def test_the_month_after_a_holiday_expiry_starts_the_day_after_it(monkeypatch):
+    monkeypatch.undo()
+    assert vega_volume.was_nearest(date(2027, 2, 23), date(2027, 1, 25), 1) is False
+    assert vega_volume.was_nearest(date(2027, 2, 23), date(2027, 1, 27), 1) is True
 
 
 def test_a_day_whose_future_has_expired_is_refused(monkeypatch, asked):
-    monkeypatch.setattr(vega_volume, "was_nearest", lambda expires, day: False)
+    monkeypatch.setattr(vega_volume, "was_nearest", lambda expires, day, weekday: False)
     assert vega_volume.minute_volume("NIFTY", "NFO", "2026-11-20", "key")[2] == 404

@@ -87,7 +87,7 @@ async function asked(volumes, on = true, extra = {}) {
   globalThis.setInterval = (run) => { tick = run }
   globalThis.fetch = async (url) => {
     urls.push(String(url))
-    const data = String(url).includes('volume') ? { time: [at(0, 0)], volume: [5] } : { time: [at(1, 0)], ce_impact: [1], pe_impact: [2] }
+    const data = String(url).includes('volume') ? { time: [at(0, 0)], volume: [5] } : String(url).includes('history') ? { days: [] } : { time: [at(1, 0)], ce_impact: [1], pe_impact: [2] }
     return { status: 200, json: async () => ({ status: 'success', csrf_token: 'x', data }) }
   }
   try {

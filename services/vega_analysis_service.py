@@ -81,6 +81,8 @@ SLOW_S = 2.0
 #: Widest window: 9 strikes x 2 legs plus the future and the spot stay at 20 history requests.
 MAX_WINDOW = 4
 ALLOWED_INTERVALS = ("1m", "3m", "5m", "15m")
+# The two ways a request leaves the expiry to OpenAlgo.
+AUTOMATIC = ("", "AUTO")
 
 # Price histories are cached so a page refresh, a timeframe switch back or the
 # indicator asking for the same session does not spend the broker's request
@@ -341,6 +343,25 @@ def nearest_expiry(listed, day):
     return best.strftime("%d%b%y").upper() if best else None
 
 
+def automatic_expiry(
+    base: str, options_exchange: str, day: date_type, today: date_type
+) -> str | None:
+    """The nearest expiry open on a session, as DDMMMYY, or None when none is listed.
+
+    The symbol table forgets a contract once it has expired, so an earlier day is asked of the
+    exchange's own list of that day. MCX has no such list: there it is the nearest one still
+    listed, which for a day before the last expiry is a later one.
+
+    Raises:
+        listed_strikes.ListUnknown: the exchange's list of an earlier day is not available now.
+    """
+    if day < today and options_exchange in ("NFO", "BFO"):
+        open_then = listed_strikes.nearest_expiry(base, options_exchange, day)
+        return f"{open_then:%d%b%y}".upper() if open_then else None
+    ok, answer, _ = get_expiry_dates(base, options_exchange, "options")
+    return nearest_expiry(answer.get("data") if ok else None, day)
+
+
 def _history_df(symbol, exchange, interval, start, end, api_key, strict=False):
     """One symbol's candles as an IST-indexed frame, from the cache when it can.
 
@@ -456,6 +477,24 @@ def _refresh_live_later(key, api_key):
             _REFRESHING.discard(key)
 
 
+# This long after a minute began, its candle is final.
+FINISHED = timedelta(minutes=2)
+
+
+def _settled(key, minute):
+    """A `_LIVE_HISTORY` entry asked for after `minute`'s candle was final, or None."""
+    hit = _LIVE_HISTORY.get(key)
+    return hit if hit is not None and _asked_at(hit[0]) >= minute + FINISHED else None
+
+
+def _with_candles(frame, candles, minutes):
+    """The recorded closes, with the broker's candles for `minutes`."""
+    if candles is None:
+        return frame
+    use = candles[candles.index.isin(minutes)]
+    return pd.concat([use, frame[~frame.index.isin(use.index)]]).sort_index()
+
+
 # Below this share of the session's minutes so far a record is not worth filling:
 # the broker's candles are used instead. Filling costs the one request those would,
 # and the recorded closes are final, while a minute newer than the broker's last
@@ -530,27 +569,49 @@ def _folded(frame, interval):
 
 
 def _filled(record, symbol, exchange, start, end, api_key):
-    """A recorded frame with its missing minutes taken from the broker's candles."""
+    """A recorded frame with its opening minute and its missing ones from the broker's candles."""
     frame, missing = record
     key = (symbol, exchange, "1m", start, end)
+    opening = frame.index[0]
+    until = missing[-1] if len(missing) else opening
     hit = _LIVE_HISTORY.get(key)
     # A pull from after the last gap has it for good: a finished candle never
     # changes. Newer gaps wait for the next pull, one every LIVE_HISTORY_TTL.
-    if hit is not None and (
-        _asked_at(hit[0]) - missing[-1] >= timedelta(minutes=2)
-        or time.monotonic() - hit[0] < LIVE_HISTORY_TTL
-    ):
-        pulled = hit[1]
-    else:
+    if not _settled(key, until) and (hit is None or time.monotonic() - hit[0] >= LIVE_HISTORY_TTL):
         try:
-            pulled = _pull_live(key, api_key)
+            _pull_live(key, api_key)
         except vega_basis.PricesRefused as refused:
             # A few minutes read on at the last price, and the next refresh asks again.
             logger.warning(f"Vega analysis: {refused}")
-            return frame
-    if pulled is None:
+        hit = _LIVE_HISTORY.get(key)
+    if hit is None:
         return frame
-    return pd.concat([frame, pulled[pulled.index.isin(missing)]]).sort_index()
+    return _with_candles(
+        frame, hit[1], missing.union([opening]) if _settled(key, opening) else missing
+    )
+
+
+def _whole(frame, symbol, exchange, start, end, api_key):
+    """A recorded frame with nothing missing, or None when it has to wait for its opening candle.
+
+    A recorded close is the feed's price as the minute turned, which can be a second away from
+    the candle's. In a quiet minute that is nothing; in the opening one it was 1 to 3 percent of
+    a NIFTY option's price (1-Jan-2027), and every vega change of the day is measured from there.
+    The candle is asked for once a day per contract: behind the answer while the session runs,
+    before it after the close, because that answer is the one kept in the evening.
+    """
+    key = (symbol, exchange, "1m", start, end)
+    opening = frame.index[0]
+    hit = _settled(key, opening)
+    if hit is not None:
+        return _with_candles(frame, hit[1], [opening])
+    now = datetime.now(IST)
+    closes_at = session_close(exchange, now.date())
+    if closes_at is not None and now >= closes_at:
+        return None
+    if now >= opening + FINISHED:
+        _refresh_live_later(key, api_key)
+    return frame
 
 
 def _read_together(requests, day, out):
@@ -590,7 +651,12 @@ def _history_many(requests, interval, start, end, api_key, strict=False):
     naming them, instead of reading as contracts that never traded.
     """
     from_record = _record_frames(requests, interval, start, end)
-    out = {key: frame for key, (frame, missing) in from_record.items() if not len(missing)}
+    out = {}
+    for key, symbol, exchange in requests:
+        if key in from_record and not len(from_record[key][1]):
+            whole = _whole(from_record[key][0], symbol, exchange, start, end, api_key)
+            if whole is not None:
+                out[key] = whole
     if interval == "1m" and start == end:
         _read_together([r for r in requests if r[0] not in from_record], start, out)
     futures = {
@@ -649,8 +715,9 @@ def with_live_minute(frames, interval, day, exchange, api_key):
     Quotes taken on earlier refreshes stay, so a frame the broker answered
     minutes ago keeps up with one collected just now. A real candle wins over a
     quote taken for the same minute, and the feed's price at the end of a minute
-    wins over both: a candle read before its minute ended is not final. Outside
-    the session the frames come back as they are.
+    wins over both: a candle read before its minute ended is not final. The
+    opening minute is the finished candle's, as the options' is. Outside the
+    session the frames come back as they are.
     """
     now = datetime.now(IST)
     closes_at = session_close(exchange, day)
@@ -689,6 +756,10 @@ def _with_finished_closes(df, symbol, exchange, step, current):
         for at in df.index
         if at < current and (last := (at + to_last).tz_localize(None).to_pydatetime()) in closes
     }
+    day = current.date().isoformat()
+    hit = _settled((symbol, exchange, "1m", day, day), df.index[0]) if step == 1 else None
+    if hit is not None and hit[1] is not None:
+        final[df.index[0]] = hit[1]["close"].iloc[0]
     if final:
         df = df.copy()
         df.loc[list(final), "close"] = list(final.values())
@@ -833,6 +904,9 @@ def get_vega_analysis(
     own_key = args
     if str(method).lower() == "stockmojo":
         own_key = {**args, "rules": STOCKMOJO_RULES}
+    if str(expiry_date or "").strip().upper() in AUTOMATIC:
+        # Results kept before the expiry came from the day's own list can hold another week's.
+        own_key = {**own_key, "expiry_from": "the day's list"}
     path = _result_path(own_key) if past else None
     if path:
         kept = _load_result(path)
@@ -1058,12 +1132,11 @@ def _build_vega_analysis(
             )
         day_str = day.strftime("%Y-%m-%d")
 
-        # A blank expiry is the nearest one listed on or after the session: a
-        # weekly for NIFTY and SENSEX, the monthly for BANKNIFTY, whatever day
-        # each exchange uses.
-        if not expiry or expiry == "AUTO":
-            ok_e, resp_e, _ = get_expiry_dates(base, options_exchange, "options")
-            expiry = nearest_expiry(resp_e.get("data") if ok_e else None, day)
+        # A blank expiry is the nearest one open on the session: a weekly for
+        # NIFTY and SENSEX, the monthly for BANKNIFTY, whatever day each
+        # exchange uses.
+        if expiry in AUTOMATIC:
+            expiry = automatic_expiry(base, options_exchange, day, datetime.now(IST).date())
             if not expiry:
                 return (
                     False,
@@ -1075,7 +1148,7 @@ def _build_vega_analysis(
                 )
 
         available = get_available_strikes(base, expiry, "CE", options_exchange)
-        if not available and method == "stockmojo":
+        if not available:
             expires = datetime.strptime(expiry, vega_basis.EXPIRY_FORMAT).date()
             available = fno_calendar.strikes(base, expires, day)
         if available and method == "stockmojo":
@@ -1305,7 +1378,7 @@ def _build_vega_analysis(
             },
             200,
         )
-    except vega_basis.PricesRefused as refused:
+    except (vega_basis.PricesRefused, listed_strikes.ListUnknown) as refused:
         logger.warning(f"Vega analysis: {refused}")
         return False, {"status": "error", "message": str(refused)}, 503
     except Exception:

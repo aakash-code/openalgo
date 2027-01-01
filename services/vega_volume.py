@@ -10,6 +10,7 @@ number of open charts; a finished day comes from the prices already kept.
 from __future__ import annotations
 
 from datetime import date, datetime, timedelta
+from statistics import mode
 from typing import Any
 
 import pandas as pd
@@ -18,6 +19,7 @@ import pytz
 from services import broker_allowance, strict_history
 from utils.logging import get_logger
 from utils.thread_safe_cache import LockedTTLCache
+from utils.trading_calendar import is_trading_day, prev_trading_day
 
 logger = get_logger(__name__)
 
@@ -31,13 +33,16 @@ def _refused(message: str, status: int) -> Answer:
     return False, {"status": "error", "message": message}, status
 
 
-def was_nearest(expires: date, day: date) -> bool:
+def was_nearest(expires: date, day: date, weekday: int) -> bool:
     """Whether the monthly future expiring on `expires` was already the nearest on `day`.
 
-    It became so after the last such weekday of the month before.
+    It became so after the expiry of the month before: the last `weekday` of that month, the
+    one the futures expire on, or the trading day before it when that is a holiday.
     """
     last = expires.replace(day=1) - timedelta(days=1)
-    last -= timedelta(days=(last.weekday() - expires.weekday()) % 7)
+    last -= timedelta(days=(last.weekday() - weekday) % 7)
+    if not is_trading_day(last):
+        last = prev_trading_day(last)
     return last < day <= expires
 
 
@@ -46,10 +51,13 @@ def future_on(base: str, exchange: str, day: date) -> str | None:
     from services.vega_basis import upcoming_futures
 
     listed = upcoming_futures(base, exchange, day)
-    first = min(listed, key=lambda one: one["expiry_date"], default=None)
-    if first is None or not was_nearest(first["expiry_date"], day):
+    if not listed:
         return None
-    return str(first["symbol"])
+    first = min(listed, key=lambda one: one["expiry_date"])
+    # A holiday moves one expiry to another weekday (25-Jan-2027, a Monday), so the day most
+    # of them fall on is the rule.
+    weekday = mode(one["expiry_date"].weekday() for one in listed)
+    return str(first["symbol"]) if was_nearest(first["expiry_date"], day, weekday) else None
 
 
 def _today(symbol: str, exchange: str, day: date) -> pd.Series | None:

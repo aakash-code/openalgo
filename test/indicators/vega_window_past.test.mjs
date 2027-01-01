@@ -206,12 +206,18 @@ test('the reason for a day left out long ago is not shown, only counted', async 
   c.close()
 })
 
-test('the details box stays off the latest candles, loaded or still loading', async () => {
+test('the details box sits on the right, or where the setting puts it, loaded or still loading', async () => {
   const c = await chart({ bars: barsOf(['2026-12-23'], 60, 3), interval: '1m', answer: () => success([kept('2026-12-23', [0, 1, 2])]) })
   const loaded = c.values()
   const empty = { ...loaded, ce: [null, null, null], pe: [null, null, null] }
+  const box = (values, settings) => study.table({ bars: barsOf(['2026-12-23'], 60, 3), values, settings }).options
+  const places = study.inputs.find((i) => i.key === 'tablePosition').options.map((o) => o.value)
+  assert.deepEqual(places, ['top-left', 'top-center', 'top-right', 'middle-left', 'middle-center', 'middle-right', 'bottom-left', 'bottom-center', 'bottom-right'])
   for (const values of [loaded, empty]) {
-    assert.equal(study.table({ bars: barsOf(['2026-12-23'], 60, 3), values, settings: DEFAULTS }).options.position, 'top-left')
+    assert.equal(box(values, DEFAULTS).position, 'top-right')
+    for (const place of places) assert.equal(box(values, { ...DEFAULTS, tablePosition: place }).position, place)
   }
+  // The pane's title is at its top left: a box there starts below it.
+  assert.deepEqual(['top-left', 'top-right'].map((place) => box(loaded, { ...DEFAULTS, tablePosition: place }).margin), [26, 8])
   c.close()
 })

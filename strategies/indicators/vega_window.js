@@ -228,8 +228,8 @@ export default function ({ registerIndicator, withAlpha, onServerEvent }) {
     return csrf
   }
 
-  // On the left, below the pane's title: on the right it covers the latest candles.
-  const BOX = { position: 'top-left', margin: 26, cellWidth: 'auto', cellHeight: 15, fontSize: 10 }
+  // The pane's title is at its top left, so a box there starts below it.
+  const boxAt = (position) => ({ position, margin: /^top-(left|center)$/.test(position) ? 26 : 8, cellWidth: 'auto', cellHeight: 15, fontSize: 10 })
   const num = (v, dp = 2) => (v == null || !Number.isFinite(v) ? '-' : v.toFixed(dp))
   const sel = (key, label, def, options, extra = {}) => ({ key, type: 'select', label, default: def, options, group: 'Contract', ...extra })
 
@@ -264,6 +264,13 @@ export default function ({ registerIndicator, withAlpha, onServerEvent }) {
       { key: 'showSynth', type: 'boolean', label: 'Show synthetic future on price', default: false, group: 'Display' },
       { key: 'showDiff', type: 'boolean', label: 'Show Put-Call Difference', default: true, group: 'Display' },
       { key: 'showTable', type: 'boolean', label: 'Show details', default: true, group: 'Display' },
+      {
+        key: 'tablePosition', type: 'select', label: 'Table Position', default: 'top-right', group: 'Display',
+        tooltip: 'On the right the table is over the latest candles. The other places keep them in view.',
+        options: ['Top', 'Middle', 'Bottom'].flatMap((row) =>
+          ['Left', 'Center', 'Right'].map((side) => ({ label: `${row} ${side}`, value: `${row}-${side}`.toLowerCase() }))
+        ),
+      },
     ],
     plots: [
       { key: 'zero', type: 'line', title: 'Base', style: { color: withAlpha(BASE_COLOR, 0.7), lineWidth: 1 } },
@@ -585,6 +592,7 @@ export default function ({ registerIndicator, withAlpha, onServerEvent }) {
 
     table({ bars, values, settings }) {
       if (settings.showTable === false || bars.length === 0) return null
+      const options = boxAt(settings.tablePosition)
       let i = bars.length - 1
       while (i > 0 && values.ce[i] == null) i--
       const ce = values.ce[i]
@@ -599,7 +607,7 @@ export default function ({ registerIndicator, withAlpha, onServerEvent }) {
       const reason = errId ? REASONS.get(errId) || 'Vega analysis could not be loaded.' : null
       if (ce == null && pe == null) {
         const wait = reason || (c.metric === 'stockmojo' ? "Loading the vega lines" : 'Fetching price histories, about 12 s the first time')
-        return { rows: [row(reading, wait, reason ? '#f0b429' : undefined)], options: BOX }
+        return { rows: [row(reading, wait, reason ? '#f0b429' : undefined)], options }
       }
       const diff = ce != null && pe != null ? pe - ce : null
       const lead = diff == null || Math.abs(diff) < 0.01 ? 'level' : `${diff > 0 ? 'Put' : 'Call'} leading by ${Math.abs(diff).toFixed(2)}`
@@ -621,7 +629,7 @@ export default function ({ registerIndicator, withAlpha, onServerEvent }) {
       if (why) rows.push(row(left ? 'Left out' : 'Past days', why, '#f0b429'))
       // Today could not be read: the lines shown are an earlier session's.
       if (reason) rows.push(row('Today', reason, '#f0b429'))
-      return { rows, options: BOX }
+      return { rows, options }
     },
   })
 }

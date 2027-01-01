@@ -10,13 +10,58 @@
  *  - Square off at the square-off time; done for the day.
  *
  * The option bars come from the terminal's own feed (the same broker session
- * the chart uses). Expiry left blank means the nearest Tuesday on or after
- * each day, NIFTY's weekly expiry; type it (for example 09DEC26) when a
- * holiday moves the expiry.
+ * the chart uses). Expiry left blank means the nearest listed expiry on or
+ * after each day; on an earlier day, whose contracts are no longer listed, the
+ * nearest Tuesday, NIFTY's weekly expiry.
  */
+// ------------------------------------------------------------------ expiries
+// Dates as day numbers (days since 1970 in India). The expiries listed now, by exchange and
+// root: the exchange moves one before a holiday (NIFTY's of 26-Jan-2027 is on the 25th),
+// which no weekday rule knows. Asked for once a day; a failure is asked again in a minute.
+const MONTH = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC']
+const LISTED = new Map()
+const ASKING = new Set()
+const dayOf = (t) => Math.floor((t + 19800) / 86400)
+
+/**
+ * The expiry of a session among those listed today. An expired one is no longer listed, so
+ * for an earlier day whose weekday expiry has passed `rule`, that weekday's date, stands.
+ */
+export function expiryOf(day, today, rule, listed) {
+  const next = listed.find((e) => e >= day)
+  if (next == null) return rule
+  return next <= rule || rule > today || day === today ? next : rule
+}
+
+const listedFor = (exchange, root) => LISTED.get(`${exchange}|${root}`)?.days ?? []
+
+/** Whether the listed expiries are known, or known to be out of reach; asks for them if not. */
+function expiriesKnown(exchange, root, whenRead) {
+  const key = `${exchange}|${root}`
+  const now = Date.now() / 1000
+  const held = LISTED.get(key)
+  if ((!held || now >= held.until) && !ASKING.has(key)) {
+    ASKING.add(key)
+    fetch(`/search/api/expiries?${new URLSearchParams({ exchange, underlying: root, instrumenttype: 'options' })}`, { credentials: 'same-origin' })
+      .then((reply) => reply.json())
+      .then((body) => {
+        const days = body.expiries.map((text) => {
+          const [d, mon, y] = text.split('-')
+          return Date.UTC(2000 + Number(y), MONTH.indexOf(mon), Number(d)) / 864e5
+        })
+        LISTED.set(key, { days: days.sort((a, b) => a - b), until: (dayOf(now) + 1) * 86400 - 19800 })
+      })
+      .catch(() => LISTED.set(key, { days: held?.days ?? [], until: now + 60 }))
+      .finally(() => {
+        ASKING.delete(key)
+        whenRead()
+      })
+  }
+  return held != null
+}
+
 export default function ({ registerIndicator, utcSecondsToZonedParts, zonedDayIndex, IndicatorInputError }) {
   const ZONE = 'Asia/Kolkata'
-  const MON = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC']
 
   const int = (v, d, lo) => {
     const n = Math.floor(Number(v))
@@ -45,9 +90,15 @@ export default function ({ registerIndicator, utcSecondsToZonedParts, zonedDayIn
     if (/^\d{2}[A-Z]{3}\d{2}$/.test(typed)) return typed
     // Day index counts from Thursday 1970-01-01; Tuesday is weekday 2 (Sun = 0).
     const wd = (dayIdx + 4) % 7
-    const d = new Date((dayIdx + ((2 - wd + 7) % 7)) * 86400 * 1000)
-    return String(d.getUTCDate()).padStart(2, '0') + MON[d.getUTCMonth()] + String(d.getUTCFullYear()).slice(2)
+    const { exchange, root } = contractsOf(settings)
+    const d = new Date(expiryOf(dayIdx, dayOf(Date.now() / 1000), dayIdx + ((2 - wd + 7) % 7), listedFor(exchange, root)) * 864e5)
+    return String(d.getUTCDate()).padStart(2, '0') + MONTH[d.getUTCMonth()] + String(d.getUTCFullYear()).slice(2)
   }
+
+  const contractsOf = (settings) => ({
+    root: String(settings.underlying || 'NIFTY').trim().toUpperCase(),
+    exchange: String(settings.optionExchange || 'NFO').trim().toUpperCase(),
+  })
 
   // Days (zoned day index) in the run window, with each day's bars.
   function daysOf(bars, settings) {
@@ -249,7 +300,7 @@ export default function ({ registerIndicator, utcSecondsToZonedParts, zonedDayIn
     inputs: [
       { key: 'underlying', type: 'text', label: 'Underlying', default: 'NIFTY', group: 'Straddle setup' },
       { key: 'optionExchange', type: 'text', label: 'Option exchange', default: 'NFO', group: 'Straddle setup' },
-      { key: 'expiry', type: 'text', label: 'Expiry (DDMMMYY, blank = nearest Tuesday)', default: '', group: 'Straddle setup' },
+      { key: 'expiry', type: 'text', label: 'Expiry (DDMMMYY, blank = nearest)', default: '', group: 'Straddle setup' },
       { key: 'strikeGap', type: 'number', label: 'Strike interval', default: 50, min: 1, group: 'Straddle setup' },
       { key: 'lotSize', type: 'number', label: 'Lot size', default: 65, min: 1, group: 'Straddle setup' },
       { key: 'lots', type: 'number', label: 'Lots', default: 1, min: 1, group: 'Straddle setup' },
@@ -289,7 +340,8 @@ export default function ({ registerIndicator, utcSecondsToZonedParts, zonedDayIn
         if (!bars.length) return
         const gap = int(settings.strikeGap, 50, 1)
         const interval = ctx.interval?.() || '1m'
-        const exchange = String(settings.optionExchange || 'NFO').trim().toUpperCase()
+        const { exchange, root } = contractsOf(settings)
+        if (!expiriesKnown(exchange, root, () => void tick())) return
         const days = daysOf(bars, settings)
         const lastDay = days.length ? days[days.length - 1].day : null
         const now = Date.now() / 1000
@@ -299,7 +351,6 @@ export default function ({ registerIndicator, utcSecondsToZonedParts, zonedDayIn
         const today = zonedDayIndex(now, ZONE)
         const nowM = minuteOf(now)
         const marketOpen = nowM >= 9 * 60 + 15 && nowM <= 15 * 60 + 31
-        const root = String(settings.underlying || 'NIFTY').trim().toUpperCase()
         const uExchange = underlyingExchange(settings)
         // The underlying first: its prices decide which strikes are needed.
         const spotJobs = []
@@ -391,7 +442,7 @@ export default function ({ registerIndicator, utcSecondsToZonedParts, zonedDayIn
     calc(bars, settings, store) {
       const exp = String(settings.expiry ?? '').trim()
       if (exp && !/^\d{2}[A-Za-z]{3}\d{2}$/.test(exp))
-        throw new IndicatorInputError('Expiry must look like 09DEC26, or be left blank for the nearest Tuesday.')
+        throw new IndicatorInputError('Expiry must look like 09DEC26, or be left blank for the nearest one.')
       return run(bars, settings, store ?? {}).out
     },
 

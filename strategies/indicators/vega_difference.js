@@ -11,7 +11,9 @@
  *   read NIFTY, and a stock chart reads that stock.
  * - The day is read once at one minute. A longer candle shows the value of its
  *   last minute, which is what the table shows on that timeframe.
- * - Only the days on screen are read, one at a time, newest first.
+ * - Finished days come from the ones OpenAlgo keeps (/vegaanalysis/api/history), the
+ *   same lines Vega Analysis draws. The endpoint is asked for today and for a day that
+ *   is not kept, one at a time, newest first. Only the days on screen are read.
  * - The chance that the day's high and low hold (a setting) is worked out here from
  *   the day's own numbers. It is measured for NIFTY on 5-minute candles only.
  */
@@ -265,6 +267,20 @@ export function optionsExchange(root, exchange) {
 const istDate = (t) => new Date((t + IST) * 1000)
 const isoDay = (t) => istDate(t).toISOString().slice(0, 10)
 
+/**
+ * One day's minutes. Each side keeps its last reading: on an expiry day the options end
+ * before the session does, and a long last candle would otherwise be empty.
+ */
+export function dayLines(time, calls, puts) {
+  const carried = (values) => {
+    let last = null
+    return values.map((v) => (last = v ?? last))
+  }
+  const call = carried(calls)
+  const put = carried(puts)
+  return { time, call, put, diff: call.map((v, i) => (v == null || put[i] == null ? null : round2(put[i] - v))) }
+}
+
 const LIVE_REFRESH_S = 30
 const RETRY_S = 60
 
@@ -435,9 +451,47 @@ export default function ({ registerIndicator, zonedDayIndex, DEFAULT_TIMEZONE, o
       const store = ctx.store
       store.days = new Map()
       store.volumes = new Map()
+      // The finished days already looked for among the kept ones.
+      store.looked = new Set()
       let cancelled = false
       let busy = null
       let reading = false
+
+      function hold(date, day) {
+        store.days.delete(date)
+        store.days.set(date, day)
+        while (store.days.size > DAYS_KEPT) {
+          const oldest = store.days.keys().next().value
+          store.days.delete(oldest)
+          store.looked.delete(oldest)
+        }
+      }
+
+      /**
+       * Finished days from the ones OpenAlgo keeps, in one answer. They are made from the
+       * contracts of their own week, which the broker no longer has once that week is over.
+       */
+      async function loadKept(dates) {
+        const c = config(ctx.settings(), ctx)
+        const asked = store.sig
+        const mine = {}
+        busy = mine
+        let days = []
+        try {
+          const query = new URLSearchParams({ underlying: c.root, from: dates[dates.length - 1], to: dates[0], strike_mode: c.strike, minutes: 1 })
+          const reply = await fetch(`/vegaanalysis/api/history?${query}`, { credentials: 'same-origin' })
+          const body = await reply.json()
+          if (body.status === 'success') days = body.data.days
+        } catch {
+          // Each day is asked for on its own next, and says why when that fails too.
+        }
+        if (busy === mine) busy = null
+        if (cancelled || store.sig !== asked) return
+        for (const date of dates) store.looked.add(date)
+        for (const d of days) if (dates.includes(d.date)) hold(d.date, { at: Date.now() / 1000, live: false, ...dayLines(d.time, d.ce, d.pe) })
+        ctx.requestRecompute()
+        sync()
+      }
 
       async function load(date, live) {
         const c = config(ctx.settings(), ctx)
@@ -458,15 +512,12 @@ export default function ({ registerIndicator, zonedDayIndex, DEFAULT_TIMEZONE, o
           })
           const body = await reply.json()
           if (body.status === 'success' && body.data?.time) {
-            const { time, ce_impact: call, pe_impact: put } = body.data
-            day = {
-              at: now, live, time, call, put,
-              diff: call.map((v, i) => (v == null || put[i] == null ? null : round2(put[i] - v))),
-            }
+            day = { at: now, live, ...dayLines(body.data.time, body.data.ce_impact, body.data.pe_impact) }
           } else {
             if (reply.status === 400) csrf = null
-            // A day this underlying has no options for stays that way; the rest is tried again.
-            day = { at: now, error: body.message || 'Vega Difference could not be loaded.', final: reply.status === 404 }
+            // A finished day without options stays that way. Today has no prices before 09:16,
+            // so it is tried again, as every other failure is.
+            day = { at: now, error: body.message || 'Vega Difference could not be loaded.', final: reply.status === 404 && date < isoDay(now) }
           }
         } catch {
           csrf = null
@@ -478,11 +529,7 @@ export default function ({ registerIndicator, zonedDayIndex, DEFAULT_TIMEZONE, o
         const held = store.days.get(date)
         // A refresh that fails leaves the numbers already on the chart.
         if (day.error && held?.time) held.at = now
-        else {
-          store.days.delete(date)
-          store.days.set(date, day)
-          while (store.days.size > DAYS_KEPT) store.days.delete(store.days.keys().next().value)
-        }
+        else hold(date, day)
         ctx.requestRecompute()
         sync()
       }
@@ -537,6 +584,7 @@ export default function ({ registerIndicator, zonedDayIndex, DEFAULT_TIMEZONE, o
           store.sig = sig
           store.days = new Map()
           store.volumes = new Map()
+          store.looked = new Set()
           busy = null
           ctx.requestRecompute()
         }
@@ -554,6 +602,11 @@ export default function ({ registerIndicator, zonedDayIndex, DEFAULT_TIMEZONE, o
         wanted.reverse()
         syncVolume(all, wanted, c.exchange, now)
         if (busy) return
+        const finished = wanted.map((s) => s.date).filter((date) => date < isoDay(now) && !store.days.has(date) && !store.looked.has(date))
+        if (finished.length) {
+          loadKept(finished)
+          return
+        }
         for (const s of wanted) {
           const have = store.days.get(s.date)
           const open = s.date === isoDay(now) && marketOpen(now, c.exchange)
