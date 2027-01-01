@@ -55,8 +55,10 @@ db/ticks/date=2026-11-18/underlying=NIFTY/compacted.parquet   # after the close
   and retention/archival is "move or drop one folder".
 - One primary sort, **no secondary indexes** — DuckDB row-group zone maps serve
   the scans (the Historify #1779 lesson), which keeps large tables from OOMing.
-- After the close a compaction job merges the day's part-files into one sorted
-  file per underlying. It runs at `TICKS_COMPACT_HOURS` (default 16:00 IST, after
+- After the close a compaction job merges the part-files of every recorded day
+  that still has some, so also of a day it missed, into one sorted file per
+  underlying. It sorts in at most 1 GB of memory and removes the part-files only
+  once the sorted file is in place. It runs at `TICKS_COMPACT_HOURS` (default 16:00 IST, after
   the equity close); if you capture MCX underlyings, move it past 23:30.
 - **No automatic retention** — this is a keep-forever archive. At full depth it
   writes roughly 0.5-1 GB/day, so archive old day-folders off-box before the disk

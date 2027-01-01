@@ -222,3 +222,105 @@ def _part_dir(lake):
     return glob.glob(os.path.join(os.environ["TICKS_DATA_DIR"], "date=2026-11-18", "underlying=*"))[
         0
     ]
+
+
+# --- packing a day loses nothing and leaves the app its memory (1-Jan-2027) ---
+
+_BASE_MS = int(datetime(2026, 11, 18, 4, 0, tzinfo=UTC).timestamp() * 1000)
+_CALL = "NIFTY18NOV2524000CE"
+
+
+def _stored(lake):
+    """The exchange time of every tick kept for the day, oldest first."""
+    return sorted(int(t) for t in lake.query_ticks(_CALL, "2026-11-18", "2026-11-18")["ts_exch"])
+
+
+def _four_parts(lake):
+    for k in range(4):
+        _write_minute(lake, _CALL, _BASE_MS + k * 60000, 10)
+    return _stored(lake)
+
+
+def test_the_packed_file_is_in_place_before_any_part_goes(lake, monkeypatch):
+    """No broker sends a day's ticks again, so a crash may not fall between the two."""
+    import os
+
+    _four_parts(lake)
+    packed = os.path.join(_part_dir(lake), "compacted.parquet")
+    in_place = []
+    real_remove = os.remove
+
+    def remove(path):
+        in_place.append(os.path.exists(packed))
+        real_remove(path)
+
+    monkeypatch.setattr(ts.os, "remove", remove)
+    assert lake.compact_day("2026-11-18") == 1
+    assert in_place == [True] * 4
+
+
+def test_a_packing_cut_short_keeps_every_tick_and_the_next_one_keeps_each_once(lake, monkeypatch):
+    before = _four_parts(lake)
+
+    def killed(_path):
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patched:
+        patched.setattr(ts.os, "remove", killed)
+        with pytest.raises(KeyboardInterrupt):
+            lake.compact_day("2026-11-18")
+    assert set(_stored(lake)) == set(before)
+
+    assert lake.compact_day("2026-11-18") == 1
+    assert lake.data_stats()["files"] == 1
+    assert _stored(lake) == before
+
+
+def test_a_tick_recorded_while_the_day_is_packed_is_kept_once(lake, monkeypatch):
+    """The recorder is still writing when the packing starts."""
+    from contextlib import contextmanager
+
+    before = _four_parts(lake)
+    late_ms = _BASE_MS + 9 * 60000
+    real_duck = ts._duck
+
+    @contextmanager
+    def duck_after_a_late_tick():
+        monkeypatch.setattr(ts, "_duck", real_duck)
+        _write_minute(lake, _CALL, late_ms, 1)  # after the parts were listed
+        with real_duck() as conn:
+            yield conn
+
+    monkeypatch.setattr(ts, "_duck", duck_after_a_late_tick)
+    lake.compact_day("2026-11-18")
+    assert _stored(lake) == [*before, late_ms]
+    lake.compact_day("2026-11-18")
+    assert _stored(lake) == [*before, late_ms]
+
+
+def test_packing_has_a_memory_limit_of_its_own(lake, monkeypatch):
+    """Without one DuckDB takes what it likes: 5.4 GB for one NIFTY day, on a 12 GB server."""
+    from contextlib import contextmanager
+
+    _four_parts(lake)
+    limits = []
+    real_duck = ts._duck
+
+    @contextmanager
+    def watched():
+        with real_duck() as conn:
+            yield conn
+            limits.append(conn.execute("SELECT current_setting('memory_limit')").fetchone()[0])
+
+    monkeypatch.setattr(ts, "_duck", watched)
+    lake.compact_day("2026-11-18")
+    assert limits == ["953.6 MiB"]  # DuckDB's own wording of 1GB
+
+
+def test_a_day_the_app_was_down_for_is_packed_by_the_next_run(lake):
+    """Packing runs once a day at 16:05; a restart then left that day in thousands of files."""
+    from services.tick_capture_service import TickCapture
+
+    _four_parts(lake)
+    TickCapture.__new__(TickCapture)._run_compaction()
+    assert lake.data_stats()["files"] == 1

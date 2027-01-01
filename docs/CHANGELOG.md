@@ -287,6 +287,9 @@ each fix, live in [docs/releases](releases/).
 - **Upstox: an expired contract leaves the live feed.** Once it was gone from the
   contract list it could not be stopped, so the feed kept it and asked for it again at
   every reconnect: 83 SENSEX options on 1-Jan-2027.
+- **Tick capture: packing a day takes about 2 GB of memory instead of over 5.** It now
+  also packs days it missed, and keeps the pieces until the packed file is in place, so
+  a restart in the middle loses nothing.
 
 ## [Unreleased]
 

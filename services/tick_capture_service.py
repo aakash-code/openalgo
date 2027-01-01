@@ -551,10 +551,12 @@ class TickCapture:
         try:
             from database import ticks_store
 
-            today = datetime.now(IST).date().isoformat()
-            n = ticks_store.compact_day(today)
-            if n:
-                logger.info("tick_capture: compacted %d underlying folder(s) for %s", n, today)
+            # Every day held, not only today: a restart at this time of day would
+            # otherwise leave its thousands of part-files for good.
+            for day in ticks_store.available_days():
+                n = ticks_store.compact_day(day)
+                if n:
+                    logger.info("tick_capture: compacted %d underlying folder(s) for %s", n, day)
         except Exception:
             logger.exception("tick_capture: compaction failed")
 

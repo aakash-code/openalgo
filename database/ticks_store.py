@@ -34,6 +34,7 @@ from __future__ import annotations
 import glob as _glob
 import os
 import re
+import shutil
 import time
 from contextlib import contextmanager
 from datetime import UTC, date, datetime
@@ -506,6 +507,12 @@ def get_ohlcv(
 # ---------------------------------------------------------------------------
 
 
+#: What sorting a day may hold in memory; the rest goes to disk. Left alone,
+#: DuckDB took 5.4 GB for one NIFTY day (30-Dec-2026, 4.3 million ticks), inside
+#: the live app. With this it takes 2.3 GB and writes the same file.
+_COMPACT_MEMORY = "1GB"
+
+
 def compact_day(trade_date: str) -> int:
     """Merge a day's many part-files into one sorted Parquet per underlying.
 
@@ -521,42 +528,63 @@ def compact_day(trade_date: str) -> int:
     for under_dir in sorted(_glob.glob(os.path.join(day_dir, "underlying=*"))):
         # A write cut off by a restart leaves its .tmp behind; nothing reads it.
         for stray in _glob.glob(os.path.join(under_dir, "*.tmp")):
-            try:
-                os.remove(stray)
-            except OSError:
-                pass
-        parts = _glob.glob(os.path.join(under_dir, "*.parquet"))
-        if len(parts) <= 1 and any(p.endswith("compacted.parquet") for p in parts):
-            continue
-        if not parts:
+            _remove(stray)
+        packed = os.path.join(under_dir, "compacted.parquet")
+        parts = sorted(_glob.glob(os.path.join(under_dir, "*.parquet")))
+        if not parts or parts == [packed]:
             continue
         # Not "*.parquet": readers glob that, and on 1-Dec-2026 a history
         # read during compaction met "compacted.tmp.parquet" half-written
         # ("too small to be a Parquet file").
-        tmp = os.path.join(under_dir, "compacted.parquet.tmp")
-        src_glob = os.path.join(under_dir, "*.parquet")
+        tmp = f"{packed}.tmp"
         try:
-            with _duck() as conn:
-                conn.execute(
-                    f"COPY (SELECT * FROM read_parquet({_ql(src_glob)}, union_by_name=true) "
-                    f"ORDER BY symbol, ts_exch) TO {_ql(tmp)} "
-                    f"(FORMAT PARQUET, COMPRESSION {_compression()})"
-                )
-            for old in parts:
-                try:
-                    os.remove(old)
-                except OSError:
-                    pass
-            os.replace(tmp, os.path.join(under_dir, "compacted.parquet"))
+            _sort_into(tmp, parts, distinct=packed in parts)
+            # In place before the parts go. A crash between the two leaves ticks
+            # stored twice, which every reader counts once; the other way round
+            # it loses the day, and no broker sends a day's ticks again.
+            os.replace(tmp, packed)
+            for part in parts:
+                if part != packed:
+                    _remove(part)
             compacted += 1
         except Exception:
             logger.exception("ticks_store: compaction failed for %s", under_dir)
-            try:
-                if os.path.exists(tmp):
-                    os.remove(tmp)
-            except OSError:
-                pass
+            _remove(tmp)
     return compacted
+
+
+def _sort_into(target: str, parts: list[str], *, distinct: bool) -> None:
+    """Write the ticks of ``parts`` to ``target`` in symbol and time order, on disk for good.
+
+    ``parts`` is named file by file, so a tick the recorder writes meanwhile is
+    not taken in and then stored twice. ``distinct`` drops the copies an
+    interrupted run left in both the packed file and its parts.
+    """
+    sources = ", ".join(_ql(part) for part in parts)
+    # One fixed folder, so the run after a crash clears what the crash left.
+    spill = os.path.join(os.path.dirname(target), "spill")
+    try:
+        with _duck() as conn:
+            conn.execute(f"SET memory_limit={_ql(_COMPACT_MEMORY)}")
+            conn.execute(f"SET temp_directory={_ql(spill)}")
+            conn.execute(
+                f"COPY (SELECT {'DISTINCT ' if distinct else ''}* "
+                f"FROM read_parquet([{sources}], union_by_name=true) "
+                f"ORDER BY symbol, ts_exch) TO {_ql(target)} "
+                f"(FORMAT PARQUET, COMPRESSION {_compression()})"
+            )
+    finally:
+        shutil.rmtree(spill, ignore_errors=True)
+    with open(target, "rb") as written:
+        os.fsync(written.fileno())
+
+
+def _remove(path: str) -> None:
+    """Delete a file that is no longer needed. One that will not go is only clutter."""
+    try:
+        os.remove(path)
+    except OSError as exc:
+        logger.debug("ticks_store: could not remove %s: %s", path, exc)
 
 
 def data_stats() -> dict:
