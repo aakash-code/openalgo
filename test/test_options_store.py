@@ -284,6 +284,8 @@ def one_day(monkeypatch):
     started = []
     monkeypatch.setattr(store._WRITER, "submit", lambda job: started.append(job))
     monkeypatch.setattr(store, "_draining", False)
+    # A test of the app's shutdown, run before this one, leaves the writer stopped.
+    monkeypatch.setattr(store, "_stopping", False)
     return asked, started
 
 
