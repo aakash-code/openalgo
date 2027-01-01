@@ -34,6 +34,7 @@ from database.tf_boost_db import (
 )
 from services.tf_symbol_alias import snapshot_symbol
 from utils.logging import get_logger
+from utils.thread_safe_cache import LockedTTLCache
 
 logger = get_logger(__name__)
 
@@ -1036,8 +1037,8 @@ def run_episodes(
 # overlay asks once per poll per open chart. The answer only changes when a new
 # snapshot lands, so it is cached against the last minute recorded: a second
 # caller in the same half-minute pays nothing, and the next tick invalidates it
-# without anyone having to remember to.
-_EPISODE_CACHE: dict[tuple[str, str, str], tuple[float, list[dict]]] = {}
+# without anyone having to remember to. Room for a session's universe of symbols.
+_EPISODE_CACHE: LockedTTLCache = LockedTTLCache(maxsize=600, ttl=24 * 3600)
 
 
 def run_episodes_for(symbol: str, date: str = "", list_type: str = "intraday_boost") -> list[dict]:
@@ -1074,10 +1075,5 @@ def run_episodes_for(symbol: str, date: str = "", list_type: str = "intraday_boo
         return cached[1]
 
     episodes = [asdict(e) for e in run_episodes(wanted, ranks, changes)]
-    # Bounded: one entry per symbol per day, and a day's worth is a few hundred
-    # small lists. Cleared wholesale when it grows past a session's universe so
-    # a long-running process cannot accumulate days.
-    if len(_EPISODE_CACHE) > 600:
-        _EPISODE_CACHE.clear()
     _EPISODE_CACHE[key] = (latest, episodes)
     return episodes

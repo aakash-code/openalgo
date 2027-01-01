@@ -212,7 +212,7 @@ _board: Board | None = None
 _board_lock = threading.Lock()
 _scheduler: Any = None
 _scheduler_lock = threading.Lock()
-# The walk through 219 names takes about 20 seconds, and two boards are made from it.
+# By day. The walk through every name is slow, and two boards are made from it.
 _futures: LockedTTLCache = LockedTTLCache(maxsize=2, ttl=12 * 3600)
 _futures_lock = threading.Lock()
 

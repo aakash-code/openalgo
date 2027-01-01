@@ -94,8 +94,7 @@ LIVE_HISTORY_TTL = 300
 # Today's frames are kept for the whole session as (fetched_at, frame). One
 # older than LIVE_HISTORY_TTL is still answered at once and re-pulled in the
 # background (one pull per key at a time), so only the day's very first load
-# waits on the paced broker queue. Before, every frame expired after five
-# minutes and any open after a quiet spell paid the full 12-20 s again.
+# waits on the paced broker queue.
 _LIVE_HISTORY = LockedTTLCache(maxsize=1024, ttl=18 * 3600)
 STEPS = {"1m": 1, "3m": 3, "5m": 5, "15m": 15}
 CANDLE_OF = {"open": "first", "high": "max", "low": "min", "close": "last", "oi": "last"}

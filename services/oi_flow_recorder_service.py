@@ -93,7 +93,7 @@ FILL_REST_SECONDS = 0.7
 _scheduler: BackgroundScheduler | None = None
 _lock = threading.Lock()
 # (underlying, trade_date) -> expiry, so the expiry list is asked once a day.
-_expiry_cache: dict[tuple[str, date], str] = {}
+_expiry_cache: LockedTTLCache = LockedTTLCache(maxsize=256, ttl=24 * 3600)
 # (underlying, minute) -> times a fill has asked history for it. Today only:
 # cleared when the day changes, so it holds at most a session of minutes.
 _gap_tries: dict[tuple[str, datetime], int] = {}
@@ -361,8 +361,9 @@ def _api_key() -> str | None:
 def nearest_expiry(underlying: str, quote_exchange: str, api_key: str, today: date) -> str | None:
     """Nearest option expiry as DDMMMYY, asked once per underlying per day."""
     key = (underlying, today)
-    if key in _expiry_cache:
-        return _expiry_cache[key]
+    held = _expiry_cache.get(key)
+    if held is not None:
+        return held
     from services.expiry_service import get_expiry_dates
 
     ok, body, _ = get_expiry_dates(underlying, options_exchange(quote_exchange), "options", api_key)
@@ -464,7 +465,7 @@ def chain_samples(
 
 # Each contract's last reading on the session before, per (underlying, day):
 # what a contract not traded yet today still reports (see untraded_today).
-_previous_last: dict[tuple[str, date], dict[str, tuple]] = {}
+_previous_last: LockedTTLCache = LockedTTLCache(maxsize=64, ttl=24 * 3600)
 
 
 # Two prices closer than this are the same trade's (the smallest tick is 0.05).
@@ -567,10 +568,7 @@ def _correct_untraded(rows: list[dict], underlying: str, quote_exchange: str) ->
         if previous is None:
             from database.oi_flow_db import last_readings_before
 
-            previous = last_readings_before(underlying, trade_date)
-            for old in [k for k in _previous_last if k[1] != trade_date]:
-                del _previous_last[old]
-            _previous_last[key] = previous
+            previous = _previous_last[key] = last_readings_before(underlying, trade_date)
         book = _exchange_file(options_exchange(quote_exchange), trade_date)
         usable = book is not None and book.trade_date < trade_date
         official = book.oi if usable else None

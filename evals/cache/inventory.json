@@ -2263,6 +2263,807 @@
    "id": "websocket_proxy/device_auth.py:_pending_uses",
    "role": "state",
    "why": "Device last-use writes waiting for the writer."
+  },
+  {
+   "id": "blueprints/writer_flow.py:_smart_oi_answers",
+   "role": "cache",
+   "owner": "Smart OI",
+   "holds": "derived",
+   "ttl_s": 300,
+   "maxsize": 32,
+   "lock": "intrinsic",
+   "invalidated_by": [
+    {
+     "by": "database/oi_flow_db.py:_note_write",
+     "via": "_generations",
+     "generation": true
+    }
+   ],
+   "crosses_processes": false
+  },
+  {
+   "id": "broker/upstox/api/data.py:_CHUNK_CACHE",
+   "role": "cache",
+   "owner": "upstox history",
+   "holds": "market-data",
+   "ttl_s": "15 s with today in it, 6 hours without, each by its own time",
+   "maxsize": 512,
+   "lock": "_CHUNK_CACHE_LOCK",
+   "invalidated_by": [],
+   "crosses_processes": false,
+   "why_no_invalidation": "A finished candle never changes, and a chunk that holds today is asked for again after 15 s."
+  },
+  {
+   "id": "database/oi_flow_db.py:_finished_sessions",
+   "role": "cache",
+   "owner": "OI record",
+   "holds": "derived",
+   "ttl_s": 86400,
+   "maxsize": 8,
+   "lock": "intrinsic",
+   "invalidated_by": [],
+   "crosses_processes": false,
+   "why_no_invalidation": "Keyed by the newest day and the count of late writes: a write to a finished day is a new key."
+  },
+  {
+   "id": "database/oi_flow_db.py:_generations",
+   "role": "state",
+   "why": "How many writes each underlying has had; the count itself, which the answers built from the record are keyed by."
+  },
+  {
+   "id": "database/owner_lock_db.py:_cache",
+   "role": "cache",
+   "owner": "owner passcode",
+   "holds": "permission",
+   "ttl_s": 3600,
+   "maxsize": 2,
+   "lock": "intrinsic",
+   "invalidated_by": [
+    "database/owner_lock_db.py:set_passcode"
+   ],
+   "crosses_processes": false,
+   "writers": [
+    "database/owner_lock_db.py:set_passcode"
+   ]
+  },
+  {
+   "id": "services/delta_spread_history_service.py:_days",
+   "role": "cache",
+   "owner": "Delta Spreads past days",
+   "holds": "derived",
+   "ttl_s": 600,
+   "maxsize": 16,
+   "lock": "intrinsic",
+   "invalidated_by": [
+    "services/delta_spread_history_service.py:clear_caches"
+   ],
+   "crosses_processes": false
+  },
+  {
+   "id": "services/delta_spread_history_service.py:_downloads",
+   "role": "registry",
+   "why": "The download job running for each underlying and expiry."
+  },
+  {
+   "id": "services/delta_spread_history_service.py:_frames",
+   "role": "cache",
+   "owner": "Delta Spreads past days",
+   "holds": "market-data",
+   "ttl_s": 900,
+   "maxsize": 8,
+   "lock": "intrinsic",
+   "invalidated_by": [
+    "services/delta_spread_history_service.py:clear_caches"
+   ],
+   "crosses_processes": false
+  },
+  {
+   "id": "services/delta_spread_service.py:_last_pick_at",
+   "role": "throttle",
+   "why": "When each underlying was last picked, for the cool-down between two chain reads."
+  },
+  {
+   "id": "services/delta_spread_service.py:_last_place_at",
+   "role": "throttle",
+   "why": "When each spread was last placed, so a second press is refused."
+  },
+  {
+   "id": "services/delta_spread_service.py:_picks",
+   "role": "state",
+   "why": "The days' picks, owned here and saved to their JSON file."
+  },
+  {
+   "id": "services/delta_spread_service.py:_place_locks",
+   "role": "locks",
+   "why": "One lock per underlying and side, held through a whole place or exit."
+  },
+  {
+   "id": "services/fno_calendar.py:_missing",
+   "role": "throttle",
+   "why": "A day the broker had no prices for, not asked for again for ten minutes."
+  },
+  {
+   "id": "services/listed_strikes.py:_LISTINGS",
+   "role": "cache",
+   "owner": "listed strikes",
+   "holds": "external",
+   "ttl_s": 86400,
+   "maxsize": 16,
+   "lock": "intrinsic",
+   "invalidated_by": [],
+   "crosses_processes": false,
+   "why_no_invalidation": "What an exchange listed on a finished day never changes."
+  },
+  {
+   "id": "services/listed_strikes.py:_NO_ANSWER",
+   "role": "throttle",
+   "why": "A day without an answer, not asked for again for ten minutes."
+  },
+  {
+   "id": "services/live_option_book.py:LiveOptionBook._closes",
+   "role": "state",
+   "why": "The closes of today's minutes as the feed gave them; the record itself, not a copy."
+  },
+  {
+   "id": "services/live_option_book.py:LiveOptionBook._contracts",
+   "role": "cache",
+   "owner": "live option book",
+   "holds": "symbols",
+   "ttl_s": 21600,
+   "maxsize": 64,
+   "lock": "intrinsic",
+   "invalidated_by": [
+    "services/live_option_book.py:forget_contracts"
+   ],
+   "crosses_processes": false,
+   "writers": [
+    "database/master_contract_cache_hook.py:load_symbols_to_cache"
+   ]
+  },
+  {
+   "id": "services/live_option_book.py:LiveOptionBook._rest_share",
+   "role": "cache",
+   "owner": "live option book",
+   "holds": "market-data",
+   "ttl_s": 1.0,
+   "maxsize": 4096,
+   "lock": "intrinsic",
+   "invalidated_by": [],
+   "crosses_processes": false,
+   "why_no_invalidation": "One quote shared for a second by the pages that ask together."
+  },
+  {
+   "id": "services/market_read_service.py:_filled_at",
+   "role": "throttle",
+   "why": "When today was last filled from history."
+  },
+  {
+   "id": "services/minute_collector.py:_futures",
+   "role": "cache",
+   "owner": "minute collector",
+   "holds": "symbols",
+   "ttl_s": 43200,
+   "maxsize": 2,
+   "lock": "intrinsic",
+   "invalidated_by": [],
+   "crosses_processes": false,
+   "why_no_invalidation": "Keyed by the day: the nearest expiry and its future are settled before the market opens."
+  },
+  {
+   "id": "services/minute_gaps.py:_unfillable",
+   "role": "throttle",
+   "why": "Contracts whose history cannot fill them, not asked for again until tomorrow."
+  },
+  {
+   "id": "services/nse_oi_bhavcopy.py:Bhavcopy.close",
+   "role": "local",
+   "why": "A field of one parsed file, given when it is made; the empty default is never written to."
+  },
+  {
+   "id": "services/nse_oi_bhavcopy.py:Bhavcopy.last",
+   "role": "local",
+   "why": "A field of one parsed file, given when it is made; the empty default is never written to."
+  },
+  {
+   "id": "services/nse_oi_bhavcopy.py:_book_cache",
+   "role": "cache",
+   "owner": "NSE closing file",
+   "holds": "external",
+   "ttl_s": 86400,
+   "maxsize": 4,
+   "lock": "_lock",
+   "invalidated_by": [],
+   "crosses_processes": false,
+   "why_no_invalidation": "NSE's file of a finished session never changes."
+  },
+  {
+   "id": "services/nse_oi_bhavcopy.py:_failed_at",
+   "role": "throttle",
+   "why": "When a session's file was last refused, so it is not asked for again at once."
+  },
+  {
+   "id": "services/nse_oi_bhavcopy.py:_sessions",
+   "role": "cache",
+   "owner": "NSE closing file",
+   "holds": "derived",
+   "ttl_s": "today's only: another day's are dropped when one is stored",
+   "maxsize": "two per exchange, before and after the open",
+   "lock": "_lock",
+   "invalidated_by": [
+    "services/nse_oi_bhavcopy.py:displayed_session"
+   ],
+   "crosses_processes": false
+  },
+  {
+   "id": "services/oi_change_days.py:_running",
+   "role": "cache",
+   "owner": "OI change by day",
+   "holds": "derived",
+   "ttl_s": 120,
+   "maxsize": 8,
+   "lock": "intrinsic",
+   "invalidated_by": [
+    {
+     "by": "database/oi_flow_db.py:_note_write",
+     "via": "_generations",
+     "generation": true
+    }
+   ],
+   "crosses_processes": false
+  },
+  {
+   "id": "services/oi_expiries.py:_boards",
+   "role": "state",
+   "why": "Today's board of each underlying's later expiries, written to the day's file as it fills."
+  },
+  {
+   "id": "services/oi_expiries.py:_last_read",
+   "role": "state",
+   "why": "The last session minute read today, for each underlying."
+  },
+  {
+   "id": "services/oi_flow_recorder_service.py:_expiry_cache",
+   "role": "cache",
+   "owner": "OI recorder",
+   "holds": "symbols",
+   "ttl_s": 86400,
+   "maxsize": 256,
+   "lock": "intrinsic",
+   "invalidated_by": [],
+   "crosses_processes": false,
+   "why_no_invalidation": "Keyed by the day, and a day's nearest expiry does not change."
+  },
+  {
+   "id": "services/oi_flow_recorder_service.py:_gap_tries",
+   "role": "throttle",
+   "why": "How often each missing minute of today was asked for; cleared when the day changes."
+  },
+  {
+   "id": "services/oi_flow_recorder_service.py:_no_options",
+   "role": "throttle",
+   "why": "Underlyings found to have no options, not asked about again for six hours."
+  },
+  {
+   "id": "services/oi_flow_recorder_service.py:_on_demand",
+   "role": "registry",
+   "why": "The charted underlyings being recorded, each until half an hour after its last view."
+  },
+  {
+   "id": "services/oi_flow_recorder_service.py:_past_states",
+   "role": "state",
+   "why": "Whether the rebuild of a past day is running, done or failed."
+  },
+  {
+   "id": "services/oi_flow_recorder_service.py:_previous_last",
+   "role": "cache",
+   "owner": "OI recorder",
+   "holds": "market-data",
+   "ttl_s": 86400,
+   "maxsize": 64,
+   "lock": "intrinsic",
+   "invalidated_by": [],
+   "crosses_processes": false,
+   "why_no_invalidation": "Keyed by the day: the last readings of the session before it do not change."
+  },
+  {
+   "id": "services/oi_flow_recorder_service.py:_sessions",
+   "role": "cache",
+   "owner": "OI recorder",
+   "holds": "derived",
+   "ttl_s": "today's only: cleared when the day changes",
+   "maxsize": "one per options exchange",
+   "lock": "_sessions_lock",
+   "invalidated_by": [
+    "services/oi_flow_recorder_service.py:session_for"
+   ],
+   "crosses_processes": false,
+   "note": "A change of today's trading hours on the admin page reaches the recorder at the next start."
+  },
+  {
+   "id": "services/oi_levels_service.py:_asked",
+   "role": "registry",
+   "why": "The views a chart asked for lately, rebuilt after each write."
+  },
+  {
+   "id": "services/oi_levels_service.py:_beyond",
+   "role": "cache",
+   "owner": "Option Levels",
+   "holds": "external",
+   "ttl_s": 43200,
+   "maxsize": 32,
+   "lock": "intrinsic",
+   "invalidated_by": [
+    "services/oi_levels_service.py:forget_views"
+   ],
+   "crosses_processes": false,
+   "note": "Keyed by the file's own day. forget_views is for tests: a finished session's file never changes."
+  },
+  {
+   "id": "services/oi_levels_service.py:_day_oi",
+   "role": "cache",
+   "owner": "Option Levels",
+   "holds": "derived",
+   "ttl_s": 604800,
+   "maxsize": 512,
+   "lock": "intrinsic",
+   "invalidated_by": [
+    "services/oi_levels_service.py:forget_views"
+   ],
+   "crosses_processes": false,
+   "note": "Asked for finished days only. forget_views is for tests."
+  },
+  {
+   "id": "services/oi_levels_service.py:_past",
+   "role": "cache",
+   "owner": "Option Levels",
+   "holds": "derived",
+   "ttl_s": 604800,
+   "maxsize": 256,
+   "lock": "intrinsic",
+   "invalidated_by": [
+    "services/oi_levels_service.py:forget_views"
+   ],
+   "crosses_processes": false,
+   "note": "Asked for finished days only. forget_views is for tests."
+  },
+  {
+   "id": "services/oi_levels_service.py:_views",
+   "role": "cache",
+   "owner": "Option Levels",
+   "holds": "derived",
+   "ttl_s": 600,
+   "maxsize": 64,
+   "lock": "intrinsic",
+   "invalidated_by": [
+    "services/oi_levels_service.py:forget_views",
+    {
+     "by": "database/oi_flow_db.py:_note_write",
+     "via": "_generations",
+     "generation": true
+    }
+   ],
+   "crosses_processes": false
+  },
+  {
+   "id": "services/oi_profile_service.py:_BEYOND_CACHE",
+   "role": "cache",
+   "owner": "OI Profile",
+   "holds": "external",
+   "ttl_s": 43200,
+   "maxsize": 16,
+   "lock": "intrinsic",
+   "invalidated_by": [],
+   "crosses_processes": false,
+   "why_no_invalidation": "Keyed by the day of the exchange file it was read from."
+  },
+  {
+   "id": "services/oi_profile_service.py:_prev_oi_cache",
+   "role": "cache",
+   "owner": "OI Profile",
+   "holds": "market-data",
+   "ttl_s": 43200,
+   "maxsize": 4096,
+   "lock": "_prev_oi_cache_lock",
+   "invalidated_by": [],
+   "crosses_processes": false,
+   "why_no_invalidation": "Keyed by the day: a contract's open interest at the close before it does not change."
+  },
+  {
+   "id": "services/oi_profile_service.py:_profile_cache",
+   "role": "cache",
+   "owner": "OI Profile",
+   "holds": "derived",
+   "ttl_s": 60,
+   "maxsize": 64,
+   "lock": "_profile_cache_lock",
+   "invalidated_by": [],
+   "crosses_processes": false,
+   "why_no_invalidation": "An answer up to a minute old is what the page asks for; the session and the open are in the key."
+  },
+  {
+   "id": "services/options_store_service.py:_asked",
+   "role": "registry",
+   "why": "Underlyings someone looked at today, for the nightly fill."
+  },
+  {
+   "id": "services/options_store_service.py:_empty_days",
+   "role": "throttle",
+   "why": "A contract and day that traded nothing, not asked for again for six hours."
+  },
+  {
+   "id": "services/options_store_service.py:_pending",
+   "role": "state",
+   "why": "Days read and waiting to be written; the candles themselves, not a copy."
+  },
+  {
+   "id": "services/simulator_service.py:_day_cache",
+   "role": "cache",
+   "owner": "simulator",
+   "holds": "market-data",
+   "ttl_s": 1800,
+   "maxsize": 3,
+   "lock": "intrinsic",
+   "invalidated_by": [],
+   "crosses_processes": false,
+   "why_no_invalidation": "A finished day's candles do not change."
+  },
+  {
+   "id": "services/simulator_service.py:_day_locks",
+   "role": "locks",
+   "why": "One lock per day being read, at most 33 kept."
+  },
+  {
+   "id": "services/simulator_service.py:_days_cache",
+   "role": "cache",
+   "owner": "simulator",
+   "holds": "derived",
+   "ttl_s": 3600,
+   "maxsize": 1,
+   "lock": "intrinsic",
+   "invalidated_by": [],
+   "crosses_processes": false,
+   "why_no_invalidation": "The list of days on disk; one added shows within the hour."
+  },
+  {
+   "id": "services/smart_oi_service.py:_books",
+   "role": "cache",
+   "owner": "Smart OI",
+   "holds": "external",
+   "ttl_s": 43200,
+   "maxsize": 16,
+   "lock": "intrinsic",
+   "invalidated_by": [],
+   "crosses_processes": false,
+   "why_no_invalidation": "NSE's file of a finished session never changes."
+  },
+  {
+   "id": "services/smart_oi_service.py:_failed",
+   "role": "throttle",
+   "why": "A file NSE could not give, not asked for again for fifteen minutes."
+  },
+  {
+   "id": "services/smart_oi_service.py:_live_anchors",
+   "role": "state",
+   "why": "What the live minute is measured against, written again by every answer built for today."
+  },
+  {
+   "id": "services/stock_oi.py:_watched",
+   "role": "registry",
+   "why": "Stocks somebody has open, read every minute until half an hour after the last look."
+  },
+  {
+   "id": "services/stockmojo_premium_decay.py:_chain_cache",
+   "role": "cache",
+   "owner": "StockMojo",
+   "holds": "external",
+   "ttl_s": 30,
+   "maxsize": 256,
+   "lock": "intrinsic",
+   "invalidated_by": [],
+   "crosses_processes": false,
+   "why_no_invalidation": "Shared for half a minute by the pages that ask together."
+  },
+  {
+   "id": "services/stockmojo_premium_decay.py:_live_cache",
+   "role": "cache",
+   "owner": "StockMojo",
+   "holds": "external",
+   "ttl_s": 30,
+   "maxsize": 256,
+   "lock": "intrinsic",
+   "invalidated_by": [],
+   "crosses_processes": false,
+   "why_no_invalidation": "Shared for half a minute by the pages that ask together."
+  },
+  {
+   "id": "services/stockmojo_premium_decay.py:_past_cache",
+   "role": "cache",
+   "owner": "StockMojo",
+   "holds": "external",
+   "ttl_s": 21600,
+   "maxsize": 256,
+   "lock": "intrinsic",
+   "invalidated_by": [],
+   "crosses_processes": false,
+   "why_no_invalidation": "A day StockMojo answered for does not change."
+  },
+  {
+   "id": "services/stockmojo_service.py:_catalogue_cache",
+   "role": "cache",
+   "owner": "StockMojo",
+   "holds": "external",
+   "ttl_s": 21600,
+   "maxsize": 1,
+   "lock": "intrinsic",
+   "invalidated_by": [],
+   "crosses_processes": false,
+   "why_no_invalidation": "StockMojo's list of symbols and expiries, which gains an expiry a week."
+  },
+  {
+   "id": "services/stockmojo_service.py:_live_cache",
+   "role": "cache",
+   "owner": "StockMojo",
+   "holds": "external",
+   "ttl_s": 30,
+   "maxsize": 512,
+   "lock": "intrinsic",
+   "invalidated_by": [],
+   "crosses_processes": false,
+   "why_no_invalidation": "Shared for half a minute by the pages that ask together."
+  },
+  {
+   "id": "services/stockmojo_service.py:_past_cache",
+   "role": "cache",
+   "owner": "StockMojo",
+   "holds": "external",
+   "ttl_s": 21600,
+   "maxsize": 512,
+   "lock": "intrinsic",
+   "invalidated_by": [],
+   "crosses_processes": false,
+   "why_no_invalidation": "A day StockMojo answered for does not change."
+  },
+  {
+   "id": "services/stockmojo_service.py:_past_refused",
+   "role": "throttle",
+   "why": "A past day outside the StockMojo plan, not asked for again for an hour."
+  },
+  {
+   "id": "services/stockmojo_service.py:_warned_at",
+   "role": "throttle",
+   "why": "When each warning was last sent."
+  },
+  {
+   "id": "services/stockmojo_smart_oi.py:_live_cache",
+   "role": "cache",
+   "owner": "StockMojo",
+   "holds": "external",
+   "ttl_s": 30,
+   "maxsize": 256,
+   "lock": "intrinsic",
+   "invalidated_by": [],
+   "crosses_processes": false,
+   "why_no_invalidation": "Shared for half a minute by the pages that ask together."
+  },
+  {
+   "id": "services/stockmojo_smart_oi.py:_past_cache",
+   "role": "cache",
+   "owner": "StockMojo",
+   "holds": "external",
+   "ttl_s": 21600,
+   "maxsize": 256,
+   "lock": "intrinsic",
+   "invalidated_by": [],
+   "crosses_processes": false,
+   "why_no_invalidation": "A day StockMojo answered for does not change."
+  },
+  {
+   "id": "services/strict_history.py:_PUBLISHED",
+   "role": "cache",
+   "owner": "broker history",
+   "holds": "external",
+   "ttl_s": 60,
+   "maxsize": 512,
+   "lock": "intrinsic",
+   "invalidated_by": [],
+   "crosses_processes": false,
+   "why_no_invalidation": "The broker adds a day with no event to listen for, so it is asked again after a minute."
+  },
+  {
+   "id": "services/tf_cpr_service.py:_cache",
+   "role": "cache",
+   "owner": "TF Boost",
+   "holds": "derived",
+   "ttl_s": 86400,
+   "maxsize": 2000,
+   "lock": "_lock",
+   "invalidated_by": [],
+   "crosses_processes": false,
+   "why_no_invalidation": "Each entry carries its day; another day's is worked out again."
+  },
+  {
+   "id": "services/tf_directional_score_service.py:_cache",
+   "role": "cache",
+   "owner": "TF Boost",
+   "holds": "derived",
+   "ttl_s": 86400,
+   "maxsize": 2000,
+   "lock": "_lock",
+   "invalidated_by": [],
+   "crosses_processes": false,
+   "why_no_invalidation": "Each entry carries its day; another day's is worked out again. One worked out a while ago is worked out again too."
+  },
+  {
+   "id": "services/tf_first_candle_service.py:_cache",
+   "role": "cache",
+   "owner": "TF Boost",
+   "holds": "derived",
+   "ttl_s": 86400,
+   "maxsize": 2000,
+   "lock": "_lock",
+   "invalidated_by": [],
+   "crosses_processes": false,
+   "why_no_invalidation": "Each entry carries its day; another day's is worked out again."
+  },
+  {
+   "id": "services/tf_future_liquidity_service.py:_cache",
+   "role": "cache",
+   "owner": "TF Boost",
+   "holds": "derived",
+   "ttl_s": "each entry carries its day and when it was worked out",
+   "maxsize": "one per F&O stock",
+   "lock": "_lock",
+   "invalidated_by": [],
+   "crosses_processes": false,
+   "why_no_invalidation": "Each entry carries its day; another day's is worked out again."
+  },
+  {
+   "id": "services/tf_future_liquidity_service.py:_futures",
+   "role": "cache",
+   "owner": "TF Boost",
+   "holds": "symbols",
+   "ttl_s": "one day",
+   "maxsize": "one per F&O stock",
+   "lock": "_futures_lock",
+   "invalidated_by": [],
+   "crosses_processes": false,
+   "why_no_invalidation": "Replaced whole on the first ask of each day."
+  },
+  {
+   "id": "services/tf_future_liquidity_service.py:_samples",
+   "role": "state",
+   "why": "Each stock's last few spread readings, which the average is made from."
+  },
+  {
+   "id": "services/tf_momentum_setup_service.py:_cache",
+   "role": "cache",
+   "owner": "TF Boost",
+   "holds": "derived",
+   "ttl_s": 86400,
+   "maxsize": 2000,
+   "lock": "_lock",
+   "invalidated_by": [],
+   "crosses_processes": false,
+   "why_no_invalidation": "Each entry carries its day; another day's is worked out again."
+  },
+  {
+   "id": "services/tf_rank_movement_service.py:_EPISODE_CACHE",
+   "role": "cache",
+   "owner": "TF Boost",
+   "holds": "derived",
+   "ttl_s": 86400,
+   "maxsize": 600,
+   "lock": "intrinsic",
+   "invalidated_by": [],
+   "crosses_processes": false,
+   "why_no_invalidation": "Each entry carries the last minute recorded; a newer one is worked out again."
+  },
+  {
+   "id": "services/tf_today_candles.py:_answers",
+   "role": "cache",
+   "owner": "TF Boost",
+   "holds": "market-data",
+   "ttl_s": 60,
+   "maxsize": 512,
+   "lock": "intrinsic",
+   "invalidated_by": [],
+   "crosses_processes": false,
+   "why_no_invalidation": "Today's candles shared for a minute by the columns that ask together."
+  },
+  {
+   "id": "services/tick_trade_flow.py:_days",
+   "role": "cache",
+   "owner": "trade flow",
+   "holds": "derived",
+   "ttl_s": 86400,
+   "maxsize": 8,
+   "lock": "intrinsic",
+   "invalidated_by": [
+    "services/tick_trade_flow.py:forget"
+   ],
+   "crosses_processes": false,
+   "note": "Finished days only. forget is for tests."
+  },
+  {
+   "id": "services/vega_analysis_service.py:_LIVE_HISTORY",
+   "role": "cache",
+   "owner": "Vega Analysis",
+   "holds": "market-data",
+   "ttl_s": 64800,
+   "maxsize": 1024,
+   "lock": "intrinsic",
+   "invalidated_by": [],
+   "crosses_processes": false,
+   "why_no_invalidation": "Each frame carries when it was asked for, and an older one is asked for again behind the answer."
+  },
+  {
+   "id": "services/vega_analysis_service.py:_LIVE_MINUTES",
+   "role": "state",
+   "why": "The minutes taken from live quotes since the last full read; the readings themselves."
+  },
+  {
+   "id": "services/vega_analysis_service.py:_PAST_HISTORY",
+   "role": "cache",
+   "owner": "Vega Analysis",
+   "holds": "market-data",
+   "ttl_s": 21600,
+   "maxsize": 2048,
+   "lock": "intrinsic",
+   "invalidated_by": [],
+   "crosses_processes": false,
+   "why_no_invalidation": "A finished session's candles do not change."
+  },
+  {
+   "id": "services/vega_basis.py:_PREVIOUS_CLOSE",
+   "role": "cache",
+   "owner": "Vega Analysis",
+   "holds": "market-data",
+   "ttl_s": 64800,
+   "maxsize": 16384,
+   "lock": "intrinsic",
+   "invalidated_by": [],
+   "crosses_processes": false,
+   "why_no_invalidation": "Keyed by the session: the close before it does not change."
+  },
+  {
+   "id": "services/vega_volume.py:_TODAY",
+   "role": "cache",
+   "owner": "Vega Analysis",
+   "holds": "market-data",
+   "ttl_s": 55,
+   "maxsize": 32,
+   "lock": "intrinsic",
+   "invalidated_by": [],
+   "crosses_processes": false,
+   "why_no_invalidation": "Today's volume for less than a minute, so each new minute is read."
+  },
+  {
+   "id": "services/writer_flow_service.py:_asked",
+   "role": "registry",
+   "why": "The views a request asked for lately, rebuilt after each write."
+  },
+  {
+   "id": "services/writer_flow_service.py:_views",
+   "role": "cache",
+   "owner": "Writer Flow",
+   "holds": "derived",
+   "ttl_s": 600,
+   "maxsize": 64,
+   "lock": "intrinsic",
+   "invalidated_by": [
+    "services/writer_flow_service.py:forget_views",
+    {
+     "by": "database/oi_flow_db.py:_note_write",
+     "via": "_generations",
+     "generation": true
+    }
+   ],
+   "crosses_processes": false
+  },
+  {
+   "id": "utils/broker_call_stats.py:_counts",
+   "role": "state",
+   "why": "How many broker calls each of the option tools has made since the start; the count itself."
   }
  ]
 }

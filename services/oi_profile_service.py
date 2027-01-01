@@ -61,6 +61,8 @@ logger = get_logger(__name__)
 # session's closing file stands in for them: with the window live and the rest
 # from that file, 40 of 50 matched and none was more than three strikes off.
 # Only from a file already in hand (no download inside a request), NSE only.
+
+# Those strikes by file, expiry and window, so a refresh does not go through the file again.
 _BEYOND_CACHE = LockedTTLCache(maxsize=16, ttl=12 * 60 * 60)
 
 
