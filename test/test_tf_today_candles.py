@@ -2,7 +2,7 @@
 
 import threading
 import time
-from datetime import UTC, datetime
+from datetime import date, datetime
 from typing import Any
 
 import pytest
@@ -11,7 +11,9 @@ from services import tf_directional_score_service as direction
 from services import tf_first_candle_service as first
 from services import tf_today_candles as shared
 
-NOW = int(datetime.now(UTC).replace(hour=4, minute=0, second=0, microsecond=0).timestamp())
+# 09:30 IST on the day the checks call today. From UTC's own date this was yesterday until
+# 05:30 IST, and the checks found no candle of today.
+NOW = int(datetime.fromisoformat(f"{date.today()}T04:00:00+00:00").timestamp())
 ROWS = [
     {"timestamp": NOW, "open": 100.0, "high": 103.0, "low": 99.0, "close": 102.0},
     {"timestamp": NOW + 300, "open": 102.0, "high": 105.0, "low": 102.0, "close": 104.0},
