@@ -318,7 +318,7 @@ def flow_payload(view: FlowView) -> dict:
     # reads, as quiet minutes.
     if out["step_seconds"] != 60:
         fine = analyse(
-            load_day(view.underlying, chosen["expiry"], chosen["trade_date"], pause=_pause),
+            samples,
             pause=_pause,
             trades=trades,
             settings=FlowSettings(

@@ -276,7 +276,7 @@ def record_full_chain() -> bool:
     10:30), so its totals for those minutes could not be given. The whole
     nearest-expiry chain is one quote call per underlying either way (Upstox
     takes 500 contracts a call; the largest, SENSEX, is 486). Readers still
-    see ATM +-OI_FLOW_STRIKES_AROUND_ATM (database.oi_flow_db.near_money).
+    see ATM +-OI_FLOW_STRIKES_AROUND_ATM (database.oi_flow_db.load_day).
     """
     return os.getenv("OI_FLOW_RECORD_FULL_CHAIN", "false").strip().lower() in ("1", "true", "yes")
 

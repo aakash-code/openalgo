@@ -18,26 +18,30 @@ from __future__ import annotations
 import os
 import re
 import time
-from collections import defaultdict
 from collections.abc import Callable
 from contextlib import contextmanager
 from datetime import date, datetime, timedelta
 from typing import TYPE_CHECKING
+from zoneinfo import ZoneInfo
 
 from utils import real_threading
 from utils.logging import get_logger
+from utils.thread_safe_cache import LockedTTLCache
 
 if TYPE_CHECKING:
+    import duckdb
     import pandas as pd
 
 logger = get_logger(__name__)
+
+IST = ZoneInfo("Asia/Kolkata")
 
 DEFAULT_DB_PATH = "db/oi_flow.duckdb"
 
 # What an underlying and an expiry may look like. The day filter is written into
 # the SQL as literals (see _day_filter), so these are the guard, not a nicety.
-UNDERLYING_RE = re.compile(r"^[A-Z0-9][A-Z0-9&-]{0,19}$")
-EXPIRY_RE = re.compile(r"^\d{2}[A-Z]{3}\d{2}$")
+UNDERLYING_RE = re.compile(r"^[A-Z0-9][A-Z0-9&-]{0,19}\Z")
+EXPIRY_RE = re.compile(r"^\d{2}[A-Z]{3}\d{2}\Z")
 
 
 # How many writes each underlying has had in this process. Writer Flow keeps
@@ -48,16 +52,25 @@ EXPIRY_RE = re.compile(r"^\d{2}[A-Z]{3}\d{2}$")
 _generations: dict[str, int] = {}
 _generations_lock = real_threading.Lock()
 
+# How many writes have touched a day other than today: a fill or a rebuild of a
+# finished day. Until one does, what available_sessions counted of it stands.
+_late_writes = 0
+_finished_sessions = LockedTTLCache(maxsize=8, ttl=86400)
+
 
 def generation(underlying: str) -> int:
     """The write count for an underlying; changes after every stored write."""
     return _generations.get(underlying, 0)
 
 
-def _bump_generations(underlyings: set[str]) -> None:
+def _note_write(rows: list[dict]) -> None:
+    """Count a stored write, so nothing kept from before it is served again."""
+    global _late_writes
     with _generations_lock:
-        for u in underlyings:
+        for u in {r.get("underlying") for r in rows if r.get("underlying")}:
             _generations[u] = _generations.get(u, 0) + 1
+        if {r.get("trade_date") for r in rows} != {datetime.now(IST).date()}:
+            _late_writes += 1
 
 
 # The one process allowed to write the record, held for that process's life.
@@ -316,7 +329,7 @@ def insert_samples(rows: list[dict]) -> int:
             raise
     # After the commit, so an answer built from what a reader saw is never
     # stamped with a count that includes rows it could not see.
-    _bump_generations({r.get("underlying") for r in rows if r.get("underlying")})
+    _note_write(rows)
     return len(values)
 
 
@@ -354,97 +367,87 @@ def window_strikes() -> int:
         return 15
 
 
-def near_money(rows: list[dict], strikes: int) -> list[dict]:
-    """Each minute's rows within `strikes` listed strikes of that minute's ATM. Pure.
-
-    The record may hold the whole chain (OI_FLOW_RECORD_FULL_CHAIN), while
-    Writer Flow, Option Levels and the market read are tuned to the window
-    the recorder used to fetch: ATM +-15, ATM being the strike nearest the
-    underlying's price at that minute, chosen by index among the listed
-    strikes, as option_chain_service does. This gives them that window again,
-    so recording more changes none of their readings. On a record that only
-    ever held the window it returns the rows unchanged (checked on every
-    session of the record to 1-Dec-2026: 213 of 213). `rows` are ordered by
-    sample_time, as load_day returns them.
-    """
-    listed = sorted({float(r["strike"]) for r in rows})
-    if not listed:
-        return rows
-    out: list[dict] = []
-    spot = None
-    i = 0
-    while i < len(rows):
-        t = rows[i]["sample_time"]
-        j = i
-        while j < len(rows) and rows[j]["sample_time"] == t:
-            j += 1
-        group = rows[i:j]
-        price = next((r["spot"] for r in group if r.get("spot")), None) or spot
-        spot = price
-        # A minute holding no more strikes than the window is the window
-        # already (every day recorded before the whole chain was): kept as
-        # it is, with no per-row check. Checking each row of 20 past days
-        # made an Option Levels build 0.8 s slower (1-Dec-2026).
-        if price is None or len({r["strike"] for r in group}) <= 2 * strikes + 1:
-            out.extend(group)
-        else:
-            # The first nearest on a tie, as find_atm_strike_from_actual picks.
-            atm = min(range(len(listed)), key=lambda k: abs(listed[k] - price))
-            keep = set(listed[max(0, atm - strikes) : atm + strikes + 1])
-            # A gap fill is already the window around the price at the gap
-            # (contracts recorded around it, or ATM +-window there), and can
-            # hold an edge strike or two more than this minute's own window;
-            # it is kept whole, as every reader always saw it.
-            out.extend(
-                r
-                for r in group
-                if r.get("source") not in ("live", "feed") or float(r["strike"]) in keep
-            )
-        i = j
-    return out
-
-
 # A history fill between two live readings of the same contract no further
-# apart than this is dropped (drop_bridged_fills).
+# apart than this is left out (_day_rows).
 FILL_BRIDGE_MINUTES = 5
 
 
-def drop_bridged_fills(rows: list[dict]) -> list[dict]:
-    """Rows without the history fills that sit inside a contract's live readings. Pure.
+def _day_rows(conn: duckdb.DuckDBPyConnection, where: str) -> str:
+    """SQL for a day's rows, without the history fills inside a contract's live readings.
 
     A minute the live recording missed is filled from the broker's one-minute
     candles, and a candle's open interest is from another moment than the live
     readings around it: 8-Dec-2026, NIFTY 26000 CE read 2.74 Cr live at 13:13,
     2.10 Cr filled at 13:14 and 2.57 Cr live at 13:15, so the fill drew a false
     unwind and rebuild of 64 lakh. Over 24 Nov to 8 Dec a fill inside live
-    readings added six times the back-and-forth of a live minute. Dropped, the
+    readings added six times the back-and-forth of a live minute. Left out, the
     next live reading carries the minute's change. Fills before a contract's
     first live reading, after its last, or across a longer gap are kept: there
-    they are the only record. `rows` are ordered by sample_time.
+    they are the only record.
     """
-    by_symbol: dict[str, list[int]] = defaultdict(list)
-    for i, r in enumerate(rows):
-        by_symbol[r.get("symbol") or ""].append(i)
-    bridge = timedelta(minutes=FILL_BRIDGE_MINUTES)
-    dropped: set[int] = set()
-    for order in by_symbol.values():
-        before: int | None = None
-        run: list[int] = []
-        for i in order:
-            if rows[i].get("source") == "backfill":
-                run.append(i)
-                continue
-            if (
-                run
-                and before is not None
-                and rows[i]["sample_time"] - rows[before]["sample_time"] <= bridge
-            ):
-                dropped.update(run)
-            run = []
-            before = i
-    if not dropped:
-        return rows
-    return [r for i, r in enumerate(rows) if i not in dropped]
+    columns = ", ".join(SAMPLE_COLUMNS)
+    day = f"SELECT {columns} FROM oi_flow_samples WHERE {where}"
+    filled = conn.execute(
+        f"SELECT COUNT(*) FROM oi_flow_samples WHERE {where} AND source = 'backfill'"
+    ).fetchone()
+    if not filled or not filled[0]:  # most days; looking around each row costs more than reading it
+        return day
+    return f"""
+        SELECT {columns} FROM (
+            SELECT *,
+                   max(live) OVER (PARTITION BY symbol ORDER BY sample_time) AS was,
+                   min(live) OVER (PARTITION BY symbol ORDER BY sample_time
+                                   ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING) AS next
+            FROM (SELECT *, CASE WHEN source <> 'backfill' THEN sample_time END AS live FROM ({day}))
+        )
+        WHERE live IS NOT NULL OR was IS NULL OR next IS NULL
+           OR next - was > INTERVAL {FILL_BRIDGE_MINUTES} MINUTE
+    """
+
+
+def _near_money(rows: str, strikes: int) -> str:
+    """SQL for ``rows`` with each minute's strikes cut to ``strikes`` either side of its ATM.
+
+    The record may hold the whole chain (OI_FLOW_RECORD_FULL_CHAIN), while
+    Writer Flow, Option Levels and the market read are tuned to the window the
+    recorder used to fetch: ATM +-15, ATM being the strike nearest the
+    underlying's price at that minute (the lower on a tie), counted among the
+    day's listed strikes, as option_chain_service does. A minute without a price
+    takes the last one before it.
+
+    Kept whole: a minute holding no more strikes than the window, which is the
+    window already (every day recorded before the whole chain was); one before
+    the day's first price; and a gap fill, which was fetched around the price at
+    the gap and can hold an edge strike or two more than the minute's window.
+
+    Done in the query because the rows it drops are most of the day: 1,12,000 of
+    BANKNIFTY's 1,36,000 on 1-Jan-2027, each made into a dict first.
+    """
+    return f"""
+        WITH kept AS ({rows}),
+        listed AS (
+            SELECT strike, row_number() OVER (ORDER BY strike) AS place
+            FROM (SELECT DISTINCT strike FROM kept)
+        ),
+        minutes AS (
+            SELECT sample_time, held,
+                   last_value(price IGNORE NULLS) OVER (ORDER BY sample_time) AS price
+            FROM (
+                SELECT sample_time, COUNT(DISTINCT strike) AS held,
+                       arg_min(spot, (strike, side)) FILTER (WHERE spot <> 0) AS price
+                FROM kept GROUP BY sample_time
+            )
+        ),
+        cut AS (
+            SELECT sample_time, arg_min(place, (abs(strike - price), place)) AS atm
+            FROM minutes, listed
+            WHERE held > {2 * strikes + 1} AND price IS NOT NULL
+            GROUP BY sample_time
+        )
+        SELECT {", ".join(f"kept.{c}" for c in SAMPLE_COLUMNS)}
+        FROM kept JOIN listed USING (strike) LEFT JOIN cut USING (sample_time)
+        WHERE atm IS NULL OR source NOT IN ('live', 'feed') OR abs(place - atm) <= {strikes}
+    """
 
 
 def load_day(
@@ -456,8 +459,8 @@ def load_day(
 ) -> list[dict]:
     """Every sample for one underlying and expiry on one day, oldest first.
 
-    History fills inside a contract's live readings are left out
-    (drop_bridged_fills). Each minute's ATM +-window_strikes() only (near_money), unless
+    History fills inside a contract's live readings are left out (_day_rows).
+    Each minute's ATM +-window_strikes() only (_near_money), unless
     `full_chain`: Smart OI sums a fixed window over the whole day and needs
     every strike the record holds.
 
@@ -468,52 +471,30 @@ def load_day(
     """
     where = _day_filter(underlying, expiry, trade_date)
     with get_connection() as conn:
-        cur = conn.execute(
-            f"""
-            SELECT {", ".join(SAMPLE_COLUMNS)} FROM oi_flow_samples
-            WHERE {where}
-            ORDER BY sample_time, strike, side
-            """
-        )
+        rows = _day_rows(conn, where)
+        if not full_chain:
+            rows = _near_money(rows, window_strikes())
+        cur = conn.execute(f"SELECT * FROM ({rows}) ORDER BY sample_time, strike, side")
         if pause is None:
-            out = [dict(zip(SAMPLE_COLUMNS, row, strict=True)) for row in cur.fetchall()]
-        else:
-            out = []
-            while batch := cur.fetchmany(LOAD_BATCH):
-                out.extend(dict(zip(SAMPLE_COLUMNS, row, strict=True)) for row in batch)
-                pause()
-    out = drop_bridged_fills(out)
-    return out if full_chain else near_money(out, window_strikes())
+            return [dict(zip(SAMPLE_COLUMNS, row, strict=True)) for row in cur.fetchall()]
+        out: list[dict] = []
+        while batch := cur.fetchmany(LOAD_BATCH):
+            out.extend(dict(zip(SAMPLE_COLUMNS, row, strict=True)) for row in batch)
+            pause()
+        return out
 
 
 def load_open_interest(underlying: str, expiry: str, trade_date: date) -> pd.DataFrame:
     """A day's open interest as a frame: sample_time, strike, side, symbol, oi, spot.
 
-    Every strike held, oldest first. A history fill with a live reading of the same
-    contract within FILL_BRIDGE_MINUTES on both sides is left out, as in
-    drop_bridged_fills.
+    Every strike held, oldest first, without the history fills inside a
+    contract's live readings (_day_rows).
     """
     where = _day_filter(underlying, expiry, trade_date)
     with get_connection() as conn:
         return conn.execute(
-            f"""
-            WITH day AS (
-                SELECT sample_time, strike, side, symbol, oi, spot,
-                       source = 'backfill' AS filled,
-                       CASE WHEN source <> 'backfill' THEN sample_time END AS live
-                FROM oi_flow_samples WHERE {where}
-            ), around AS (
-                SELECT *,
-                       max(live) OVER (PARTITION BY symbol ORDER BY sample_time) AS was,
-                       min(live) OVER (PARTITION BY symbol ORDER BY sample_time
-                                       ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING) AS next
-                FROM day
-            )
-            SELECT sample_time, strike, side, symbol, oi, spot FROM around
-            WHERE NOT (filled AND was IS NOT NULL AND next IS NOT NULL
-                       AND next - was <= INTERVAL {FILL_BRIDGE_MINUTES} MINUTE)
-            ORDER BY sample_time
-            """
+            f"SELECT sample_time, strike, side, symbol, oi, spot FROM ({_day_rows(conn, where)}) "
+            "ORDER BY sample_time"
         ).df()
 
 
@@ -684,48 +665,50 @@ def contracts_between(
 def available_sessions(limit_days: int = 10) -> list[dict]:
     """Underlying, expiry and day combinations held, newest day first.
 
-    The cutoff goes into the SQL as a date literal, not a bound parameter.
-    Measured on one morning's 30K rows: 1.6 to 6.8 seconds with `?`, 12 ms
-    with the literal, because DuckDB plans the parameterised filter far worse.
-    Writer Flow asks for this on every refresh. The cutoff is a date this
-    function derives from the table itself, never request input, so the
-    literal carries no injection risk.
+    Only the newest day is counted each time. The chart builds ask for this
+    once a minute each, and counting a month of finished days took 0.15 to
+    0.47 s of every build (1-Jan-2027, 2 crore rows).
     """
     with get_connection() as conn:
         latest = conn.execute("SELECT MAX(trade_date) FROM oi_flow_samples").fetchone()[0]
         if latest is None:
             return []
         cutoff = latest - timedelta(days=limit_days)
-        cur = conn.execute(
-            f"""
-            SELECT trade_date, underlying, expiry, COUNT(DISTINCT sample_time) AS minutes,
-                   MAX(sample_time) AS last_sample
-            FROM oi_flow_samples
-            WHERE trade_date >= DATE '{cutoff.isoformat()}'
-            GROUP BY trade_date, underlying, expiry
-            ORDER BY trade_date DESC, underlying, expiry
-            """
-        )
-        rows = [
-            {
-                "trade_date": r[0],
-                "underlying": r[1],
-                "expiry": r[2],
-                "minutes": r[3],
-                "last_sample": r[4],
-            }
-            for r in cur.fetchall()
-        ]
-        # Nearest expiry first within a day: as text "02DEC26" sorts before
-        # "25NOV26", and the readers take the first one held.
-        rows.sort(
-            key=lambda r: (
-                -r["trade_date"].toordinal(),
-                r["underlying"],
-                _expiry_order(r["expiry"]),
-            )
-        )
-        return rows
+        # Read before counting: a late write meanwhile leaves these kept under
+        # a count nobody asks for again.
+        key = (get_db_path(), latest, cutoff, _late_writes)
+        finished = _finished_sessions.get(key)
+        if finished is None:
+            finished = _sessions(conn, cutoff, latest - timedelta(days=1))
+            _finished_sessions[key] = finished
+        return [*_sessions(conn, latest, latest), *(dict(s) for s in finished)]
+
+
+def _sessions(conn: duckdb.DuckDBPyConnection, first: date, last: date) -> list[dict]:
+    """The sessions held from ``first`` to ``last``, newest day first.
+
+    The days go into the SQL as date literals, not bound parameters. Measured
+    on one morning's 30K rows: 1.6 to 6.8 seconds with `?`, 12 ms with the
+    literal, because DuckDB plans the parameterised filter far worse. They come
+    from the table itself, never from a request, so they carry no injection risk.
+    """
+    cur = conn.execute(
+        f"""
+        SELECT trade_date, underlying, expiry, COUNT(DISTINCT sample_time) AS minutes,
+               MAX(sample_time) AS last_sample
+        FROM oi_flow_samples
+        WHERE trade_date BETWEEN DATE '{first.isoformat()}' AND DATE '{last.isoformat()}'
+        GROUP BY trade_date, underlying, expiry
+        """
+    )
+    names = ("trade_date", "underlying", "expiry", "minutes", "last_sample")
+    rows = [dict(zip(names, row, strict=True)) for row in cur.fetchall()]
+    # Nearest expiry first within a day: as text "02DEC26" sorts before
+    # "25NOV26", and the readers take the first one held.
+    rows.sort(
+        key=lambda r: (-r["trade_date"].toordinal(), r["underlying"], _expiry_order(r["expiry"]))
+    )
+    return rows
 
 
 def _expiry_order(expiry: str) -> tuple:

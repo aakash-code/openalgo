@@ -97,42 +97,7 @@ def test_a_zero_leaves_what_was_last_known_standing():
     assert [r["put_chg"] for r in out] == [0, 0, 0, 50]
 
 
-# --- the record may hold the whole chain; readers still see ATM +-15 ---------
-
-from database.oi_flow_db import near_money  # noqa: E402
-
-
-def chain_minute(minute, spot, strikes, source="live"):
-    return [
-        {**row(minute, k, side, 100), "spot": spot, "source": source}
-        for k in strikes
-        for side in ("CE", "PE")
-    ]
-
-
-def test_a_whole_chain_minute_reads_as_the_window_the_recorder_used_to_fetch():
-    chain = [24000.0 + 50 * i for i in range(80)]  # 24000..27950
-    rows = chain_minute(1, 25966.0, chain)
-    kept = sorted({r["strike"] for r in near_money(rows, 15)})
-    # ATM 25950 (nearest to 25966), fifteen listed strikes either side.
-    assert kept[0] == 25200.0 and kept[-1] == 26700.0 and len(kept) == 31
-
-
-def test_each_minute_takes_its_own_atm():
-    chain = [24000.0 + 50 * i for i in range(80)]
-    rows = chain_minute(1, 25966.0, chain) + chain_minute(2, 25520.0, chain)
-    out = near_money(rows, 2)
-    by_minute = {}
-    for r in out:
-        by_minute.setdefault(r["sample_time"].minute, set()).add(r["strike"])
-    assert by_minute[16] == {25850.0, 25900.0, 25950.0, 26000.0, 26050.0}
-    assert by_minute[17] == {25400.0, 25450.0, 25500.0, 25550.0, 25600.0}
-
-
-def test_a_gap_fill_is_kept_whole_as_readers_always_saw_it():
-    chain = [25000.0 + 50 * i for i in range(40)]
-    rows = chain_minute(1, 25966.0, chain, source="backfill")
-    assert len(near_money(rows, 2)) == len(rows)
+# --- what the recorder asks for ------------------------------------------------
 
 
 def test_the_recorder_asks_for_the_whole_chain_only_when_told(monkeypatch):
@@ -143,12 +108,6 @@ def test_the_recorder_asks_for_the_whole_chain_only_when_told(monkeypatch):
     assert rec.recorded_strikes() == 15
     monkeypatch.setenv("OI_FLOW_RECORD_FULL_CHAIN", "true")
     assert rec.recorded_strikes() == rec.FULL_CHAIN_STRIKES
-
-
-def test_minutes_taken_from_the_feed_are_windowed_like_live_ones():
-    chain = [24000.0 + 50 * i for i in range(80)]
-    rows = chain_minute(1, 25966.0, chain, source="feed")
-    assert len({r["strike"] for r in near_money(rows, 15)}) == 31
 
 
 # --- the live minute ----------------------------------------------------------

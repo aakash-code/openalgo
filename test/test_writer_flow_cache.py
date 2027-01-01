@@ -103,6 +103,14 @@ def test_a_write_to_another_underlying_leaves_this_answer_alone(reads):
     assert len(reads) == 1
 
 
+def test_one_build_reads_the_day_once_whatever_the_step(reads):
+    """The trend is read at one minute beside a coarser heatmap, from the same rows."""
+    payload = json.loads(svc.flow_answer(svc.FlowView(underlying="NIFTY", step="180")).body)
+    assert payload["step_seconds"] == 180
+    assert payload["trend"]["times"] == ["09:15", "09:16", "09:17", "09:18", "09:19"]
+    assert len(reads) == 1
+
+
 def test_two_viewers_asking_at_once_wait_on_one_build(reads, monkeypatch):
     slow_real = svc.analyse
 

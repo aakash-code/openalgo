@@ -206,7 +206,13 @@ def test_backfill_fills_gaps_from_history_without_overwriting_live_minutes(fake_
 
 @pytest.mark.parametrize(
     "underlying, expiry",
-    [("NIFTY' OR '1'='1", "19OCT26"), ("NIFTY", "19OCT26' OR '1'='1"), ("", "19OCT26")],
+    [
+        ("NIFTY' OR '1'='1", "19OCT26"),
+        ("NIFTY", "19OCT26' OR '1'='1"),
+        ("", "19OCT26"),
+        ("NIFTY\n", "19OCT26"),
+        ("NIFTY", "19OCT26\n"),
+    ],
 )
 def test_a_day_is_only_read_for_a_well_formed_name(underlying, expiry):
     # The day filter is written into the SQL as literals, for speed; this is
@@ -292,7 +298,7 @@ def test_a_short_gap_is_filled_after_the_close_for_the_contracts_recorded_around
     assert len(filled) == 6 and set(filled) == {"backfill"}
     rows = db.load_day("NIFTY", "19OCT26", date(2026, 10, 16))
     # Stored, but between two live readings 3 minutes apart: the reader trusts
-    # the live ones (drop_bridged_fills).
+    # the live ones (database.oi_flow_db._day_rows).
     assert not [r for r in rows if r["sample_time"] == _minute(9, 16)]
     # 09:15 is the beat's own, and stays so.
     assert {r["source"] for r in rows if r["sample_time"] == _minute(9, 15)} == {"live"}
@@ -899,3 +905,93 @@ def test_a_contract_not_traded_yet_today_is_stored_with_no_volume(fake_broker):
     # The others' volume (10) is not 15-Oct's total (7): traded today, kept.
     assert rows["NIFTY19OCT2623100CE"]["volume"] == 10
     rec._previous_last.clear()
+
+
+# --- the list of recorded days: a finished day is counted once ----------------
+
+THURSDAY, FRIDAY = date(2026, 10, 15), date(2026, 10, 16)
+
+
+def _minutes_of(day, minutes):
+    return [
+        {
+            "trade_date": day,
+            "sample_time": datetime.combine(day, time(9, 15 + m)),
+            "underlying": "NIFTY",
+            "exchange": "NFO",
+            "expiry": "19OCT26",
+            "strike": 23000.0,
+            "side": "CE",
+            "symbol": "NIFTY19OCT2623000CE",
+            "oi": 1000,
+            "ltp": 50.0,
+            "volume": 1,
+            "spot": 23000.0,
+            "lot_size": 65,
+            "source": "live",
+        }
+        for m in minutes
+    ]
+
+
+def _held():
+    return [(s["trade_date"], s["minutes"]) for s in db.available_sessions()]
+
+
+@pytest.fixture
+def on_friday(monkeypatch):
+    """Friday's session is running, Thursday's is finished. Lists every count made."""
+
+    class Friday(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return FRIDAY_1031.astimezone(tz)
+
+    monkeypatch.setattr(db, "datetime", Friday)
+    db.insert_samples(_minutes_of(THURSDAY, range(3)))
+    db.insert_samples(_minutes_of(FRIDAY, range(1)))
+    counted = []
+    real = db._sessions
+
+    def sessions(conn, first, last):
+        counted.append((first, last))
+        return real(conn, first, last)
+
+    monkeypatch.setattr(db, "_sessions", sessions)
+    assert _held() == [(FRIDAY, 1), (THURSDAY, 3)]
+    counted.clear()
+    return counted
+
+
+def test_a_new_minute_today_counts_only_today_again(on_friday):
+    db.insert_samples(_minutes_of(FRIDAY, [1]))
+    assert _held() == [(FRIDAY, 2), (THURSDAY, 3)]
+    assert on_friday == [(FRIDAY, FRIDAY)]
+
+
+def test_a_finished_day_filled_later_is_counted_again(on_friday):
+    db.insert_samples(_minutes_of(THURSDAY, [3]))
+    assert _held() == [(FRIDAY, 1), (THURSDAY, 4)]
+
+
+def test_what_a_caller_does_with_the_list_stays_with_the_caller(on_friday):
+    for s in db.available_sessions():
+        s["minutes"] = 0
+    assert _held() == [(FRIDAY, 1), (THURSDAY, 3)]
+
+
+def test_a_fill_landing_between_the_count_and_its_keeping_is_seen_next_time(on_friday, monkeypatch):
+    db.insert_samples(_minutes_of(THURSDAY, [3]))  # Thursday has to be counted again
+    counting = db._sessions
+    late = [_minutes_of(THURSDAY, [4])]
+
+    def count_then_fill(conn, first, last):
+        rows = counting(conn, first, last)
+        if last == THURSDAY and late:
+            db.insert_samples(late.pop())
+        return rows
+
+    monkeypatch.setattr(db, "_sessions", count_then_fill)
+    db.available_sessions()
+    assert not late
+    assert _held() == [(FRIDAY, 1), (THURSDAY, 5)]

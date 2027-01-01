@@ -406,6 +406,12 @@ parameters. Measured on one morning's 30K rows: `load_day` took 1.2 s with
 listing the sessions, 1.6 to 6.8 s against 12 ms. An index on (underlying,
 expiry, trade_date) changed nothing (1.94 s against 1.97 s), so there is none.
 
+What a reader never sees is left out by the query, not in Python
+(`_near_money`, `_day_rows`). With the whole chain recorded that is most of the
+day, 1,12,000 of BANKNIFTY's 1,36,000 rows on 1-Jan-2027, and turning each into
+a dict only to drop it cost more than reading it. A finished day in the list of
+sessions is counted once and kept until a fill or a rebuild writes to a past day.
+
 ## Charted underlyings record themselves
 
 An underlying that is not in `OI_FLOW_UNDERLYINGS` starts recording once a

@@ -290,6 +290,8 @@ each fix, live in [docs/releases](releases/).
 - **Tick capture: packing a day takes about 2 GB of memory instead of over 5.** It now
   also packs days it missed, and keeps the pieces until the packed file is in place, so
   a restart in the middle loses nothing.
+- **Writer Flow and Option Levels are worked out with about 40% less work** each minute,
+  so they are less likely to keep a chart waiting. What they show is unchanged.
 
 ## [Unreleased]
 
