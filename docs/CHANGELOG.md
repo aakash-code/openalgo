@@ -284,6 +284,9 @@ each fix, live in [docs/releases](releases/).
   Upstox prices 20 at a time and refuses more, so every order after that fell back to
   an estimate. An order is now priced together with the largest positions of its own
   underlying, which is close to the broker's figure but not exact.
+- **Upstox: an expired contract leaves the live feed.** Once it was gone from the
+  contract list it could not be stopped, so the feed kept it and asked for it again at
+  every reconnect: 83 SENSEX options on 1-Jan-2027.
 
 ## [Unreleased]
 

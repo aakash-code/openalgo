@@ -349,29 +349,25 @@ class UpstoxWebSocketAdapter(BaseBrokerWebSocketAdapter):
                     "NOT_INITIALIZED", "WebSocket client not initialized"
                 )
 
-            token_info = SymbolMapper.get_token_from_symbol(symbol, exchange)
-            if not token_info:
-                return self._create_error_response(
-                    "SYMBOL_NOT_FOUND", f"Symbol {symbol} not found for exchange {exchange}"
-                )
-
-            instrument_key = self._create_instrument_key(token_info)
             correlation_id = f"{symbol}_{exchange}_{mode}"
-
-            with self.lock:
-                if correlation_id not in self.subscriptions:
-                    self.logger.debug(f"Not subscribed to {symbol} on {exchange} with mode {mode}")
-                    return self._create_success_response(
-                        f"Not subscribed to {symbol} on {exchange}"
-                    )
 
             # Another mode of the same instrument may still be subscribed. Upstox
             # unsubscribes a key for every mode at once, so the key stays on the
             # feed while any subscription needs it, re-sent at the highest mode
             # still needed when the one leaving was the only one needing `full`.
             with self.lock:
+                sub_info = self.subscriptions.get(correlation_id)
+                if sub_info is None:
+                    self.logger.debug(f"Not subscribed to {symbol} on {exchange} with mode {mode}")
+                    return self._create_success_response(
+                        f"Not subscribed to {symbol} on {exchange}"
+                    )
+                # The key it was subscribed with, never a new look-up: a contract
+                # that expired overnight is gone from the contract list while the
+                # feed still holds it.
+                instrument_key = sub_info["instrument_key"]
                 before = self._needed_upstox_mode(instrument_key)
-                sub_info = self.subscriptions.pop(correlation_id, None)
+                del self.subscriptions[correlation_id]
                 self._feed_routes = None
                 after = self._needed_upstox_mode(instrument_key)
 
@@ -381,9 +377,8 @@ class UpstoxWebSocketAdapter(BaseBrokerWebSocketAdapter):
                     # subscription recorded so the state matches the feed and
                     # a retry can try the change again.
                     with self.lock:
-                        if sub_info is not None:
-                            self.subscriptions.setdefault(correlation_id, sub_info)
-                            self._feed_routes = None
+                        self.subscriptions.setdefault(correlation_id, sub_info)
+                        self._feed_routes = None
                     return self._create_error_response(
                         "UNSUBSCRIBE_FAILED",
                         f"Failed to change {symbol} on {exchange} to {after} mode",
@@ -404,9 +399,8 @@ class UpstoxWebSocketAdapter(BaseBrokerWebSocketAdapter):
             else:
                 # Keep the subscription recorded so a retry can unsubscribe again.
                 with self.lock:
-                    if sub_info is not None:
-                        self.subscriptions.setdefault(correlation_id, sub_info)
-                        self._feed_routes = None
+                    self.subscriptions.setdefault(correlation_id, sub_info)
+                    self._feed_routes = None
                 return self._create_error_response(
                     "UNSUBSCRIBE_FAILED", f"Failed to unsubscribe from {symbol} on {exchange}"
                 )

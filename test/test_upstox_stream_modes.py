@@ -60,6 +60,7 @@ def adapter(monkeypatch):
     a.batch_delay = 60  # the test drains the batch itself
     a._batch_generation = 0
     a._last_ltpc = {}
+    a._snapshots = {}
     a._subs_by_instrument = {}
     a._subs_by_token = {}
     a._depth_downgrade_warned = False
@@ -98,7 +99,24 @@ def test_the_last_subscriber_leaving_unsubscribes_upstream(adapter):
     adapter.unsubscribe("NIFTY", "NSE_INDEX", mode=2)
     adapter.ws_client.ws.frames.clear()
 
-    adapter.unsubscribe("NIFTY", "NSE_INDEX", mode=1)
+    assert adapter.unsubscribe("NIFTY", "NSE_INDEX", mode=1)["status"] == "success"
+
+    assert frames(adapter) == [("unsub", None, [NIFTY_KEY])]
+    assert adapter.subscriptions == {}
+
+
+def test_a_contract_that_left_the_contract_list_can_still_be_stopped(adapter, monkeypatch):
+    """On 1-Jan-2027 83 SENSEX options had expired the day before and were gone from the
+    contract list, so stopping them failed and the feed kept them."""
+    subscribe(adapter, 2)
+    adapter.ws_client.ws.frames.clear()
+    monkeypatch.setattr(
+        upstox_adapter.SymbolMapper,
+        "get_token_from_symbol",
+        staticmethod(lambda symbol, exchange: None),
+    )
+
+    assert adapter.unsubscribe("NIFTY", "NSE_INDEX", mode=2)["status"] == "success"
 
     assert frames(adapter) == [("unsub", None, [NIFTY_KEY])]
     assert adapter.subscriptions == {}
