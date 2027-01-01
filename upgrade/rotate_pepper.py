@@ -55,6 +55,9 @@ Columns rotated:
     - flow_workflows.api_key   (was plaintext for some installs)
     - broker_keys.api_key, api_secret, api_key_market, api_secret_market
     - alert_channels.webhook_url (Slack and Discord alert webhooks)
+    - signal_subscribers.hmac_secret_enc (fork: signal webhooks). A subscriber's
+      own key is stored only as an Argon2 hash, so it stops working: create the
+      subscriber again (the signals feature) and send them the new key.
   apikeys.api_key_hash:
     - re-derived from the decrypted api_key plaintext (Argon2 + new pepper)
   telegram_db Fernet (PBKDF2-SHA256, salt=TELEGRAM_KEY_SALT):
@@ -286,6 +289,7 @@ class Rotator:
             "flow_workflows.api_key_plaintext_promoted": 0,
             "broker_keys": 0,
             "alert_channels.webhook_url": 0,
+            "signal_subscribers.hmac_secret_enc": 0,
         }
 
     def _table_exists(self, name: str) -> bool:
@@ -296,15 +300,17 @@ class Rotator:
 
     def _rotate_auth_fernet_column(
         self, table: str, key_col: str, value_col: str, allow_plaintext: bool
-    ) -> int:
+    ) -> tuple[int, int]:
         """Re-encrypt rows in `table.value_col` from old_auth to new_auth.
+
+        Returns how many were re-encrypted, and how many of those were plaintext.
 
         If `allow_plaintext` is True, rows that fail to decrypt are treated
         as plaintext (transition from a pre-migration plaintext column) and
         re-stored as ciphertext encrypted with new_auth.
         """
         if not self._table_exists(table):
-            return 0
+            return 0, 0
         cur = self.conn.execute(f"SELECT {key_col}, {value_col} FROM {table}")
         rows = cur.fetchall()
         rotated = 0
@@ -326,7 +332,7 @@ class Rotator:
             rotated += 1
             if not was_encrypted:
                 promoted_plaintext += 1
-        return rotated, promoted_plaintext if allow_plaintext else (rotated, 0)
+        return rotated, promoted_plaintext
 
     def rotate_all(self):
         # ---- auth.auth ----
@@ -517,6 +523,12 @@ class Rotator:
                     (_encrypt(self.new_auth, pt), channel),
                 )
                 self.stats["alert_channels.webhook_url"] += 1
+
+        # ---- signal_subscribers.hmac_secret_enc (fork: signal webhooks) ----
+        rotated, _ = self._rotate_auth_fernet_column(
+            "signal_subscribers", "id", "hmac_secret_enc", allow_plaintext=False
+        )
+        self.stats["signal_subscribers.hmac_secret_enc"] += rotated
 
 
 # ---------- Main ----------

@@ -303,6 +303,10 @@ each fix, live in [docs/releases](releases/).
   switch on the 09:20 re-pick of Delta Spreads. Both now take true or false and refuse
   anything else, and the fork's pages answer a request they do not understand with a
   reason instead of a server error.
+- **Signal webhooks survive a change of the server's keys.** The secret a subscriber
+  checks our signature with was in neither list of values to re-encrypt, so it became
+  unreadable. After `rotate_pepper.py` a subscriber's own key still has to be issued
+  again, because only its hash is kept.
 
 ## [Unreleased]
 

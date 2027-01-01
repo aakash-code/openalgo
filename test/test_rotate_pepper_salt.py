@@ -109,6 +109,57 @@ def test_an_install_without_its_own_salt_still_uses_the_static_one(
     assert new_key.decrypt(totp.encode()).decode() == TOTP
 
 
+SIGNAL_SECRET = "what-a-subscriber-checks-our-signature-with"
+
+
+def _signal_subscribers(db_file: Path, key: Fernet) -> None:
+    with sqlite3.connect(db_file) as conn:
+        conn.execute(
+            "CREATE TABLE signal_subscribers (id INTEGER PRIMARY KEY, hmac_secret_enc TEXT)"
+        )
+        conn.executemany(
+            "INSERT INTO signal_subscribers VALUES (?, ?)",
+            [(1, key.encrypt(SIGNAL_SECRET.encode()).decode()), (2, None)],
+        )
+
+
+def _signal_secrets(db_file: Path) -> list[str | None]:
+    with sqlite3.connect(db_file) as conn:
+        rows = conn.execute("SELECT hmac_secret_enc FROM signal_subscribers ORDER BY id")
+        return [row[0] for row in rows]
+
+
+def test_a_signal_subscribers_secret_survives_a_new_pepper(tmp_path, monkeypatch, rotate_pepper):
+    salt = os.urandom(16)
+    monkeypatch.setenv("FERNET_SALT", salt.hex())
+    db_file = tmp_path / "openalgo.db"
+    _install(db_file, _fernet(OLD_PEPPER, salt))
+    _signal_subscribers(db_file, _fernet(OLD_PEPPER, salt))
+
+    stats = _rotate(rotate_pepper, db_file)
+
+    secret, unset = _signal_secrets(db_file)
+    assert _fernet(NEW_PEPPER, salt).decrypt(secret.encode()).decode() == SIGNAL_SECRET
+    assert unset is None
+    assert stats["signal_subscribers.hmac_secret_enc"] == 1
+
+
+def test_a_signal_subscribers_secret_survives_the_installs_first_salt(tmp_path, monkeypatch):
+    """What startup does once on an install that never had a FERNET_SALT."""
+    import utils.env_check as env_check
+
+    db_file = tmp_path / "openalgo.db"
+    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{db_file.as_posix()}")
+    _signal_subscribers(db_file, _fernet(OLD_PEPPER, b"openalgo_static_salt"))
+    assert env_check._sample_ciphertexts(str(db_file)) == _signal_secrets(db_file)[:1]
+
+    salt = os.urandom(16)
+    env_check._migrate_fernet_db(str(tmp_path / ".env"), OLD_PEPPER, salt.hex())
+
+    secret, _unset = _signal_secrets(db_file)
+    assert _fernet(OLD_PEPPER, salt).decrypt(secret.encode()).decode() == SIGNAL_SECRET
+
+
 @pytest.mark.parametrize("salt", ["", "not-hex-at-all-but-long-enough-to-pass-32", "abcd"])
 def test_a_missing_or_malformed_salt_falls_back_like_the_app(monkeypatch, rotate_pepper, salt):
     """The same rule as database/auth_db._resolve_fernet_salt()."""

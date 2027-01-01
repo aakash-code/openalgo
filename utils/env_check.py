@@ -897,6 +897,7 @@ def _sample_ciphertexts(db_path: str, limit: int = 20) -> list:
         ("broker_keys", "api_key_market"),
         ("broker_keys", "api_secret_market"),
         ("alert_channels", "webhook_url"),
+        ("signal_subscribers", "hmac_secret_enc"),
     ]
     samples: list = []
     try:
@@ -980,6 +981,8 @@ def _migrate_fernet_db(env_path: str, pepper: str, new_salt: str) -> None:
         ("broker_keys", "id", "api_secret_market"),
         # Slack and Discord alert webhooks (database/alert_channels_db.py).
         ("alert_channels", "channel", "webhook_url"),
+        # What a signal subscriber checks our signature with (database/signal_db.py).
+        ("signal_subscribers", "id", "hmac_secret_enc"),
     ]
 
     migrated = skipped = 0

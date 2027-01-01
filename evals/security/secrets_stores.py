@@ -17,6 +17,7 @@ import sqlite3
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+from unittest import mock
 
 from evals.common.context import SuiteContext
 from evals.common.redact import forms
@@ -298,6 +299,16 @@ def _write_alert_webhook(values: Mapping[str, str]) -> Undo:
     return lambda: clear_webhook("slack")
 
 
+def _write_signal_subscriber(values: Mapping[str, str]) -> Undo:
+    from database import signal_db
+
+    # create_subscriber draws the key and the secret itself: here both are the planted value.
+    planted = values["signal_subscribers.hmac_secret_enc"]
+    with mock.patch.object(signal_db.secrets, "token_urlsafe", return_value=planted):
+        signal_db.create_subscriber(STORE_USER)
+    return _nothing
+
+
 def _write_smtp_password(values: Mapping[str, str]) -> Undo:
     from database.settings_db import get_smtp_settings, set_smtp_settings
 
@@ -376,6 +387,7 @@ WRITERS: dict[str, Writer] = {
     "flow-api-key": _write_flow_api_key,
     "broker-keys": _write_broker_keys,
     "alert-webhook": _write_alert_webhook,
+    "signal-subscriber": _write_signal_subscriber,
     "smtp-password": _write_smtp_password,
     "telegram-user": _write_telegram_user,
     "telegram-bot": _write_telegram_bot,
