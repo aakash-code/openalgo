@@ -268,6 +268,15 @@ each fix, live in [docs/releases](releases/).
 - **The Practice Simulator charges each fill at today's rates**, as Sandbox does
   since BSE's January 2027 rates.
 
+### Fixes found on the live server, January 2027 (this fork)
+
+- **Upstox: a failed contract download no longer leaves you without symbols.** The old
+  list was deleted before the new one was saved, so on 31-Dec-2026 at 03:35 the live
+  feed met an empty list and 675 contracts were "not found". A download that failed was
+  also recorded as done, and nothing tried again that day. The list is now replaced in
+  one step; a failed download keeps the old one, is shown as failed, and is tried again
+  at 08:00.
+
 ## [Unreleased]
 
 ### SerpApi for the agent's web search

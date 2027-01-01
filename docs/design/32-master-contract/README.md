@@ -74,6 +74,12 @@ def master_contract_download():
                          {'status': 'success', 'message': 'Successfully Downloaded'})
 ```
 
+`master_contract_download()` raises when it fails: the caller records a normal return as a
+success, and then nothing downloads again that day. Upstox deletes and inserts in one
+transaction (`replace_symtoken_table`), so a download that fails keeps the symbols of the
+day before, and the live feed, which reads the table from its own process, never meets it
+empty.
+
 ## Symbol Database Schema
 
 ### symtoken Table
@@ -306,7 +312,8 @@ at the cutoff itself (`schedule_cutoff_refresh`), which runs before the market o
 broker is still logged in. Without it, the next login after the cutoff, often a second device
 resuming the session during market hours, downloaded the contract again and held the server
 for close to a minute. The app schedules the same refresh when it starts, for a download made
-earlier that day. A login still downloads when it finds a contract from before the cutoff
+earlier that day. So does a download that fails before the cutoff, because a server that signs
+in by itself before dawn has no later login to try again. A login still downloads when it finds a contract from before the cutoff
 (the app restarted after the cutoff, or the refresh at the cutoff failed): a stale symbol list
 for the whole day costs more than one slow minute.
 

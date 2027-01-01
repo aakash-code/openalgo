@@ -474,25 +474,31 @@ _cutoff_refresh_lock = real_threading.Lock()
 _cutoff_refresh_pending: dict[str, datetime] = {}
 
 
-def cutoff_refresh_due_at(broker: str, now: datetime | None = None) -> datetime | None:
+def cutoff_refresh_due_at(
+    broker: str, now: datetime | None = None, *, failed: bool = False
+) -> datetime | None:
     """The cutoff at which today's contract needs refreshing, or None.
 
     Due when the broker's last download was today, before the cutoff, and the
-    cutoff has not yet passed. Times are read in the broker's reference
-    timezone, as should_download_master_contract reads them.
+    cutoff has not yet passed. ``failed`` says today's download has just
+    failed: then it is due whatever day the last good one was. Times are read
+    in the broker's reference timezone, as should_download_master_contract
+    reads them.
     """
+    cutoff_hour, cutoff_minute, tz = get_master_contract_cutoff(broker)
+    now_tz = now.astimezone(tz) if now is not None else datetime.now(tz)
+    cutoff_at = now_tz.replace(hour=cutoff_hour, minute=cutoff_minute, second=0, microsecond=0)
+    if failed:
+        return cutoff_at if now_tz < cutoff_at else None
+
     last_download = get_last_download_time(broker)
     if last_download is None:
         return None
-
-    cutoff_hour, cutoff_minute, tz = get_master_contract_cutoff(broker)
-    now_tz = now.astimezone(tz) if now is not None else datetime.now(tz)
     if last_download.tzinfo is None:
         last_download_tz = IST.localize(last_download).astimezone(tz)
     else:
         last_download_tz = last_download.astimezone(tz)
 
-    cutoff_at = now_tz.replace(hour=cutoff_hour, minute=cutoff_minute, second=0, microsecond=0)
     if last_download_tz.date() != now_tz.date():
         return None
     if last_download_tz >= cutoff_at or now_tz >= cutoff_at:
@@ -550,18 +556,20 @@ def _await_cutoff_refresh(broker: str, due_at: datetime) -> None:
                 del _cutoff_refresh_pending[broker]
 
 
-def schedule_cutoff_refresh(broker: str, now: datetime | None = None) -> datetime | None:
+def schedule_cutoff_refresh(
+    broker: str, now: datetime | None = None, *, failed: bool = False
+) -> datetime | None:
     """Refresh ``broker``'s contract at the cutoff if it was downloaded before it.
 
-    Called when a download finishes and when the app starts. Idempotent: one
-    waiting refresh per broker and cutoff.
+    Called when a download finishes, when one fails (``failed``) and when the
+    app starts. Idempotent: one waiting refresh per broker and cutoff.
 
     Returns:
         The cutoff the refresh fires at, or None when none is due.
     """
     if not broker:
         return None
-    due_at = cutoff_refresh_due_at(broker, now)
+    due_at = cutoff_refresh_due_at(broker, now, failed=failed)
     if due_at is None:
         return None
     with _cutoff_refresh_lock:
@@ -580,9 +588,9 @@ def schedule_cutoff_refresh(broker: str, now: datetime | None = None) -> datetim
             if _cutoff_refresh_pending.get(broker) == due_at:
                 del _cutoff_refresh_pending[broker]
         raise
+    what = "could not be downloaded" if failed else "was downloaded before the cutoff"
     logger.info(
-        f"Master contract for {broker} was downloaded before the cutoff; "
-        f"refreshing it at {due_at.strftime('%H:%M %Z')}"
+        f"Master contract for {broker} {what}; refreshing it at {due_at.strftime('%H:%M %Z')}"
     )
     return due_at
 
@@ -692,6 +700,12 @@ def _download_master_contract(broker):
     except Exception as e:
         logger.exception(f"Error during master contract download for {broker}: {str(e)}")
         update_status(broker, "error", f"Master contract download error: {str(e)}")
+        # A server that logs in by itself before dawn has no later login to
+        # try again, and would trade the day on yesterday's contracts.
+        try:
+            schedule_cutoff_refresh(broker, failed=True)
+        except Exception:
+            logger.exception(f"Could not schedule the cutoff refresh for {broker}")
         return {"status": "error", "message": str(e)}
 
     logger.info("Master Contract Database Processing Completed")

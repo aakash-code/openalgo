@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import threading
 import types
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import pytest
 import pytz
@@ -318,3 +318,42 @@ def test_a_finished_download_schedules_the_refresh(monkeypatch):
 
     assert auth_utils._download_master_contract("kotak") == "done"
     assert scheduled == ["kotak"]
+
+
+@pytest.mark.parametrize("last_success", [ist(7, 46) - timedelta(days=1), None])
+def test_a_failed_download_is_due_again_at_the_cutoff(monkeypatch, last_success):
+    """A server that logs in by itself at 03:35 has no later login to try again."""
+    last_download_at(monkeypatch, last_success)
+    assert auth_utils.cutoff_refresh_due_at("kotak", now=ist(3, 35), failed=True) == ist(8, 0)
+
+
+def test_a_download_that_fails_after_the_cutoff_waits_for_the_next_login(monkeypatch):
+    last_download_at(monkeypatch, ist(7, 46) - timedelta(days=1))
+    assert auth_utils.cutoff_refresh_due_at("kotak", now=ist(8, 1), failed=True) is None
+
+
+def test_a_failed_download_schedules_the_refresh(monkeypatch):
+    def refuse():
+        raise ConnectionError("no answer")
+
+    real_import = auth_utils.importlib.import_module
+    monkeypatch.setattr(
+        auth_utils.importlib,
+        "import_module",
+        lambda name, *a: (
+            types.SimpleNamespace(master_contract_download=refuse)
+            if name == "broker.kotak.database.master_contract_db"
+            else real_import(name, *a)
+        ),
+    )
+    statuses = []
+    monkeypatch.setattr(auth_utils, "update_status", lambda b, status, *a: statuses.append(status))
+    scheduled = []
+    monkeypatch.setattr(
+        auth_utils, "schedule_cutoff_refresh", lambda b, **k: scheduled.append((b, k))
+    )
+
+    assert auth_utils._download_master_contract("kotak")["status"] == "error"
+
+    assert statuses == ["downloading", "error"]
+    assert scheduled == [("kotak", {"failed": True})]

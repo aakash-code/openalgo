@@ -5,16 +5,18 @@ import os
 import shutil
 
 import pandas as pd
-import requests
 from sqlalchemy import Column, Float, Index, Integer, Sequence, String
 from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.orm import scoped_session, sessionmaker
 
 from database.engine_factory import create_db_engine
 from extensions import socketio  # Import SocketIO
+from utils.httpx_client import get_httpx_client
 from utils.logging import get_logger
 
 logger = get_logger(__name__)
+
+DOWNLOAD_TIMEOUT_SECONDS = 30
 
 
 DATABASE_URL = os.getenv("DATABASE_URL")  # Replace with your database path
@@ -49,36 +51,26 @@ def init_db():
     Base.metadata.create_all(bind=engine)
 
 
-def delete_symtoken_table():
-    logger.info("Deleting Symtoken Table")
-    SymToken.query.delete()
-    db_session.commit()
+def replace_symtoken_table(df: pd.DataFrame) -> None:
+    """Swap the master contract in one transaction.
 
-
-def copy_from_dataframe(df):
-    logger.info("Performing Bulk Insert")
-    # Convert DataFrame to a list of dictionaries
-    data_dict = df.to_dict(orient="records")
-
-    # Retrieve existing tokens to filter them out from the insert
-    existing_tokens = {result.token for result in db_session.query(SymToken.token).all()}
-
-    # Filter out data_dict entries with tokens that already exist
-    filtered_data_dict = [row for row in data_dict if row["token"] not in existing_tokens]
-
-    # Insert in bulk the filtered records
+    The delete and the insert commit together, so the live feed, which reads
+    the table from its own process, never meets it empty, and a failed insert
+    leaves the previous contract in place.
+    """
+    records = df.to_dict(orient="records")
+    if not records:
+        raise ValueError(
+            "The Upstox contract file had no usable rows. Your existing symbols were kept."
+        )
     try:
-        if filtered_data_dict:  # Proceed only if there's anything to insert
-            db_session.bulk_insert_mappings(SymToken, filtered_data_dict)
-            db_session.commit()
-            logger.info(
-                f"Bulk insert completed successfully with {len(filtered_data_dict)} new records."
-            )
-        else:
-            logger.info("No new records to insert.")
-    except Exception as e:
-        logger.error(f"Error during bulk insert: {e}")
+        SymToken.query.delete()
+        db_session.bulk_insert_mappings(SymToken, records)
+        db_session.commit()
+    except Exception:
         db_session.rollback()
+        raise
+    logger.info(f"Replaced the symbol table with {len(records)} records")
 
 
 def download_and_unzip_upstox_data(url, input_path, output_path):
@@ -86,7 +78,8 @@ def download_and_unzip_upstox_data(url, input_path, output_path):
     Downloads the compressed JSON from Upstox, unzips it, and saves it to the specified path.
     """
     logger.info("Downloading Upstox Master Contract")
-    response = requests.get(url, timeout=10)  # timeout after 10 seconds
+    response = get_httpx_client().get(url, timeout=DOWNLOAD_TIMEOUT_SECONDS)
+    response.raise_for_status()
     with open(input_path, "wb") as f:
         f.write(response.content)
     logger.info("Decompressing the JSON file")
@@ -365,16 +358,17 @@ def master_contract_download():
             "instrumenttype", key=lambda s: s.ne("EQ")
         ).drop_duplicates(subset=["symbol", "exchange"], keep="first")
 
-        delete_symtoken_table()  # Consider the implications of this action
-        copy_from_dataframe(token_df)
+        replace_symtoken_table(token_df)
 
         return socketio.emit(
             "master_contract_download", {"status": "success", "message": "Successfully Downloaded"}
         )
 
     except Exception as e:
-        logger.info(f"{str(e)}")
-        return socketio.emit("master_contract_download", {"status": "error", "message": str(e)})
+        socketio.emit("master_contract_download", {"status": "error", "message": str(e)})
+        # The caller records a normal return as a success, and then nothing
+        # downloads again that day.
+        raise
 
 
 def search_symbols(symbol, exchange):
