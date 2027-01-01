@@ -54,7 +54,6 @@ import {
   type MarketDepth,
   mergeBars,
   OpenAlgoDataFeed,
-  OpenAlgoTradeFeed,
   OpenAlgoWsFeed,
   type PriceLine,
   type PriceScaleId,
@@ -120,6 +119,7 @@ import {
   type StoredIndicatorRecord,
 } from './indicatorTemplates'
 import { openInterestCapability } from './openInterest'
+import { type Books, type PageBooks, pageBooks } from './pageBooks'
 import {
   isPriceAxisSetting,
   PRICE_AXIS_DEFAULTS,
@@ -159,7 +159,6 @@ export type { ReplayState }
 
 type ChartInstance = ReturnType<typeof createChart>
 type BuySellButtonsInstance = InstanceType<typeof BuySellButtons>
-type TradeFeedInstance = InstanceType<typeof OpenAlgoTradeFeed>
 type DrawingControllerInstance = InstanceType<typeof DrawingController>
 
 /** The document a pane holds when it has nothing drawn. A fresh one each time, never shared. */
@@ -236,6 +235,7 @@ export interface DrawStats {
 
 import type { AgentChartCommand } from '@/lib/agent/stream'
 import type { AppMode, ThemeMode } from '@/stores/themeStore'
+import type { Position } from '@/types/trading'
 import {
   type AlertChart,
   type AlertDrawings,
@@ -1288,7 +1288,7 @@ export class TradingTerminal {
   private offData: (() => void) | null = null
   /** The request whose symbol/interval metadata the current chart was built for. */
   private chartDataKey: string | null = null
-  private trade: TradeFeedInstance | null = null
+  private trade: PageBooks['trade'] | null = null
   private builder: CandleBuilder | null = null
   /** The expression on the chart, when the pane shows a combination rather than an instrument. */
   private expr: SymbolExpression | null = null
@@ -1411,7 +1411,8 @@ export class TradingTerminal {
   /** The theme the live chart was built with; the trade buttons derive from it. */
   private chartTheme: ChartTheme | null = null
 
-  private bookTimer: ReturnType<typeof setInterval> | null = null
+  private books: PageBooks | null = null
+  private offBooks: (() => void) | null = null
   private ltpPollTimer: ReturnType<typeof setInterval> | null = null
   /** Serialises agent chart commands. See {@link applyChartCommands}. */
   private chartCommandQueue: Promise<void> = Promise.resolve()
@@ -2237,7 +2238,7 @@ export class TradingTerminal {
     return `@ ${this.fmt(this.position.avg)}  ${pnl >= 0 ? '+' : '-'}₹${money(Math.abs(pnl))}`
   }
 
-  private renderPosition(pos: Record<string, unknown> | undefined) {
+  private renderPosition(pos: Position | undefined) {
     if (this.posLine && this.chart) {
       this.chart.removePrimitive(this.posLine)
       this.posLine = null
@@ -2270,13 +2271,20 @@ export class TradingTerminal {
     )
   }
 
+  /** Read both books now: this pane has just sent, changed or seen an order. */
   private async pollBook() {
-    if (!this.trade || !this.sym || !this.chart) return
-    try {
-      const orders = await this.trade.getOrders() // caches modify context
+    if (!this.books || !this.sym || !this.chart) return
+    this.showBooks(await this.books.read())
+  }
+
+  /** Draw this symbol's working orders and position. A book that was not read stays as drawn. */
+  private readonly showBooks = ({ orders, positions }: Books) => {
+    if (!this.sym || !this.chart) return
+    const { symbol, exchange } = this.sym
+    if (orders) {
       const seen = new Set<string>()
       for (const o of orders) {
-        if (o.status !== 'working' || o.symbol !== this.sym.symbol) continue
+        if (o.status !== 'working' || o.symbol !== symbol) continue
         seen.add(o.id)
         const px = o.triggerPrice ?? o.price
         const rec = this.orderLines.get(o.id)
@@ -2295,22 +2303,13 @@ export class TradingTerminal {
           this.chart.removePrimitive(rec.line)
           this.orderLines.delete(id)
         }
-    } catch {
-      /* transient */
     }
-    try {
-      const j = await this.api<{ data?: Record<string, unknown>[] }>('positionbook')
+    if (positions)
       this.renderPosition(
-        (j.data || []).find(
-          (p) =>
-            p.symbol === this.sym!.symbol &&
-            p.exchange === this.sym!.exchange &&
-            Number(p.quantity) !== 0
+        positions.find(
+          (p) => p.symbol === symbol && p.exchange === exchange && Number(p.quantity) !== 0
         )
       )
-    } catch {
-      /* transient */
-    }
   }
 
   /* real order quantity (lots × lotsize for derivatives) */
@@ -8207,7 +8206,8 @@ export class TradingTerminal {
       },
     })
     this.cachedBars = withBarCache(this.rest, { ttlMs: 10 * 60_000 })
-    this.trade = new OpenAlgoTradeFeed({ baseUrl: '', apiKey: this.apiKey, strategy: STRATEGY })
+    this.books = pageBooks(this.apiKey, STRATEGY)
+    this.trade = this.books.trade
 
     // broker-supported intervals → the timeframe dropdown
     let groups: IntervalGroup[]
@@ -8348,8 +8348,8 @@ export class TradingTerminal {
     this.ws.connect()
     this.ws.subscribeOrders()
 
-    if (this.bookTimer) clearInterval(this.bookTimer)
-    this.bookTimer = setInterval(() => this.pollBook(), 8000)
+    this.offBooks?.()
+    this.offBooks = this.books.watch(this.showBooks)
 
     if (this.initialWorkspacePane) {
       const pane = this.initialWorkspacePane
@@ -8437,8 +8437,8 @@ export class TradingTerminal {
     this.detachAlerts()
     this.detachObjects()
     this.detachDrawing()
-    if (this.bookTimer) clearInterval(this.bookTimer)
-    this.bookTimer = null
+    this.offBooks?.()
+    this.offBooks = null
     this.stopLtpFallback()
     this.offLtp?.()
     this.offLtp = null

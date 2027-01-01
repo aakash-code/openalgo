@@ -292,6 +292,9 @@ each fix, live in [docs/releases](releases/).
   a restart in the middle loses nothing.
 - **Writer Flow and Option Levels are worked out with about 40% less work** each minute,
   so they are less likely to keep a chart waiting. What they show is unchanged.
+- **`/trading` reads the order book and position book once for all its charts**, every
+  8 seconds, and not while the page is hidden. Each chart used to ask for both on its
+  own, all night if the page stayed open. An order you place still shows at once.
 
 ## [Unreleased]
 

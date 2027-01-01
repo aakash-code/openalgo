@@ -1,6 +1,7 @@
 import { DataLoadingController, OpenAlgoWsFeed } from 'openalgo-charts'
 import type { WorkspacePane } from 'openalgo-charts/workspace'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { type Books, PageBooks } from './pageBooks'
 import { type TerminalOptions, TradingTerminal } from './terminal'
 
 function saved(): WorkspacePane {
@@ -295,5 +296,54 @@ describe('prepared terminal startup', () => {
     resume()
     await expect(init).rejects.toThrow(/cancel|changed/i)
     expect(chart.restoreState).not.toHaveBeenCalled()
+  })
+})
+
+describe('the order and position books on a page of charts', () => {
+  it('are refreshed once however many panes are open', async () => {
+    vi.useFakeTimers()
+    const read = vi.spyOn(PageBooks.prototype, 'read').mockResolvedValue({})
+    for (const { terminal } of [create(), create(), create()]) await terminal.init()
+    await vi.advanceTimersByTimeAsync(8000)
+    expect(read).toHaveBeenCalledTimes(1)
+  })
+
+  it('change only what was read, for the symbol the pane shows', async () => {
+    const read = vi.spyOn(PageBooks.prototype, 'read')
+    const { terminal, chart } = create()
+    await terminal.init()
+    const removed: unknown[] = []
+    const lines = new Map<string, { line: { setPrice: (price: number) => void }; order: unknown }>()
+    const line = { setPrice: vi.fn() }
+    const renderPosition = vi.fn()
+    Object.assign(chart, { removePrimitive: (gone: unknown) => removed.push(gone) })
+    Object.assign(terminal, { orderLines: lines, makeOrderLine: () => line, renderPosition })
+    Reflect.deleteProperty(terminal, 'pollBook') // the real one, not this file's stand-in
+    const show = async (books: unknown) => {
+      read.mockResolvedValueOnce(books as Books)
+      await (terminal as unknown as { pollBook(): Promise<void> }).pollBook()
+    }
+    const order = (id: string, symbol: string, status: string) => ({ id, symbol, status, price: 9 })
+    const row = (symbol: string, exchange: string, quantity: number) => ({
+      symbol,
+      exchange,
+      quantity,
+    })
+
+    await show({
+      orders: [order('1', 'BHEL', 'working'), order('2', 'SBIN', 'working')],
+      positions: [row('BHEL', 'BSE', 3), row('BHEL', 'NSE', 0), row('BHEL', 'NSE', 7)],
+    })
+    expect([...lines.keys()]).toEqual(['1'])
+    expect(renderPosition).toHaveBeenLastCalledWith(row('BHEL', 'NSE', 7))
+
+    await show({})
+    expect([...lines.keys()]).toEqual(['1'])
+    expect(renderPosition).toHaveBeenCalledTimes(1)
+
+    await show({ orders: [order('1', 'BHEL', 'complete')], positions: [] })
+    expect(lines.size).toBe(0)
+    expect(removed).toEqual([line])
+    expect(renderPosition).toHaveBeenLastCalledWith(undefined)
   })
 })
