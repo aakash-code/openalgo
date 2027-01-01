@@ -292,12 +292,12 @@ each fix, live in [docs/releases](releases/).
   a restart in the middle loses nothing.
 - **Writer Flow and Option Levels are worked out with about 40% less work** each minute,
   so they are less likely to keep a chart waiting. What they show is unchanged.
-- **`/trading` reads the order book and position book once for all its charts**, every
+- **`/charts` reads the order book and position book once for all its charts**, every
   8 seconds, and not while the page is hidden. Each chart used to ask for both on its
   own, all night if the page stayed open. An order you place still shows at once.
-- **The server's log reaches back days instead of about one.** Every request for past
-  prices wrote several lines to it, about 90,000 a day in all. Those lines are now
-  written only at the debug level.
+- **The server's log is no longer flooded.** Every request for past prices wrote several
+  lines to it, about 90,000 a day in all. Those lines are now written only at the debug
+  level.
 - **Only a clear yes removes the owner passcode.** With the current passcode entered,
   any value in that field removed it, even the text "false". The same mistake could
   switch on the 09:20 re-pick of Delta Spreads. Both now take true or false and refuse
@@ -307,6 +307,8 @@ each fix, live in [docs/releases](releases/).
   checks our signature with was in neither list of values to re-encrypt, so it became
   unreadable. After `rotate_pepper.py` a subscriber's own key still has to be issued
   again, because only its hash is kept.
+- **Writer Flow says its recorder is off on an install that has never recorded.** It said
+  the record could not be read, because the tables were made only once recording started.
 
 ## [Unreleased]
 

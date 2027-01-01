@@ -12,6 +12,7 @@ import pytz
 from flask import Flask
 
 import database.oi_flow_db as db
+import fork_features
 import services.writer_flow_service as svc
 from blueprints.writer_flow import writer_flow_bp
 
@@ -109,6 +110,18 @@ def test_sessions_list_what_is_recorded(client):
             "last_sample": "09:35",
         }
     ]
+
+
+def test_an_install_that_never_recorded_is_empty_not_broken(client, tmp_path, monkeypatch):
+    monkeypatch.setenv("OI_FLOW_DATABASE_PATH", str(tmp_path / "new.duckdb"))
+    monkeypatch.setenv("OI_FLOW_RECORDER_ENABLED", "false")
+    for _label, prepare in fork_features.databases():
+        prepare()
+    sessions = client.get("/writerflow/api/sessions")
+    assert sessions.get_json() == {"status": "success", "recorder_enabled": False, "sessions": []}
+    read = client.get("/writerflow/api/read").get_json()
+    assert read["status"] == "empty"
+    assert "Nothing recorded" in read["message"]
 
 
 @pytest.mark.parametrize(

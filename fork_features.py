@@ -83,10 +83,11 @@ def register(app: Flask, csrf: CSRFProtect) -> None:
 
 def databases() -> list[tuple[str, Callable[[], object]]]:
     """The fork's tables, for app.py's list of databases to prepare."""
+    from database.oi_flow_db import init_oi_flow_database as oi_flow
     from database.owner_lock_db import init_db as owner_lock
     from database.signal_db import init_db as signals
 
-    return [("Owner Lock DB", owner_lock), ("Signal DB", signals)]
+    return [("Owner Lock DB", owner_lock), ("Signal DB", signals), ("OI Flow DB", oi_flow)]
 
 
 def start_tradefinder() -> None:
