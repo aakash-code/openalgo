@@ -351,6 +351,67 @@ def test_feed_only_reads_never_ask_the_broker(book, rest):
 # --- review claims, as tests (1-Dec-2026) -------------------------------------
 
 
+class _Master:
+    """The symbol table: its rows, and something to do between a read and its answer."""
+
+    def __init__(self, *symbols):
+        self.symbols = list(symbols)
+        self.after_read = lambda: None
+
+    def query(self, *columns):
+        return self
+
+    filter = query
+
+    def all(self):
+        rows = [(s, float(s[len("NIFTY01DEC26") : -2]), 65) for s in self.symbols]
+        self.after_read()
+        return rows
+
+    def remove(self):
+        pass
+
+
+@pytest.fixture
+def master(monkeypatch):
+    master = _Master("NIFTY01DEC2626000CE")
+    monkeypatch.setattr("database.symbol.db_session", master)
+    monkeypatch.setattr(lob, "_book", lob.LiveOptionBook())
+    return master
+
+
+def test_new_strikes_are_seen_as_soon_as_a_new_contract_list_is_loaded(master, monkeypatch):
+    from database import master_contract_cache_hook as hook
+
+    monkeypatch.setattr("database.token_db_enhanced.load_cache_for_broker", lambda broker: True)
+    monkeypatch.setattr(
+        "database.token_db_enhanced.get_cache_stats",
+        lambda: {"total_symbols": 2, "stats": {"memory_usage_mb": "0"}},
+    )
+    monkeypatch.setattr("utils.gc_freeze.freeze_long_lived", lambda why: None)
+    monkeypatch.setattr(hook.socketio, "emit", lambda *a, **k: None)
+    book = lob.get_book()
+    assert set(book.contracts("NIFTY", "NFO", "01DEC26")) == {"NIFTY01DEC2626000CE"}
+    master.symbols.append("NIFTY01DEC2626050CE")
+    assert hook.load_symbols_to_cache("upstox") is True
+    assert set(book.contracts("NIFTY", "NFO", "01DEC26")) == {
+        "NIFTY01DEC2626000CE",
+        "NIFTY01DEC2626050CE",
+    }
+
+
+def test_strikes_read_while_the_new_list_arrives_are_not_kept(master):
+    def new_list():
+        master.symbols.append("NIFTY01DEC2626050CE")
+        lob.forget_contracts()
+
+    master.after_read = new_list
+    book = lob.get_book()
+    book.contracts("NIFTY", "NFO", "01DEC26")
+    master.after_read = lambda: None
+    assert len(book.contracts("NIFTY", "NFO", "01DEC26")) == 2
+
+
 def test_contracts_are_exactly_the_underlying_and_expiry_asked():
     rows = [
         ("NIFTY01DEC2625900CE", 25900.0, 65),

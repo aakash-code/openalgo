@@ -40,7 +40,7 @@ DATA.md, and what the next update would meet. It changes nothing.
 | `database/auth_db.py` | Adds missing login columns to an old database; a failure reason that is not text |  |
 | `database/historify_db.py` | Expired F&O tables, tick bars, week and month candles. LARGE: move out later |  |
 | `database/latency_groups.py` | Our API endpoints on the latency page | `test_latency_groups.py` |
-| `database/master_contract_cache_hook.py` | Fewer full memory clean-ups |  |
+| `database/master_contract_cache_hook.py` | Fewer full memory clean-ups; the recorder reads a new contract list at once | `test_live_option_book.py` |
 | `database/sandbox_db.py` | 10 Crore capital option and its migration |  |
 | `database/token_db_enhanced.py` | Equity symbols that share a token with debt |  |
 | `database/traffic_db.py` | An error that is not text |  |
@@ -83,6 +83,7 @@ DATA.md, and what the next update would meet. It changes nothing.
 | `strategies/indicators/.gitignore` | Our chart indicators are kept in git |  |
 | `.claude/skills/chart-indicator/*` | Chart indicator skill knows our studies |  |
 | `.github/workflows/ci.yml` | Our tests in CI |  |
+| `evals/cache/inventory.json` | Our caches in the cache checks: what each holds, its limit and lock | `test_eval_cache.py` |
 | `evals/security/*` | Our routes, queries and one encrypted value in the security checks |  |
 | `.gitignore` | Our data and private files |  |
 | `.sample.env` | Our settings |  |

@@ -232,7 +232,8 @@ class LiveOptionBook:
         self._lag_worst_s = 0.0
         self._rest_share = LockedTTLCache(maxsize=4096, ttl=REST_SHARE_S)
         self._rest_locks = KeyedLocks(name="live_option_book")
-        # (underlying, expiry) -> {symbol: (strike, side, lotsize)} from the symbol master
+        # (underlying, exchange, expiry) -> {symbol: (strike, side, lotsize)} from the
+        # symbol master; forget_contracts drops them when a new one is loaded.
         self._contracts = LockedTTLCache(maxsize=64, ttl=6 * 3600)
 
     # ------------------------------------------------------------ lifecycle
@@ -428,6 +429,7 @@ class LiveOptionBook:
         held = self._contracts.get(key)
         if held is not None:
             return held
+        generation = self._contracts.generation
         from database.symbol import SymToken, db_session
 
         master_expiry = f"{expiry[:2]}-{expiry[2:5]}-{expiry[5:]}"
@@ -446,7 +448,7 @@ class LiveOptionBook:
             db_session.remove()
         out = parse_contracts(rows, prefix)
         if out:
-            self._contracts[key] = out
+            self._contracts.fill(key, out, generation)
         return out
 
     def pin(self, underlying: str, strikes: list[float]) -> None:
@@ -874,6 +876,13 @@ def get_book() -> LiveOptionBook:
         if _book is None:
             _book = LiveOptionBook()
         return _book
+
+
+def forget_contracts() -> None:
+    """After a new contract list: read each expiry's contracts again. Starts nothing."""
+    book = _book
+    if book is not None:
+        book._contracts.clear()
 
 
 def init_live_option_book() -> None:

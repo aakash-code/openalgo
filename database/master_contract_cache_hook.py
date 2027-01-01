@@ -40,9 +40,11 @@ def load_symbols_to_cache(broker: str) -> bool:
             # cached ones now rather than let them live out their hour. Safe
             # from any thread: the clear holds a real lock over dict work only.
             try:
+                from services.live_option_book import forget_contracts
                 from services.option_symbol_service import clear_strikes_cache
 
                 clear_strikes_cache()
+                forget_contracts()
             except Exception:
                 logger.exception("Could not clear the cached option strikes")
 

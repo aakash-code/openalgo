@@ -316,6 +316,9 @@ each fix, live in [docs/releases](releases/).
   the hedge is kept, because without it the sold option would have no protection, and the
   page asks you to check the order book. Closing a spread now also waits for the hedge's
   sale, and a flip opens the other side only after that.
+- **New strikes are recorded as soon as a new contract list is loaded.** The recorder
+  behind Writer Flow, Smart OI and Option Levels kept the old list for up to six hours, so
+  after a late download the day's new strikes were missing until then.
 
 ## [Unreleased]
 
