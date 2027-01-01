@@ -42,7 +42,9 @@ def vega_data():
                 {"status": "error", "message": "Generate an API key under /apikey first."}
             ), 401
 
-        data = request.get_json(silent=True) or {}
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict):
+            return jsonify({"status": "error", "message": "Send the request as JSON."}), 400
         underlying = str(data.get("underlying", "")).strip()
         exchange = str(data.get("exchange", "")).strip()
         expiry_date = str(data.get("expiry_date", "")).strip()

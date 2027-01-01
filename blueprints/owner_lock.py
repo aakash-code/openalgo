@@ -38,7 +38,8 @@ def _owner_lock_guard():
 
 
 def _payload() -> dict:
-    return request.get_json(silent=True) or request.form.to_dict() or {}
+    body = request.get_json(silent=True)
+    return body if isinstance(body, dict) else request.form.to_dict()
 
 
 def _error(message: str, status: int = 400):
@@ -123,7 +124,9 @@ def change_passcode():
     """
     data = _payload()
     new = str(data.get("new_passcode", "") or "")
-    remove = bool(data.get("remove"))
+    remove = data.get("remove", False)
+    if not isinstance(remove, bool):
+        return _error("Send remove as true or false.")
 
     if is_passcode_set():
         refused = _check_passcode(str(data.get("current_passcode", "")))

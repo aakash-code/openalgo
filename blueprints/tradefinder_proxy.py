@@ -78,8 +78,8 @@ def tradefinder_settings():
     from services.tf_settings import background_enabled, set_background_enabled
 
     if request.method == "POST":
-        body = request.get_json(silent=True) or {}
-        on = body.get("background_enabled")
+        body = request.get_json(silent=True)
+        on = body.get("background_enabled") if isinstance(body, dict) else None
         if not isinstance(on, bool):
             return jsonify(
                 {"status": "error", "message": "Choose on or off for TradeFinder updates."}

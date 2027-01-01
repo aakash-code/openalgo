@@ -57,8 +57,8 @@ def _error(message, code):
 
 
 def _is_place():
-    body = request.get_json(silent=True) or {}
-    return body.get("action") in ORDER_ACTIONS
+    body = request.get_json(silent=True)
+    return isinstance(body, dict) and body.get("action") in ORDER_ACTIONS
 
 
 @api.route("/", strict_slashes=False)
@@ -79,7 +79,9 @@ class DeltaSpreads(Resource):
         try:
             if action == "settings":
                 if "repick_at_920" in data:
-                    svc.set_repick_at_920(bool(data["repick_at_920"]))
+                    if not isinstance(data["repick_at_920"], bool):
+                        return _error("Send repick_at_920 as true or false.", 400)
+                    svc.set_repick_at_920(data["repick_at_920"])
                 if "short_delta" in data or "hedge_delta" in data:
                     cur = svc.delta_targets()
                     svc.set_delta_targets(

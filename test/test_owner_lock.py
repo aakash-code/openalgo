@@ -235,3 +235,20 @@ def test_unreadable_table_keeps_the_lock_closed(monkeypatch):
     monkeypatch.setattr(db.OwnerLock, "query", Broken())
     assert db.is_passcode_set() is True
     assert db.verify_passcode("anything") is False
+
+
+@pytest.mark.parametrize("remove", ["false", "no", "true", 0, 1, [], None])
+def test_only_a_json_true_removes_the_passcode(client, state, remove):
+    state["code"] = "secret1"
+    answer = client.post(
+        "/owner-lock/passcode", json={"current_passcode": "secret1", "remove": remove}
+    )
+    assert answer.status_code == 400
+    assert state["code"] == "secret1"
+
+
+@pytest.mark.parametrize("path", ["/owner-lock/passcode", "/owner-lock/unlock"])
+def test_a_body_that_is_not_an_object_is_refused(client, state, path):
+    state["code"] = "secret1"
+    assert client.post(path, json=["secret1"]).status_code == 400
+    assert state["code"] == "secret1"

@@ -298,6 +298,11 @@ each fix, live in [docs/releases](releases/).
 - **The server's log reaches back days instead of about one.** Every request for past
   prices wrote several lines to it, about 90,000 a day in all. Those lines are now
   written only at the debug level.
+- **Only a clear yes removes the owner passcode.** With the current passcode entered,
+  any value in that field removed it, even the text "false". The same mistake could
+  switch on the 09:20 re-pick of Delta Spreads. Both now take true or false and refuse
+  anything else, and the fork's pages answer a request they do not understand with a
+  reason instead of a server error.
 
 ## [Unreleased]
 

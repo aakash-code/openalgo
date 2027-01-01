@@ -293,8 +293,8 @@ def market_read_settings():
 
     if request.method == "GET":
         return jsonify({"status": "success", "settings": mr.settings()})
-    body = request.get_json(silent=True) or {}
-    changes = {k: v for k, v in body.items() if k in mr.SETTINGS}
+    body = request.get_json(silent=True)
+    changes = {k: v for k, v in body.items() if k in mr.SETTINGS} if isinstance(body, dict) else {}
     if not changes or any(not isinstance(v, bool) for v in changes.values()):
         return jsonify(
             {"status": "error", "message": "Turn the read, Telegram or sound on or off."}
