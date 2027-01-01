@@ -91,6 +91,10 @@ def parse_margin_response(response_data):
     """
     Parse Upstox margin response to OpenAlgo standard format.
 
+    Upstox sends two totals. ``required_margin`` adds the legs up as if each
+    stood alone; ``final_margin`` is what it blocks, after the hedge benefit,
+    which is what OpenAlgo's margin answer reports.
+
     Args:
         response_data: Raw response from Upstox margin API
 
@@ -112,14 +116,15 @@ def parse_margin_response(response_data):
             return {"status": "error", "message": error_message}
 
         # Extract margin data from Upstox response
-        data = response_data.get("data", {})
+        data = response_data.get("data") or {}
 
-        # Extract top-level margin values
-        required_margin = data.get("required_margin", 0)
-        final_margin = data.get("final_margin", 0)
-
-        # Calculate margin benefit (difference between required and final margin)
-        margin_benefit = required_margin - final_margin
+        required_margin = data.get("required_margin")
+        final_margin = data.get("final_margin")
+        if final_margin is None:
+            final_margin = required_margin
+        if final_margin is None:
+            # Never a zero: an order would pass as if it needed no margin.
+            return {"status": "error", "message": "Upstox did not send the margin. Try again."}
 
         # Extract margin breakdown (array of margins per instrument)
         margins = data.get("margins", [])
@@ -136,9 +141,10 @@ def parse_margin_response(response_data):
         return {
             "status": "success",
             "data": {
-                "total_margin_required": required_margin,
+                "total_margin_required": final_margin,
                 "span_margin": total_span,
                 "exposure_margin": total_exposure,
+                "margin_benefit": round((required_margin or final_margin) - final_margin, 2),
             },
         }
 

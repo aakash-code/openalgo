@@ -47,6 +47,7 @@ from database.token_db import get_symbol_info
 from sandbox.charges import paisa
 from sandbox.contract_size import SIZE_UNKNOWN_MESSAGE, contract_size
 from sandbox.fund_manager import FundManager
+from sandbox.margin_basket import MarginLeg, comparable_baskets
 from sandbox.position_locks import holds_position_lock
 from sandbox.resting_orders import (
     PENDING_ORDER_STATUSES,
@@ -58,7 +59,7 @@ from sandbox.resting_orders import (
     takes_margin,
 )
 from sandbox.stop_triggers import forget_touch, record_touch
-from services.margin_service import calculate_margin_with_auth
+from services.margin_service import calculate_margin_with_auth, max_margin_legs
 from utils.constants import CRYPTO_EXCHANGES, VALID_EXCHANGES
 from utils.logging import get_logger
 from utils.symbol_utils import is_future, is_option
@@ -255,6 +256,13 @@ class OrderManager:
         projected_positions[match_index] = matched_position
         return projected_positions
 
+    def _comparable_baskets(
+        self, before: list[MarginLeg], after: list[MarginLeg]
+    ) -> tuple[list[MarginLeg], list[MarginLeg]]:
+        """Both baskets, cut alike to what the logged-in broker prices at once."""
+        _, broker, _ = self._get_broker_margin_context()
+        return comparable_baskets(before, after, max_margin_legs(broker) if broker else None)
+
     def _calculate_broker_margin_for_positions(self, positions):
         """Calculate broker margin for a basket of derivative positions."""
         if not positions:
@@ -321,6 +329,7 @@ class OrderManager:
             if closing > 0:
                 current = self._project_margin_positions(current, quantity=closing, **leg)
             projected = self._project_margin_positions(current, quantity=opening, **leg)
+            current, projected = self._comparable_baskets(current, projected)
             before, before_msg = self._calculate_broker_margin_for_positions(current)
             after, after_msg = self._calculate_broker_margin_for_positions(projected)
             if before is not None and after is not None:
@@ -411,6 +420,9 @@ class OrderManager:
                 }
             )
 
+        current_positions, projected_positions = self._comparable_baskets(
+            current_positions, projected_positions
+        )
         current_margin_required, current_margin_msg = self._calculate_broker_margin_for_positions(
             current_positions
         )

@@ -7,6 +7,10 @@ from utils.logging import get_logger
 
 logger = get_logger(__name__)
 
+#: How many instruments Upstox prices in one request (its Margin API page).
+#: services/margin_service.max_margin_legs reads it.
+MAX_MARGIN_LEGS = 20
+
 
 def calculate_margin_api(positions, auth):
     """
@@ -37,11 +41,13 @@ def calculate_margin_api(positions, auth):
 
         return MockResponse(), error_response
 
-    # Upstox supports up to 20 instruments per request
-    if len(transformed_positions) > 20:
+    if len(transformed_positions) > MAX_MARGIN_LEGS:
         error_response = {
             "status": "error",
-            "message": "Upstox supports maximum 20 instruments per margin request. Please reduce the number of positions.",
+            "message": (
+                f"Upstox supports maximum {MAX_MARGIN_LEGS} instruments per margin request. "
+                "Please reduce the number of positions."
+            ),
         }
 
         class MockResponse:

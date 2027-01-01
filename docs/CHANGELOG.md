@@ -276,6 +276,14 @@ each fix, live in [docs/releases](releases/).
   also recorded as done, and nothing tried again that day. The list is now replaced in
   one step; a failed download keeps the old one, is shown as failed, and is tried again
   at 08:00.
+- **Sandbox: a hedged position needs less margin with Upstox, as it does live.** The
+  hedge benefit was left out: a book of 20 option positions showed 94.7 lakh where
+  Upstox blocks 73.5 lakh. The margin calculator, Strategy Builder and `/api/v1/margin`
+  show the same lower figure, and the API answer names the benefit as `margin_benefit`.
+- **Sandbox: more than 20 open futures and options positions keep the broker's margin.**
+  Upstox prices 20 at a time and refuses more, so every order after that fell back to
+  an estimate. An order is now priced together with the largest positions of its own
+  underlying, which is close to the broker's figure but not exact.
 
 ## [Unreleased]
 

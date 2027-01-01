@@ -34,6 +34,11 @@ def import_broker_module(broker_name: str) -> Any | None:
         return None
 
 
+def max_margin_legs(broker: str) -> int | None:
+    """How many legs ``broker`` prices in one request, or None when it names no limit."""
+    return getattr(import_broker_module(broker), "MAX_MARGIN_LEGS", None)
+
+
 def validate_position(position: dict[str, Any], position_index: int) -> tuple[bool, str | None]:
     """
     Validate a single position in the margin calculation request.
