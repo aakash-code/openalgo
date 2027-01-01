@@ -309,6 +309,13 @@ each fix, live in [docs/releases](releases/).
   again, because only its hash is kept.
 - **Writer Flow says its recorder is off on an install that has never recorded.** It said
   the record could not be read, because the tables were made only once recording started.
+- **A Delta Spread counts as placed only once both orders have filled.** When the broker
+  took the sell order and then rejected it, for too little margin for example, the page
+  still said the spread was placed, while only the bought hedge was held. The hedge is now
+  sold again and the page says why. If it is not certain what became of the sell order,
+  the hedge is kept, because without it the sold option would have no protection, and the
+  page asks you to check the order book. Closing a spread now also waits for the hedge's
+  sale, and a flip opens the other side only after that.
 
 ## [Unreleased]
 

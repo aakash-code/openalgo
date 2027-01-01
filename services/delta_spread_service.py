@@ -488,10 +488,16 @@ def repick_at_920() -> bool:
 
 def _order(
     api_key: str, symbol: str, exchange: str, action: str, qty: int, product: str | None = None
-) -> tuple[bool, dict]:
+) -> tuple[bool | None, dict]:
+    """Send one market order.
+
+    Returns:
+        True when the broker took it, False when it was refused, None when no clear
+        answer came back and it may be in the market, with the order service's reply.
+    """
     from services.place_order_service import place_order
 
-    ok, res, _ = place_order(
+    ok, res, status_code = place_order(
         {
             "apikey": api_key,
             "strategy": "DeltaSpread",
@@ -507,11 +513,15 @@ def _order(
         },
         api_key=api_key,
     )
-    return ok, res
+    return (ok if ok or status_code < 500 else None), res
 
 
 def _filled(api_key: str, order_id: str | None) -> bool | None:
-    """True once the order is complete, False if rejected or cancelled, None if unknown after the wait."""
+    """True once the order is complete, False once it is rejected, None when it may have part traded.
+
+    That is an order still open after the wait, and a cancelled one: the shared
+    order status does not say how much of it filled.
+    """
     if not order_id:
         return None
     from services.orderstatus_service import get_order_status
@@ -530,9 +540,9 @@ def _filled(api_key: str, order_id: str | None) -> bool | None:
             status = ""
         if status in ("complete", "completed", "filled", "traded"):
             return True
-        if status in ("rejected", "cancelled", "canceled"):
+        if status == "rejected":
             return False
-        if time.monotonic() >= deadline:
+        if status in ("cancelled", "canceled") or time.monotonic() >= deadline:
             return None
         time.sleep(0.5)
 
@@ -549,7 +559,11 @@ def _freeze_limit(symbol: str, exchange: str) -> int | None:
 
 
 def place_pair(api_key: str, underlying: str, side: str, lots: Any) -> dict:
-    """BUY the hedge, confirm it filled, then SELL the short. A failed short closes the hedge."""
+    """BUY the hedge, confirm it filled, then SELL the short and confirm that.
+
+    A short that was refused or rejected closes the hedge. One that may still fill
+    keeps it: selling the hedge then would leave a naked short.
+    """
     underlying = normalise_underlying(underlying)
     side = str(side or "").upper()
     if side not in ("CE", "PE"):
@@ -589,7 +603,7 @@ def place_pair(api_key: str, underlying: str, side: str, lots: Any) -> dict:
         _last_place_at[key] = time.monotonic()
 
         ok, res = _order(api_key, pair["hedge"]["symbol"], ex, "BUY", qty)
-        if not ok:
+        if ok is False:
             logger.warning(f"Delta spreads: hedge order refused: {res.get('message')}")
             raise DeltaSpreadError(
                 f"The hedge order was not placed: {_friendly(res.get('message'), res.get('message') or 'refused by the broker')}"
@@ -607,23 +621,33 @@ def place_pair(api_key: str, underlying: str, side: str, lots: Any) -> dict:
             )
 
         ok, res = _order(api_key, pair["short"]["symbol"], ex, "SELL", qty)
-        if not ok:
-            logger.warning(f"Delta spreads: short order refused: {res.get('message')}")
-            back_ok, _ = _order(api_key, pair["hedge"]["symbol"], ex, "SELL", qty)
-            msg = "The short order was not placed. "
+        short_id = res.get("orderid")
+        short_fill = False if ok is False else _filled(api_key, short_id)
+        if short_fill is False:
+            logger.warning(f"Delta spreads: short order {short_id} refused: {res.get('message')}")
+            back_ok, back = _order(api_key, pair["hedge"]["symbol"], ex, "SELL", qty)
+            msg = (
+                "The short order was rejected. See the order book for the reason. "
+                if ok
+                else "The short order was not placed. "
+            )
             msg += (
                 "The hedge was closed again."
-                if back_ok
-                else "Closing the hedge also failed: close it from the positions page."
+                if back_ok and _filled(api_key, back.get("orderid"))
+                else "The hedge is not closed: close it from the positions page."
             )
             raise DeltaSpreadError(msg)
+        if short_fill is None:
+            raise DeltaSpreadError(
+                "The short has not filled, and the hedge is still held. Check the order book before you place anything else."
+            )
         logger.info(
-            f"Delta spreads: {underlying} {side} placed, {qty} qty, hedge {hedge_id}, short {res.get('orderid')}"
+            f"Delta spreads: {underlying} {side} placed, {qty} qty, hedge {hedge_id}, short {short_id}"
         )
         return {
             "status": "success",
             "hedge_order": hedge_id,
-            "short_order": res.get("orderid"),
+            "short_order": short_id,
             "quantity": qty,
         }
     finally:
@@ -836,7 +860,7 @@ def _exit_one(api_key: str, sp: dict) -> int:
     closed = 0
     for q in _chunks(sp["qty"], freeze):
         ok, res = _order(api_key, sp["short"]["symbol"], ex, "BUY", q, sp.get("product"))
-        if not ok:
+        if ok is False:
             logger.warning(f"Delta spreads: buy-back refused: {res.get('message')}")
             raise DeltaSpreadError(
                 f"The short buy-back was not placed, so the hedge was kept. {closed} qty closed before this. "
@@ -848,10 +872,14 @@ def _exit_one(api_key: str, sp: dict) -> int:
                 "The short buy-back has not filled, so the hedge was kept. Check the order book, then sell the hedge yourself once the short is closed."
             )
         ok, res = _order(api_key, sp["hedge"]["symbol"], ex, "SELL", q, sp.get("product"))
-        if not ok:
+        if ok is False:
             logger.warning(f"Delta spreads: hedge sale refused: {res.get('message')}")
             raise DeltaSpreadError(
                 "The short is closed but the hedge sale was refused. The hedge is still held: sell it from the positions page."
+            )
+        if not _filled(api_key, res.get("orderid")):
+            raise DeltaSpreadError(
+                "The short is closed, but the hedge sale has not filled. Check the order book, and sell the hedge from the positions page if it is still held."
             )
         closed += q
     return closed

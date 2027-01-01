@@ -173,6 +173,85 @@ def test_short_not_sent_when_hedge_unconfirmed(monkeypatch, tmp_path):
     assert sent == ["BUY"]
 
 
+def _place_with_fills(monkeypatch, tmp_path, fills):
+    """Every order accepted; the n-th order then fills as ``fills[n]`` says. Returns the orders sent."""
+    _ready(monkeypatch, tmp_path)
+    svc.pick("k", "NIFTY")
+    sent = []
+    monkeypatch.setattr(
+        svc,
+        "_order",
+        lambda a, sym, e, act, q: (
+            sent.append((act, sym, q)) or (True, {"orderid": str(len(sent) - 1)})
+        ),
+    )
+    monkeypatch.setattr(svc, "_filled", lambda a, order_id: fills[int(order_id)])
+    return sent
+
+
+def test_a_short_the_broker_rejects_after_accepting_is_not_a_placed_spread(monkeypatch, tmp_path):
+    sent = _place_with_fills(monkeypatch, tmp_path, [True, False, True])
+    with pytest.raises(svc.DeltaSpreadError, match="rejected.*closed again"):
+        svc.place_pair("k", "NIFTY", "CE", 2)
+    assert sent == [("BUY", "C26300", 130), ("SELL", "C26000", 130), ("SELL", "C26300", 130)]
+
+
+def test_a_hedge_that_did_not_close_again_is_said_to_be_held(monkeypatch, tmp_path):
+    _place_with_fills(monkeypatch, tmp_path, [True, False, None])
+    with pytest.raises(svc.DeltaSpreadError, match="hedge is not closed"):
+        svc.place_pair("k", "NIFTY", "CE", 2)
+
+
+def test_the_hedge_is_kept_while_the_short_may_still_fill(monkeypatch, tmp_path):
+    sent = _place_with_fills(monkeypatch, tmp_path, [True, None])
+    with pytest.raises(svc.DeltaSpreadError, match="hedge is still held"):
+        svc.place_pair("k", "NIFTY", "CE", 2)
+    assert sent == [("BUY", "C26300", 130), ("SELL", "C26000", 130)]
+
+
+@pytest.mark.parametrize(
+    ("status", "filled"), [("complete", True), ("rejected", False), ("cancelled", None)]
+)
+def test_only_a_rejected_order_is_sure_to_have_traded_nothing(monkeypatch, status, filled):
+    monkeypatch.setattr(
+        "services.orderstatus_service.get_order_status",
+        lambda data, api_key: (True, {"data": {"order_status": status}}, 200),
+    )
+    assert svc._filled("k", "1") is filled
+
+
+@pytest.mark.parametrize(
+    ("answer", "accepted"),
+    [
+        ((True, {"orderid": "1"}, 200), True),
+        ((False, {"message": "Not enough margin"}, 400), False),
+        ((False, {"message": "The connection to the broker dropped"}, 502), None),
+    ],
+)
+def test_an_order_without_a_clear_answer_is_not_a_refused_order(monkeypatch, answer, accepted):
+    # First, or the order service imports itself half loaded (see test_strategy_module_order_dispatch).
+    import restx_api  # noqa: F401
+
+    monkeypatch.setattr("services.place_order_service.place_order", lambda *a, **k: answer)
+    assert svc._order("k", "C26000", "NFO", "SELL", 65) == (accepted, answer[1])
+
+
+def test_the_hedge_is_kept_when_the_answer_to_the_short_is_lost(monkeypatch, tmp_path):
+    _ready(monkeypatch, tmp_path)
+    svc.pick("k", "NIFTY")
+    sent = []
+
+    def fake_order(api_key, symbol, ex, action, qty):
+        sent.append((action, symbol, qty))
+        return (True, {"orderid": "1"}) if action == "BUY" else (None, {"message": "dropped"})
+
+    monkeypatch.setattr(svc, "_order", fake_order)
+    monkeypatch.setattr(svc, "_filled", lambda k, order_id: True if order_id else None)
+    with pytest.raises(svc.DeltaSpreadError, match="hedge is still held"):
+        svc.place_pair("k", "NIFTY", "CE", 2)
+    assert sent == [("BUY", "C26300", 130), ("SELL", "C26000", 130)]
+
+
 def test_double_place_refused(monkeypatch, tmp_path):
     _ready(monkeypatch, tmp_path)
     svc.pick("k", "NIFTY")
@@ -293,6 +372,23 @@ def test_exit_keeps_hedge_when_buy_back_unconfirmed(monkeypatch):
     with pytest.raises(svc.DeltaSpreadError, match="hedge was kept"):
         svc.exit_side("k", "NIFTY", "CE")
     assert sent == ["BUY"]
+
+
+def test_a_hedge_sale_that_does_not_fill_is_not_a_closed_spread(monkeypatch, tmp_path):
+    """Nor does a flip open the other side on top of it."""
+    _ready(monkeypatch, tmp_path)
+    svc.pick("k", "NIFTY")
+    _book(monkeypatch)
+    sent = []
+    monkeypatch.setattr(
+        svc,
+        "_order",
+        lambda k, sym, ex, act, q, prod=None: sent.append(act) or (True, {"orderid": act}),
+    )
+    monkeypatch.setattr(svc, "_filled", lambda k, order_id: order_id == "BUY" or None)
+    with pytest.raises(svc.DeltaSpreadError, match="hedge sale has not filled"):
+        svc.flip_side("k", "NIFTY", "PE")
+    assert sent == ["BUY", "SELL"]
 
 
 def test_exit_splits_above_freeze(monkeypatch):
