@@ -146,7 +146,7 @@
       "function": "Rotator._rotate_auth_fernet_column",
       "sink": ".execute",
       "count": 2,
-      "reason": "The operator's offline pepper rotation, never reached by a request; table and column names are the method's arguments and nothing in the tree calls it."
+      "reason": "The operator's offline pepper rotation, never reached by a request; its only caller passes literal table and column names."
     },
     {
       "file": "upgrade/rotate_pepper.py",
@@ -168,6 +168,146 @@
       "sink": "sqlalchemy.text",
       "count": 1,
       "reason": "Its only callers pass literal tables and conditions (bot_config with token IS NOT NULL AND token != '', whatsapp_config with is_paired); a migration reads no request."
+    },
+    {
+      "file": "database/historify_db.py",
+      "function": "update_expired_fno_job",
+      "sink": ".execute",
+      "count": 1,
+      "reason": "Column names are the caller's keys filtered by the function's literal allowed set; every value is bound as a ? parameter."
+    },
+    {
+      "file": "database/oi_flow_db.py",
+      "function": "_day_rows",
+      "sink": ".execute",
+      "count": 1,
+      "reason": "Only _day_filter's literals: a name and an expiry that match their patterns and a date object, anything else refused."
+    },
+    {
+      "file": "database/oi_flow_db.py",
+      "function": "load_day",
+      "sink": ".execute",
+      "count": 1,
+      "reason": "Built by _day_rows and _near_money from the module's own column names, a whole number of strikes from the settings and _day_filter's literals: a name and an expiry that match their patterns and a date object, anything else refused."
+    },
+    {
+      "file": "database/oi_flow_db.py",
+      "function": "load_open_interest",
+      "sink": ".execute",
+      "count": 1,
+      "reason": "Built by _day_rows from the module's own column names and _day_filter's literals: a name and an expiry that match their patterns and a date object, anything else refused."
+    },
+    {
+      "file": "database/oi_flow_db.py",
+      "function": "recorded_minutes",
+      "sink": ".execute",
+      "count": 1,
+      "reason": "Only _day_filter's literals: a name and an expiry that match their patterns and a date object, anything else refused."
+    },
+    {
+      "file": "database/oi_flow_db.py",
+      "function": "day_row_count",
+      "sink": ".execute",
+      "count": 1,
+      "reason": "Only _day_filter's literals: a name and an expiry that match their patterns and a date object, anything else refused."
+    },
+    {
+      "file": "database/oi_flow_db.py",
+      "function": "contracts_minutes",
+      "sink": ".execute",
+      "count": 1,
+      "reason": "A symbol that is not capitals, digits, &, . and - is left out, and the day is a date object."
+    },
+    {
+      "file": "database/oi_flow_db.py",
+      "function": "last_readings_before",
+      "sink": ".execute",
+      "count": 1,
+      "reason": "The underlying matches UNDERLYING_RE and the day is a date object, or nothing is read."
+    },
+    {
+      "file": "database/oi_flow_db.py",
+      "function": "readings_before",
+      "sink": ".execute",
+      "count": 1,
+      "reason": "The ISO text of a datetime object, and _day_filter's literals: a name and an expiry that match their patterns and a date object, anything else refused."
+    },
+    {
+      "file": "database/oi_flow_db.py",
+      "function": "underlying_minutes",
+      "sink": ".execute",
+      "count": 1,
+      "reason": "The underlying matches UNDERLYING_RE and the day is a date object, or nothing is read."
+    },
+    {
+      "file": "database/oi_flow_db.py",
+      "function": "spot_between",
+      "sink": ".execute",
+      "count": 1,
+      "reason": "The ISO text of two datetime objects, and _day_filter's literals: a name and an expiry that match their patterns and a date object, anything else refused."
+    },
+    {
+      "file": "database/oi_flow_db.py",
+      "function": "contracts_between",
+      "sink": ".execute",
+      "count": 1,
+      "reason": "The ISO text of two datetime objects, and _day_filter's literals: a name and an expiry that match their patterns and a date object, anything else refused."
+    },
+    {
+      "file": "database/oi_flow_db.py",
+      "function": "_sessions",
+      "sink": ".execute",
+      "count": 1,
+      "reason": "The ISO text of two days read from the table itself."
+    },
+    {
+      "file": "database/oi_flow_db.py",
+      "function": "expiry_for_day",
+      "sink": ".execute",
+      "count": 1,
+      "reason": "The underlying matches UNDERLYING_RE or is refused, and the day is a date object's ISO text."
+    },
+    {
+      "file": "database/ticks_store.py",
+      "function": "query_ticks",
+      "sink": ".execute",
+      "count": 1,
+      "reason": "Symbols, days and the folder are quoted by _ql, which doubles every quote, and the times go through int()."
+    },
+    {
+      "file": "database/ticks_store.py",
+      "function": "get_ohlcv",
+      "sink": ".execute",
+      "count": 1,
+      "reason": "Symbol, exchange, days and the folder are quoted by _ql, which doubles every quote; the times and the interval's seconds are whole numbers."
+    },
+    {
+      "file": "database/ticks_store.py",
+      "function": "_sort_into",
+      "sink": ".execute",
+      "count": 3,
+      "reason": "File names come from the tick folder's own listing, quoted by _ql; the memory limit is a constant and the codec is the operator's TICKS_COMPRESSION."
+    },
+    {
+      "file": "services/delta_spread_history_service.py",
+      "function": "_tick_quotes",
+      "sink": ".execute",
+      "count": 1,
+      "reason": "Only a folder's path, every quote doubled: the underlying is one of UNDERLYINGS and the day a date object. The time is bound as a ? parameter."
+    },
+    {
+      "file": "services/delta_spread_history_service.py",
+      "function": "_tick_series",
+      "sink": ".execute",
+      "count": 1,
+      "reason": "Only a folder's path, every quote doubled: the underlying is one of UNDERLYINGS and the day a date object. Symbols and times are bound as ? parameters."
+    },
+    {
+      "file": "services/eod_data_check.py",
+      "function": "ticks_close",
+      "sink": ".execute",
+      "count": 3,
+      "reason": "The folder's path and the underlying are quoted by _ql, which doubles every quote, and the times are whole milliseconds; the evening job calls it, never a request."
     }
   ],
   "path": [
