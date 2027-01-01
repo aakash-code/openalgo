@@ -132,6 +132,7 @@ jobs:
             test/test_option_symbol_service_validation.py \
             test/test_custom_straddle_service.py \
             test/test_fyers_hsm_price_precision.py \
+            test/test_fyers_hsm_index_first_answer.py \
             test/test_zerodha_currency_price_divisor.py \
             test/test_graceful_shutdown.py \
             test/test_flattrade_data_silence_watchdog.py \
@@ -415,6 +416,7 @@ jobs:
             test/test_scalping_stop_press.py \
             test/test_scalping_stop_runs.py \
             test/test_feed_listener_keeps_messages.py \
+            test/test_angel_tradebook_mapping.py \
             -v --timeout=60
       - name: Run the Nubra broker tests in their own process
         if: matrix.part == '1/2'

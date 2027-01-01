@@ -3,8 +3,8 @@
 All notable changes to OpenAlgo will be documented in this file.
 
 Each release adds a stanza here summarising what changed and who contributed.
-The full notes for a release, with commit SHAs and the reasoning behind each
-fix, live in [docs/releases](releases/).
+The full notes for a release, with commit SHAs and the reasoning behind
+each fix, live in [docs/releases](releases/).
 
 ## Fork changes since 2.0.4.4
 
@@ -270,6 +270,22 @@ fix, live in [docs/releases](releases/).
 
 ## [Unreleased]
 
+### SerpApi for the agent's web search
+
+- **SerpApi is a web search provider** in Agent settings, Web search. It finds
+  pages through Google. It does not read a page or answer a question.
+- **When several providers have a key**, SerpApi is asked after Tavily, Exa,
+  Firecrawl and TinyFish, unless you choose it as the search provider.
+- **Upgrade from 3.0.0.0:** there is nothing to set. Your provider and keys stay
+  as they are, and SerpApi is not used until you store a SerpApi key.
+
+## [Unreleased]
+
+### Angel trade book
+
+- **The trade book shows the quantity of an Angel fill again.** It showed 0 for
+  every fill, so a strategy that checks its fill there read it as not filled.
+
 ### Security: a replaced API key and an old login
 
 - **A replaced API key stops working in the live feed too.** On Docker and server
@@ -302,6 +318,15 @@ Both were reported by Lukasz Mikula of Monethic.
   [IP Security](design/23-ip-security/README.md).
 - **If you set up your own reverse proxy**, it must send `X-Real-IP` itself, as
   the nginx configuration of the install scripts does.
+
+### Fyers live prices beside an index
+
+- **A symbol subscribed together with an index gets its live prices on Fyers.**
+  When an index and other symbols were subscribed at the same moment, such as
+  NIFTY with its options, some of the others could stay without any live price
+  while OpenAlgo reported the subscription as successful. They now get their
+  first price and every change after it.
+- The live price of an index is unchanged.
 
 ## [3.0.0.0] - 2027-01-01
 
