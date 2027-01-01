@@ -1,0 +1,121 @@
+name: Fork tests
+
+# The tests of the fork's own features. They have a file of their own so that
+# a merge from the original project never touches the list.
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  fork-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
+          python-version: "3.12"
+      - run: uv sync --dev
+      - name: Run the fork's tests
+        run: |
+          uv run pytest -q --timeout 120 \
+            test/sandbox/test_broker_margin_path.py \
+            test/test_delta_spread_history.py \
+            test/test_delta_spread_pick.py \
+            test/test_eod_data_check.py \
+            test/test_evening_prices.py \
+            test/test_exit_after_cleanup.py \
+            test/test_expiry_close_after_august_2026.py \
+            test/test_fork_check.py \
+            test/test_fork_features.py \
+            test/test_fork_request_bodies.py \
+            test/test_gc_freeze.py \
+            test/test_history_background_budget.py \
+            test/test_history_tick_fill.py \
+            test/test_httpx_retry.py \
+            test/test_inhouse_vega_routes.py \
+            test/test_isi_v56_per_symbol_locks.py \
+            test/test_isi_v56_tf_jwt_update.py \
+            test/test_isi_v56_tf_snapshot_logger.py \
+            test/test_levels_past_cache.py \
+            test/test_levels_writer_flow_fixes.py \
+            test/test_listed_strikes.py \
+            test/test_live_option_book.py \
+            test/test_market_read_core.py \
+            test/test_market_read_service.py \
+            test/test_minute_collector.py \
+            test/test_minute_gaps.py \
+            test/test_nse_events_fetch.py \
+            test/test_nse_oi_bhavcopy.py \
+            test/test_oi_anchor_before_open.py \
+            test/test_oi_change.py \
+            test/test_oi_flow_analysis.py \
+            test/test_oi_flow_backfill_volume.py \
+            test/test_oi_flow_bridged_fills.py \
+            test/test_oi_flow_bulk.py \
+            test/test_oi_flow_on_demand.py \
+            test/test_oi_flow_recorder.py \
+            test/test_oi_flow_untraded_today.py \
+            test/test_oi_flow_write_speed.py \
+            test/test_oi_levels_core.py \
+            test/test_oi_levels_service.py \
+            test/test_oi_profile_beyond_window.py \
+            test/test_oi_profile_windowed.py \
+            test/test_oiprofile_underlying.py \
+            test/test_options_store.py \
+            test/test_owner_lock.py \
+            test/test_premium_decay_service.py \
+            test/test_sandbox_broker_margin_fills.py \
+            test/test_sandbox_feed_resubscribe.py \
+            test/test_sandbox_margin_basket.py \
+            test/test_signal_broadcast.py \
+            test/test_signal_ingest.py \
+            test/test_signal_subscribers.py \
+            test/test_signal_summary.py \
+            test/test_signal_webhook_workers.py \
+            test/test_simulator_service.py \
+            test/test_smart_oi_indicator.py \
+            test/test_smart_oi_service.py \
+            test/test_socketio_closed_session.py \
+            test/test_stock_oi.py \
+            test/test_stockmojo_premium_decay.py \
+            test/test_stockmojo_service.py \
+            test/test_stockmojo_smart_oi.py \
+            test/test_tf_boost_rank_as_of.py \
+            test/test_tf_boost_snapshot_notify.py \
+            test/test_tf_boost_snapshot_window.py \
+            test/test_tf_future_liquidity.py \
+            test/test_tf_jwt_keepalive_retry.py \
+            test/test_tf_momentum_setup.py \
+            test/test_tf_rank_movement.py \
+            test/test_tf_settings.py \
+            test/test_tf_today_candles.py \
+            test/test_tick_trade_flow.py \
+            test/test_ticks_store.py \
+            test/test_upstox_history_month_chunks.py \
+            test/test_upstox_margin.py \
+            test/test_upstox_master_contract.py \
+            test/test_upstox_prev_close.py \
+            test/test_upstox_split_limits.py \
+            test/test_upstox_stream_modes.py \
+            test/test_vega_analysis_service.py \
+            test/test_vega_basis.py \
+            test/test_vega_history.py \
+            test/test_vega_stockmojo_calendar_route.py \
+            test/test_vega_stockmojo_source.py \
+            test/test_vega_volume.py \
+            test/test_whole_session.py \
+            test/test_writer_flow_api.py \
+            test/test_writer_flow_cache.py \
+            test/test_writer_flow_index_out.py \
+            test/test_ws_client_linger.py \
+            test/test_ws_stale_feed_recovery.py
