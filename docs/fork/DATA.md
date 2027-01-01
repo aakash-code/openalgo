@@ -36,6 +36,8 @@ unknown, never as zero.
 | `services/live_option_book.py` | Contracts the feed has not told yet |
 | `services/market_read_service.py` | Its quotes when the recorder had none; one history fill |
 | `services/minute_collector.py` | COLLECTOR: stock option and future candles |
+| `services/minute_gaps.py` | In the evening, the minutes the candle collector missed |
+| `services/oi_expiries.py` | COLLECTOR: open interest of NIFTY's and SENSEX's five expiries after the nearest |
 | `services/oi_flow_bulk.py` | COLLECTOR: recorded markets' options the feed did not tell |
 | `services/oi_flow_recorder_service.py` | Minutes missed while OpenAlgo was down |
 | `services/options_store_service.py` | COLLECTOR: a finished day of index options |
@@ -48,3 +50,5 @@ unknown, never as zero.
 | `services/tick_capture_service.py` | The strikes to record, at the start |
 | `services/vega_analysis_service.py` | Candles no collector holds, for the name opened |
 | `services/vega_basis.py` | Previous closes and days no collector holds |
+| `services/vega_history_builder.py` | In the evening, the finished day's Vega of NIFTY and SENSEX and the closes before it |
+| `services/vega_volume.py` | Today's minutes of an index's nearest future |
