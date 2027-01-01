@@ -17,6 +17,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { quietVolumeStyle } from './chartTheme'
 import { CHART_TYPES } from './chartTypes'
 import { applyTimeframeToAll, withTimeframe } from './indicatorTimeframe'
+import { PageBooks } from './pageBooks'
 import * as sessionHours from './sessionHours'
 import { type SymbolView, TradingTerminal } from './terminal'
 import { WorkspaceReplayCoordinator } from './workspaceReplay'
@@ -37,7 +38,7 @@ type TerminalState = {
   loadTicket: number
   destroyed: boolean
   ws: unknown
-  bookTimer: ReturnType<typeof setInterval> | null
+  offBooks: (() => void) | null
   ltpPollTimer: ReturnType<typeof setInterval> | null
   loadingOlder: unknown
   noMoreHistory: boolean
@@ -449,7 +450,8 @@ describe('terminal comparison workspace integration', () => {
     const destroyData = vi.fn()
     const closeSocket = vi.fn()
     Object.assign(state, { data: { destroy: destroyData }, ws: { close: closeSocket } })
-    state.bookTimer = setInterval(() => {}, 5000)
+    state.offBooks = new PageBooks('key', 'chart-trading').watch(() => {})
+    expect(vi.getTimerCount()).toBeGreaterThan(0)
     const chart = state.chart
     const destroyChart = vi.spyOn(chart, 'destroy')
 
@@ -457,7 +459,7 @@ describe('terminal comparison workspace integration', () => {
     expect(destroyData).toHaveBeenCalledOnce()
     expect(closeSocket).toHaveBeenCalledOnce()
     expect(destroyChart).toHaveBeenCalledOnce()
-    expect(state.bookTimer).toBeNull()
+    expect(state.offBooks).toBeNull()
     expect(state.chart).toBeNull()
     await vi.runOnlyPendingTimersAsync()
     expect(vi.getTimerCount()).toBe(0)
@@ -1622,7 +1624,7 @@ describe('symbol load lifecycle', () => {
     await init
 
     expect(state.ws).toBeNull()
-    expect(state.bookTimer).toBeNull()
+    expect(state.offBooks).toBeNull()
     expect(state.chart).toBeNull()
   })
 

@@ -400,7 +400,7 @@ describe('chart object lifecycle', () => {
       cb: { onObjectsChange: () => {} },
       offProfileObject: null,
       detachDrawing: () => order.push('drawing'),
-      bookTimer: null,
+      offBooks: null,
       stopLtpFallback: () => {},
       offLtp: null,
       offDepth: null,
