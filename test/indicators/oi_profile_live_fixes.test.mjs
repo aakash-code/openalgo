@@ -198,7 +198,7 @@ test('one failed CSRF fetch does not stop later refreshes', async () => {
     },
   })
   try {
-    // Waits on the fetch itself, not on the status line, so this case pins the
+    // Waits on the fetch itself, not on the table, so this case pins the
     // CSRF retry alone.
     await waitFor(() => csrfCalls === 1, 'the failed CSRF fetch')
     await new Promise((r) => setTimeout(r, 50))
@@ -224,7 +224,7 @@ test('a profile that cannot load says why instead of staying blank', async () =>
   })
   try {
     await waitFor(
-      () => noExpiries.texts().some((t) => t.includes('no option expiries found for NOSUCHNAME')),
+      () => noExpiries.texts().join(' ').includes('No option expiries found for NOSUCHNAME. Check the Underlying and Exchange settings.'),
       'the no-expiries message'
     )
   } finally {
@@ -246,13 +246,13 @@ test('a profile that cannot load says why instead of staying blank', async () =>
   try {
     await waitFor(() => failing.texts().includes('Call OI: 87.21L'), 'the first load')
     assert.ok(
-      failing.texts().some((t) => /^OI Profile: Updated \d{2}:\d{2}( \| PCR \d+\.\d{2} \(ATM ±5\))?$/.test(t)),
+      /^OI Profile \| Updated \d{2}:\d{2} \| PCR \| \d+\.\d{2} \|/.test(failing.texts().join(' | ')),
       failing.texts().join(' | ')
     )
     fail = true
     failing.nextBeat()
     await waitFor(
-      () => failing.texts().some((t) => t.includes('The last refresh failed; retrying.')),
+      () => failing.texts().join(' ').includes('The last refresh failed; retrying.'),
       'the failed-refresh message'
     )
     assert.ok(failing.texts().includes('Call OI: 87.21L'), 'the last good bars stay up')
@@ -330,8 +330,9 @@ test('with expiries combined, max pain is the nearest expiry\'s, and says so', a
   })
   try {
     await waitFor(() => h.frame(null).texts.some((t) => t.startsWith('Max Pain')), 'the max pain marker')
-    const labels = h.frame(null).texts.filter((t) => t.startsWith('Max Pain'))
-    assert.deepEqual(labels, ['Max Pain 23200 (22SEP26)'])
+    const { texts } = h.frame(null)
+    assert.ok(texts.includes('Max Pain 23200 (22SEP26)'), 'named on the chart')
+    assert.equal(texts[texts.indexOf('Max Pain') + 1], '23200 (22SEP26)', 'and in the table')
   } finally {
     h.teardown()
   }
@@ -357,7 +358,7 @@ test('bars are never taller than the space between strikes', async () => {
   }
 })
 
-test('the tooltip gives both totals and change, with the strike PCR; the status line gives the overall PCR', async () => {
+test('the tooltip gives both totals and change, with the strike PCR; the table gives the overall PCR', async () => {
   const settings = { mode: 'oi', outline: true }
   const h = harness({ settings, fetchImpl: routine(success) })
   try {
@@ -367,13 +368,11 @@ test('the tooltip gives both totals and change, with the strike PCR; the status 
     assert.ok(oiView.includes('Call Chg: +26.37L (+43.3%)'), oiView.join(' | '))
     assert.ok(oiView.includes('Put Chg: +15.42L (+28.8%)'), oiView.join(' | '))
     assert.ok(oiView.includes('PCR: 0.79'), oiView.join(' | '))
-    // The status line goes on with today's build-up once the change is in:
-    // calls against puts, and their ratio.
-    assert.ok(
-      oiView.some((t) =>
-        /^OI Profile: Updated \d{2}:\d{2} \| PCR 0\.79 \(ATM ±5\) \| Today calls \+26\.37L, puts \+15\.42L \(change PCR 0\.58\)/.test(t)
-      ),
-      oiView.join(' | ')
+    // The table goes on with today's build-up once the change is in: calls
+    // against puts, and their ratio. Last, the strikes the figures cover.
+    assert.match(
+      oiView.join(' | '),
+      /^OI Profile \| Updated \d{2}:\d{2} \| PCR \| 0\.79 \| Today calls \| \+26\.37L \| Today puts \| \+15\.42L \| Change PCR \| 0\.58 \| (.* \| )?Strikes \| ATM ±5/
     )
 
     settings.mode = 'change'
@@ -466,10 +465,10 @@ test('before the open the build-up is named by its session, not called today', a
   const lastSession = { ...success, market_open: false, change_session: '2026-12-08' }
   const h = harness({ settings: { mode: 'oi', outline: true }, fetchImpl: routine(lastSession) })
   try {
-    await waitFor(() => h.texts().some((t) => t.includes('calls +26.37L')), 'the build-up')
-    const line = h.texts().find((t) => t.startsWith('OI Profile:'))
-    assert.match(line, / \| 8 Dec calls \+26\.37L, puts \+15\.42L \(change PCR 0\.58\)/)
-    assert.doesNotMatch(line, /Today calls/)
+    await waitFor(() => h.texts().includes('8 Dec calls'), 'the build-up')
+    const table = h.texts().join(' | ')
+    assert.match(table, / \| Market closed \| .*8 Dec calls \| \+26\.37L \| 8 Dec puts \| \+15\.42L \| Change PCR \| 0\.58/)
+    assert.doesNotMatch(table, /Today calls/)
   } finally {
     h.teardown()
   }
@@ -482,4 +481,148 @@ test('changeLabel names an earlier session by its date and today as today', () =
   assert.equal(indicator.changeLabel('2026-12-09', Date.UTC(2026, 11, 8, 18, 29)), '9 Dec') // 23:59 IST on 8 Dec
   assert.equal(indicator.changeLabel(null, at0358), 'Today')
   assert.equal(indicator.changeLabel('not a date', at0358), 'Today')
+})
+
+/** Run `body` with every refresh wait the indicator sets collected, in milliseconds. */
+async function collectingWaits(body) {
+  const real = globalThis.setTimeout
+  const waits = []
+  globalThis.setTimeout = (fn, ms, ...rest) => {
+    if (ms >= 10_000) waits.push(ms)
+    return real(fn, ms, ...rest)
+  }
+  try {
+    await body(waits)
+  } finally {
+    globalThis.setTimeout = real
+  }
+}
+
+test('the next refresh follows the market: at its open, soon after a failure, else the normal beat', async () => {
+  const closed = { ...success, market_open: false }
+  // Each wait has up to 10 seconds of jitter on top.
+  for (const [what, seconds, reply] of [
+    ['an open market', 180, () => ok(success)],
+    ['a closed one', 900, () => ok(closed)],
+    ['one that opens in five minutes', 300, () => ok({ ...closed, opens_at: Date.now() + 300_000 })],
+    ['one due to have opened', 15, () => ok({ ...closed, opens_at: Date.now() - 1000 })],
+    ['a load that failed', 30, () => ({ ok: false, status: 502, json: async () => ({}) })],
+  ]) {
+    indicator.forgetAnswers()
+    await collectingWaits(async (waits) => {
+      const h = harness({
+        settings: { mode: 'oi', outline: false },
+        fetchImpl: async (url) => {
+          if (String(url).includes('/search/api/expiries')) return ok({ expiries: ['22-SEP-26'] })
+          if (String(url).includes('csrf')) return ok({ csrf_token: 't' })
+          return reply()
+        },
+      })
+      try {
+        await waitFor(() => waits.length > 0, `the wait after ${what}`)
+        const waited = waits.at(-1) / 1000
+        assert.ok(waited > seconds - 2 && waited < seconds + 10, `${what}: waited ${waited}s, not ${seconds}s`)
+      } finally {
+        h.teardown()
+      }
+    })
+  }
+})
+
+test('a failed expiry lookup is a failed load, not an underlying without options', async () => {
+  let down = true
+  const h = harness({
+    settings: { mode: 'oi', outline: false },
+    fetchImpl: async (url) => {
+      if (String(url).includes('/search/api/expiries')) {
+        return down ? { ok: false, status: 500, json: async () => ({}) } : ok({ expiries: ['22-SEP-26'] })
+      }
+      if (String(url).includes('csrf')) return ok({ csrf_token: 't' })
+      return ok(success)
+    },
+  })
+  try {
+    await waitFor(() => h.texts().some((t) => /could not load NIFTY/i.test(t)), 'the failed-load message')
+    assert.ok(!h.texts().some((t) => t.includes('no option expiries found')), h.texts().join(' | '))
+    down = false
+    h.nextBeat()
+    await waitFor(() => h.texts().includes('Call OI: 87.21L'), 'the bars once the lookup answers')
+    // The list in hand outlives a lookup that fails later.
+    down = true
+    h.nextBeat()
+    h.nextBeat()
+    clockOffset += 30 * 60 * 1000
+    h.nextBeat()
+    await new Promise((r) => setTimeout(r, 100))
+    assert.ok(!h.texts().some((t) => t.includes('failed')), h.texts().join(' | '))
+  } finally {
+    h.teardown()
+  }
+})
+
+test('max pain is named by the expiries answered, not by the ones asked for', async () => {
+  // The server leaves out an expiry the broker no longer lists. Asked for two and answered
+  // one, the chart still took max pain over the contracts of the one that was not there.
+  const leg = (strike, side) => ({ symbol: `NIFTY29SEP26${strike}${side}`, oi: 1000, base: null })
+  const chain = [23200, 23300, 23400].map((strike) => ({
+    strike, ce_oi: 1000, pe_oi: 1000, ce_oi_change: 0, pe_oi_change: 0,
+    ce_legs: [leg(strike, 'CE')], pe_legs: [leg(strike, 'PE')],
+  }))
+  const reply = { ...success, atm_strike: 23300, oi_chain: chain, expiry_dates: ['29SEP26'] }
+  const h = harness({
+    settings: { mode: 'oi', outline: true, maxPain: true, expiries: 2 },
+    fetchImpl: async (url) => {
+      if (String(url).includes('/search/api/expiries')) return ok({ expiries: ['22-SEP-26', '29-SEP-26'] })
+      if (String(url).includes('csrf')) return ok({ csrf_token: 't' })
+      return ok(reply)
+    },
+  })
+  try {
+    await waitFor(() => h.texts().some((t) => t.startsWith('Max Pain')), 'the max pain line')
+    assert.ok(!h.texts().some((t) => /22SEP|2 expiries/.test(t)), h.texts().join(' | '))
+  } finally {
+    h.teardown()
+  }
+})
+
+test('the first figures of a new session are not marked as changes', async () => {
+  // Overnight the exchange settles every figure. On a chart left open, the whole chain then
+  // read as just changed.
+  const of = (session, callOi) => ({
+    ...success, change_session: session, oi_chain: [{ ...CHAIN[0], ce_oi: callOi }],
+  })
+  const marked = () => h.texts().some((t) => t.includes('Biggest change'))
+  let reply = of('2026-12-08', 8_721_000)
+  const h = harness({ settings: { mode: 'oi', outline: true }, fetchImpl: routine(() => reply) })
+  try {
+    await waitFor(() => h.texts().includes('Call OI: 87.21L'), 'the first load')
+    reply = of('2026-12-09', 8_600_000)
+    h.nextBeat()
+    await waitFor(() => h.texts().includes('Call OI: 86.00L'), 'the next session')
+    assert.ok(!marked(), h.texts().join(' | '))
+    reply = of('2026-12-09', 8_700_000)
+    h.nextBeat()
+    await waitFor(marked, 'a change within the session')
+  } finally {
+    h.teardown()
+  }
+})
+
+test('a chart set up again just before the open still asks at the open', async () => {
+  // The settings dialog's Ok makes a new instance, which paints the held answer and waited out
+  // the rest of its three minutes.
+  const reply = { ...success, market_open: false, opens_at: Date.now() + 60_000 }
+  const settings = { mode: 'oi', outline: false }
+  const first = harness({ settings, fetchImpl: routine(reply) })
+  await waitFor(() => first.texts().includes('Call OI: 87.21L'), 'the first load')
+  first.teardown()
+  await collectingWaits(async (waits) => {
+    const again = harness({ settings, fetchImpl: routine(reply) })
+    try {
+      await waitFor(() => waits.length > 0, 'the next refresh to be set')
+      assert.ok(waits[0] < 70_000, `waited ${waits[0] / 1000}s with the open 60s away`)
+    } finally {
+      again.teardown()
+    }
+  })
 })

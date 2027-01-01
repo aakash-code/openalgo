@@ -1,5 +1,6 @@
 """Every stock's open interest through the day, and Smart OI read from it: no broker, no network."""
 
+import time
 from datetime import date, datetime, timedelta
 
 import pandas as pd
@@ -190,6 +191,48 @@ def test_smart_oi_of_a_stock_carries_the_reading_before_through_an_unread_minute
     assert (got["sparse"], got["missed"]) == (True, 0)
 
 
+@pytest.fixture
+def closed_at(monkeypatch):
+    """Set what every PNB contract closed the session before with."""
+
+    def set_to(**by_contract):
+        close = {(float(k[1:-2]), k[-2:].upper()): oi for k, oi in by_contract.items()}
+        monkeypatch.setattr(soi, "_official_close", lambda day, rows: (close, date(2026, 12, 18)))
+
+    return set_to
+
+
+def test_a_stock_contract_not_traded_yet_holds_its_close(smart, closed_at):
+    closed_at(k100ce=90, k100pe=90, k105ce=90, k105pe=90)
+    smart.record(answer(["PNB"], 100, volume=0), 0)  # the broker repeats its last figure
+    smart.record(answer(["PNB"], 150, volume=40), 1)
+    got = soi.smart_oi_payload(soi.SmartOiView("PNB", 0, DAY))
+    assert got["call_oi"] == [180, 300]
+    assert got["call_chg"] == [0, 120]
+
+
+def test_a_stock_strike_nobody_holds_does_not_blank_the_stock(smart, closed_at):
+    closed_at(k100ce=90, k100pe=90, k105ce=0, k105pe=90)
+    reading = answer(["PNB"], 100)
+    reading["PNB29DEC26105CE"] = Reading(0.0, 0, 0)
+    smart.record(reading, 0)
+    got = soi.smart_oi_payload(soi.SmartOiView("PNB", 0, DAY))
+    assert got["held"] == [got["contracts"]] == [4]
+    assert got["call_chg"] == [10]
+
+
+def test_a_stock_strike_listed_on_one_side_does_not_blank_the_stock(smart, closed_at):
+    # On 31-Dec-2026 DIXON followed 44 contracts on 23 strikes: two sides were never answered.
+    closed_at(k100ce=90, k100pe=90, k105ce=90)
+    for minute in (0, 1):
+        reading = answer(["PNB"], 100)
+        del reading["PNB29DEC26105PE"]
+        smart.record(reading, minute)
+    got = soi.smart_oi_payload(soi.SmartOiView("PNB", 0, DAY))
+    assert got["contracts"] == 3
+    assert got["held"] == [3, 3]
+
+
 def test_a_day_nobody_recorded_says_which_day(smart):
     got = soi.smart_oi_payload(soi.SmartOiView("PNB", 0, date(2026, 12, 18)))
     assert got == {"status": "empty", "message": "Nothing recorded for PNB on 18 Dec 2026."}
@@ -292,6 +335,24 @@ def test_a_row_without_open_interest_is_not_a_zero(upstox):
         "y": {"instrument_token": "NSE_FO|B", "last_price": 1.5, "volume": 20, "oi": None},
     }
     assert upstox({"status": "success", "data": rows})("A", "B") == {"A": Reading(0.57, 20, 0)}
+
+
+def test_the_volume_of_an_earlier_day_is_not_todays(upstox):
+    # Before a contract's first trade of the day Upstox may still send the last day's count:
+    # on 1-Jan-2027 the first reading of the stocks held 1.26 crore of it, on 190 contracts.
+    now = int(time.time() * 1000)
+    rows = {
+        name: {
+            "instrument_token": f"NSE_FO|{name}",
+            "last_price": 5.0,
+            "volume": 900,
+            "oi": 65.0,
+            "last_trade_time": str(traded),
+        }
+        for name, traded in (("A", now - 48 * 3_600_000), ("B", now + 3_600_000))
+    }
+    got = upstox({"status": "success", "data": rows})("A", "B")
+    assert got == {"A": Reading(5.0, 0, 65), "B": Reading(5.0, 900, 65)}
 
 
 def test_a_refusal_is_an_error_not_an_empty_answer(upstox):

@@ -178,16 +178,12 @@ def minutes_read(name: str) -> int:
 
 
 def readings(name: str, day: date) -> pd.DataFrame:
-    """The later expiries' readings of a day: time, expiry, strike, side, symbol, oi."""
+    """The later expiries' readings of a day: time, expiry, strike, side, symbol, volume, oi."""
+    kept = ["expiry", "strike", "side", "symbol", "volume", "oi"]
     lake = LAKES.get(name)
     if lake is None:
-        return pd.DataFrame(columns=["time", "expiry", "strike", "side", "symbol", "oi"])
+        return pd.DataFrame(columns=["time", *kept])
     board = _boards.get(name)
     rows = board.frame() if board is not None and board.day == day else lake.load_parts(day)
     seconds = pd.to_datetime(rows["minute"]).astype("datetime64[s]").astype("int64")
-    return pd.DataFrame(
-        {
-            "time": seconds - IST_SECONDS,
-            **{k: rows[k] for k in ("expiry", "strike", "side", "symbol", "oi")},
-        }
-    )
+    return pd.DataFrame({"time": seconds - IST_SECONDS, **{k: rows[k] for k in kept}})

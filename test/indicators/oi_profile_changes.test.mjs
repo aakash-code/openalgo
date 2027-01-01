@@ -88,8 +88,8 @@ async function running(extra, body) {
     layer.draw(c, { plotWidth: 800, plotHeight: 400, dpr: 1, hoverId: null, priceScale: { priceToY: () => 200 }, timeScale: {}, dataLayer: {}, theme: {} })
     return { words, boxes, blue: filled.filter((f) => f[0] === '#3b82f6') }
   }
-  const oi = (value) => {
-    tick({ symbol: 'N29DEC2625000CE', exchange: 'NFO', data: { oi: value } })
+  const oi = (value, more) => {
+    tick({ symbol: 'N29DEC2625000CE', exchange: 'NFO', data: { oi: value, ...more } })
     beats.find(([ms]) => ms === 2000)[1]()
   }
   try {
@@ -108,16 +108,16 @@ test('on the chart: the changed part in blue, its amount, and a line that stays'
     const got = paint()
     assert.equal(got.blue.length, 1)
     assert.ok(got.blue[0][3] >= 4)
-    assert.ok(got.words.includes('+1.20L'))
-    assert.ok(got.words.some((w) => /Biggest change .*: 25000 Call \+1\.20L/.test(w)))
+    assert.ok(got.words.includes('C +1.20L'))
+    assert.match(got.words.join(' | '), /Biggest change \| \d{2}:\d{2} \| 25000 Call \| \+1\.20L/)
   }))
 
 test('a blue amount covers no level name when all three levels share its strike', () =>
   running({ walls: true, maxPain: true }, ({ paint, oi }) => {
     oi(8_010_000)
     oi(8_130_000)
-    const boxes = paint().boxes.filter((b) => /^(Support|Resistance|Max Pain) 25000|^\+1\.20L$/.test(b.t))
-    assert.deepEqual(boxes.map((b) => b.t.split(' 25000')[0]).sort(), ['+1.20L', 'Max Pain', 'Resistance', 'Support'])
+    const boxes = paint().boxes.filter((b) => /^(Support|Resistance|Max Pain) 25000|^C \+1\.20L$/.test(b.t))
+    assert.deepEqual(boxes.map((b) => b.t.split(' 25000')[0]).sort(), ['C +1.20L', 'Max Pain', 'Resistance', 'Support'])
     for (const a of boxes) for (const b of boxes) {
       const over = a !== b && a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h
       assert.ok(!over, `${a.t} covers ${b.t}`)
@@ -142,4 +142,15 @@ test('switched off, nothing is marked', () =>
     const got = paint()
     assert.equal(got.blue.length, 0)
     assert.ok(!got.words.some((w) => w.includes('Biggest')))
+  }))
+
+test('on the chart: a contract not traded yet shows its close, and its first trade is a change', () =>
+  running({}, ({ paint, oi }) => {
+    // Until then the feed repeats the last figure it carried, which can miss the close.
+    oi(8_130_000, { last_trade_time: Date.now() - 48 * 3_600_000 })
+    assert.equal(paint().blue.length, 0)
+    oi(8_130_000, { last_trade_time: Date.now() + 1000 })
+    const got = paint()
+    assert.equal(got.blue.length, 1)
+    assert.ok(got.words.includes('C +1.30L'), got.words.join(' | '))
   }))

@@ -44,6 +44,10 @@ const OUTLINE_COLOR = '#e2e8f0'
 const MAX_PAIN_COLOR = '#eab308'
 const TOOLTIP_BG = 'rgba(23, 23, 23, 0.94)'
 const TOOLTIP_FG = '#f8fafc'
+// Solid, unlike the hover box: it stays up, and candles showing through made its figures hard to read.
+const TABLE_BG = '#171717'
+const TABLE_LABEL = '#a3aab5'
+const TABLE_RULE = 'rgba(148, 163, 184, 0.22)'
 const HOVER_ID = 'oi-profile-strike:'
 
 // Open interest is read in lakhs and crores by everyone who trades these, and
@@ -162,23 +166,48 @@ export function clearOf(box, taken) {
 }
 
 /**
- * Where the support, resistance and max pain labels go. `wants` are { y, w, above }
- * in order of importance, `above` for the side of the line tried first; `left` and
- * `right` are the ends of the levels' lines. A label takes its side of its own line,
- * else the other side, else moves left past whatever is in the way. It never covers
- * another label or another level's line: on expiry day all three can be one strike.
+ * Where the support, resistance and max pain names go, null for one with no room. `wants` are
+ * { y, w, above } in order of importance, `above` for the side tried first. The bars run from
+ * `left` to `right`, `half` tall each way from the strikes at `rows`. A name goes above its
+ * strike's call bar or below its put bar, one line further when another name or something in
+ * `taken` is there: on expiry day all three can be one strike. It never covers a bar or passes
+ * one. Where the strikes are too close for that it goes left of `beside`, at its own line, or
+ * nowhere when `beside` is null because the table names the levels.
  */
-export function placeLabels(wants, left, right) {
+export function placeLabels(wants, { left, right, height, half, rows, taken, beside }) {
+  const bars = rows.map((y) => ({ x: left, y: y - half, w: right - left, h: half * 2 }))
   const placed = []
   for (const { y, w, above } of wants) {
-    const box = (top) => ({ x: Math.min(left, right - w), y: top, w, h: LABEL_PX - 2 })
-    const lines = wants.filter((o) => o.y !== y).map((o) => ({ x: left, y: o.y - 1, w: right - left, h: 2 }))
-    const taken = [...placed, ...lines]
-    const sides = [box(y - LABEL_PX), box(y + 2)]
-    if (!above) sides.reverse()
-    placed.push(sides.find((b) => !taken.some((t) => touching(b, t))) ?? clearOf(sides[0], taken))
+    const box = (x, top) => ({ x, y: top, w, h: LABEL_PX - 2 })
+    const inTheWay = [...taken, ...placed.filter(Boolean)]
+    const onSide = (up) => {
+      for (const further of [0, LABEL_PX]) {
+        const b = box(Math.min(left, right - w), up ? y - half - LABEL_PX - further : y + half + 2 + further)
+        if (b.y < 0 || b.y + b.h > height || bars.some((t) => touching(b, t))) return null
+        if (!inTheWay.some((t) => touching(b, t))) return b
+      }
+      return null
+    }
+    const aside = beside == null ? null : clearOf(box(beside - w - 6, y - LABEL_PX / 2 + 1), inTheWay)
+    placed.push(onSide(above) ?? onSide(!above) ?? aside)
   }
   return placed
+}
+
+// Height of the two columns' names with their backing.
+const CAPTION_PX = 16
+
+/**
+ * Top of the two columns' names: the foot of the pane, or just above the bars that reach it.
+ * With the strikes too close together for that, the foot.
+ */
+export function captionTop(rows, half, height) {
+  const foot = height - CAPTION_PX - 4
+  const barAt = (top) => rows.find((y) => y - half < top + CAPTION_PX && y + half > top)
+  const low = barAt(foot)
+  if (low === undefined) return foot
+  const over = low - half - CAPTION_PX - 2
+  return over < 0 || barAt(over) !== undefined ? foot : over
 }
 
 /**
@@ -277,9 +306,50 @@ const COLUMN_GAP_PX = 14
 // Room left between the bars and whatever another study draws to their left.
 const EDGE_GAP_PX = 10
 
-// Where the status line sits: below the first row of the chart's legend, which
-// carries the symbol and its OHLC values across most of the pane's width.
-const STATUS_TOP_PX = 30
+const TABLE_ROW_PX = 15
+const TABLE_PAD_PX = 7
+// The least room between the table's sides, for a sentence to wrap in before there are figures.
+const TABLE_MIN_PX = 150
+// Room between the table and the bars for an amount written beside them.
+const AMOUNT_ROOM_PX = 72
+// The chart's own text at the top: the symbol with its prices, and under it, this far across,
+// the order buttons and a row for each study. The page says where those rows end
+// (shareLegendBottom in primitiveVisibility.ts); one that does not is taken to have two.
+const SYMBOL_ROW_PX = 30
+const LEGEND_ROOM_PX = 720
+const LEGEND_BOTTOM_PX = 116
+// What the foot of a pane can hold: the chart's logo and zoom buttons, Writer Flow's colour key.
+const FOOT_PX = 52
+
+/**
+ * Where the information table goes for one of its nine places, and how many of its `count` rows
+ * the pane has room for. `right` is where the bars' side of the pane begins, `legendBottom` where
+ * the chart's own rows end. The table stays clear of both while the pane is wide enough for it.
+ */
+export function tableSpot(place, w, count, { width, height, right, legendBottom }) {
+  const [row, side] = String(place).split('-')
+  const last = right - w
+  const centred = (width - w) / 2
+  const across = { left: 8, right: last, center: centred <= last ? centred : (8 + last) / 2 }[side] ?? 8
+  const x = Math.round(Math.max(4, Math.min(across, last)))
+  const top = x < LEGEND_ROOM_PX ? legendBottom + 6 : SYMBOL_ROW_PX
+  const fit = Math.floor((height - top - TABLE_PAD_PX) / TABLE_ROW_PX)
+  const shown = Math.max(1, Math.min(count, fit))
+  const h = shown * TABLE_ROW_PX + TABLE_PAD_PX
+  const down = { middle: (height - h) / 2, bottom: height - h - FOOT_PX }[row] ?? top
+  return { x, y: Math.round(Math.max(top, down)), w, h, shown }
+}
+
+/** `text` broken at its spaces into lines no wider than `max`. */
+function wrapped(text, max, measure) {
+  const lines = []
+  for (const word of text.split(' ')) {
+    const longer = `${lines.at(-1)} ${word}`
+    if (lines.length && measure(longer) <= max) lines[lines.length - 1] = longer
+    else lines.push(word)
+  }
+  return lines
+}
 
 /**
  * How wide each bar column is, and the gap between them. One column is the
@@ -385,7 +455,7 @@ function isAutoExchange(settings) {
 // Where Auto looks for an underlying's options when its first guess has none.
 const FNO_EXCHANGES = ['NFO', 'BFO', 'MCX']
 
-/** HH:MM in the chart's zone, for the status line. */
+/** HH:MM in the chart's zone, for the table. */
 function clockTime(ms, timeZone) {
   try {
     return new Intl.DateTimeFormat('en-GB', {
@@ -427,7 +497,7 @@ const INDEX_UNDERLYINGS = /^(NIFTY|BANKNIFTY|FINNIFTY|MIDCPNIFTY|NIFTYNXT50|SENS
 const MONTHS = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC']
 
 /**
- * What the status line calls the session a change belongs to: "Today", or its
+ * What the table calls the session a change belongs to: "Today", or its
  * date ("8 Dec") when it is an earlier one, as before the open, when the open
  * interest on screen is still the last session's close. Pure.
  */
@@ -478,9 +548,40 @@ async function fetchListedExpiries(exchange, underlying) {
   return liveExpiries(list, exchange, Date.now(), underlying).map((e) => String(e).replace(/-/g, '').toUpperCase())
 }
 
-/** Nearest `count` option expiries for an underlying that still trade, as DDMMMYY. */
+/**
+ * Nearest `count` option expiries for an underlying that still trade, as DDMMMYY. Throws when
+ * the lookup failed: read as none, it told the trader to check settings that were right.
+ */
 async function fetchNearestExpiries(exchange, underlying, count) {
-  return ((await fetchListedExpiries(exchange, underlying)) ?? []).slice(0, count)
+  const listed = await fetchListedExpiries(exchange, underlying)
+  if (listed === null) throw new Error('expiry lookup refused')
+  return listed.slice(0, count)
+}
+
+const DAY_MS = 86_400_000
+const IST_OFFSET_MS = 19_800_000
+// The server gives one answer to everyone who asks within this long, so it can be this old.
+const ANSWER_SHARED_MS = 60_000
+
+/**
+ * Whether a contract's last trade (epoch ms) was before today, IST.
+ *
+ * Until a contract trades, the feed repeats the last open interest it carried, which can miss
+ * the exchange's settled close: laid over the profile, it is a change nobody made (1-Jan-2027,
+ * NIFTY 02FEB27 24350 Put, -195). No time says nothing, and neither does one over five years
+ * old, longer than any option is listed: that clock is not known (some feeds count seconds
+ * from 1980, which reads as ten years ago).
+ */
+export function lastTradedBeforeToday(lastTrade, now = Date.now()) {
+  const midnight = Math.floor((now + IST_OFFSET_MS) / DAY_MS) * DAY_MS - IST_OFFSET_MS
+  return lastTrade < midnight && lastTrade > midnight - 5 * 366 * DAY_MS
+}
+
+/** The live OI to show for a contract, from the page's ticks by symbol; null leaves the answer's. */
+function liveFigure(ticks, symbol, answeredAt, now) {
+  const t = ticks.get(String(symbol).toUpperCase())
+  if (!t || !(t.oi > 0) || t.at < answeredAt - ANSWER_SHARED_MS) return null
+  return lastTradedBeforeToday(t.traded, now) ? null : t.oi
 }
 
 /**
@@ -490,20 +591,18 @@ async function fetchNearestExpiries(exchange, underlying, count) {
  *   the polled number;
  * - a 0 tick is unknown (some adapters send 0 for "not in this packet"), never
  *   an emptied contract;
- * - a tick older than `maxAgeMs` is no longer live, so a feed that goes quiet
- *   falls back to the polled number instead of freezing on its last value;
+ * - a tick from before the answer (`answeredAt`, epoch ms) gives way to it, and
+ *   one from after it stands until the next answer, however quiet the contract
+ *   then is: dropped for its age, the bar went back to an older figure;
+ * - a contract that has not traded today keeps the polled number, its close;
  * - the change is the sum over contracts with a known anchor (`base`) of
- *   `oi - base`, exactly as the server builds it.
+ *   `oi - base`, exactly as the server builds it. With no anchor at all it
+ *   stays as polled.
  *
- * `liveOi` maps an uppercased symbol to `{ oi, at }` (epoch ms).
+ * `liveOi` maps an uppercased symbol to `{ oi, at, traded }` (epoch ms).
  */
-export function overlayLiveOi(chain, liveOi, now = Date.now(), maxAgeMs = Number.POSITIVE_INFINITY) {
+export function overlayLiveOi(chain, liveOi, answeredAt = 0, now = Date.now()) {
   let live = 0
-  const tickFor = (symbol) => {
-    const t = liveOi.get(String(symbol).toUpperCase())
-    if (!t || !(t.oi > 0) || now - t.at > maxAgeMs) return null
-    return t.oi
-  }
   const next = chain.map((row) => {
     const out = { ...row }
     for (const side of ['ce', 'pe']) {
@@ -513,7 +612,7 @@ export function overlayLiveOi(chain, liveOi, now = Date.now(), maxAgeMs = Number
       let change = 0
       let sawLive = false
       for (const leg of legs) {
-        const tick = tickFor(leg.symbol)
+        const tick = liveFigure(liveOi, leg.symbol, answeredAt, now)
         const oi = tick ?? (Number(leg.oi) || 0)
         total += oi
         if (tick !== null) {
@@ -524,7 +623,7 @@ export function overlayLiveOi(chain, liveOi, now = Date.now(), maxAgeMs = Number
       }
       if (!sawLive) continue
       out[`${side}_oi`] = total
-      out[`${side}_oi_change`] = change
+      if (legs.some((leg) => leg.base != null)) out[`${side}_oi_change`] = change
     }
     return out
   })
@@ -542,7 +641,7 @@ export function overlayLiveOi(chain, liveOi, now = Date.now(), maxAgeMs = Number
  * refresh beat. Bounded: a handful of selections, oldest dropped first.
  */
 const lastAnswers = new Map()
-const LAST_ANSWERS_MAX = 8
+const LAST_ANSWERS_MAX = 16 // each answer is held under its settings and under what was asked
 
 function rememberAnswer(key, answer) {
   lastAnswers.delete(key)
@@ -568,7 +667,7 @@ const RIGHT_EDGE = (globalThis.__oaRightEdge ??= new WeakMap())
 // Keyed by the pane, not the canvas: a pane paints its 'bottom' and 'top'
 // primitives on two stacked canvases with one parent, so keyed by canvas the
 // heatmap and the OI bars never saw each other's hold (23-Nov-2026: today's
-// candles sat under the streaks and the status line ran into them).
+// candles sat under the streaks and this study's text ran into them).
 function edgeKey(canvas) {
   const el = canvas && canvas.canvas
   const pane = el && typeof el === 'object' ? el.parentElement : null
@@ -584,6 +683,15 @@ export function holdRightEdge(canvas, owner, widthFor) {
 
 export function releaseRightEdge(canvas, owner) {
   RIGHT_EDGE.get(edgeKey(canvas))?.delete(owner)
+}
+
+// The label columns other studies keep beside those strips, such as Option Levels' strikes
+// (see writer_flow_live.js).
+const RIGHT_LABELS = (globalThis.__oaRightLabels ??= new WeakMap())
+
+function rightLabelsHeld(canvas) {
+  const holders = RIGHT_LABELS.get(edgeKey(canvas)) ?? new Map()
+  return Math.max(0, ...[...holders.values()].map((held) => held.width))
 }
 
 // Keep the latest candle clear of the right-edge strips (see writer_flow_live.js).
@@ -633,6 +741,42 @@ const BLINK_MS = 2400
 const FRESH_MIN_PX = 4
 // Amounts are written beside the largest few only; one on every strike reads as none.
 const FRESH_LABELS = 6
+const FRESH_LABEL_PX = 14
+// They are the largest among the strikes this near the money, not among those on
+// screen: two charts of one underlying at different zooms then name the same ones.
+const NEAR_STRIKES = 5
+
+/** The strikes at the money and up to `each` either side; empty when ATM is unknown. */
+export function strikesNearMoney(chain, atm, each = NEAR_STRIKES) {
+  if (atm == null || !Number.isFinite(Number(atm))) return new Set()
+  const strikes = (chain ?? []).map((r) => Number(r.strike)).filter(Number.isFinite).sort((a, b) => a - b)
+  let at = 0
+  strikes.forEach((k, i) => {
+    if (Math.abs(k - atm) < Math.abs(strikes[at] - atm)) at = i
+  })
+  return new Set(strikes.slice(Math.max(0, at - each), at + each + 1))
+}
+
+/**
+ * One beat for every OI Profile on the page. Changes are added up from when they
+ * are first seen, so charts looking at different moments would split one burst
+ * differently and show two amounts for the same strike.
+ */
+const LIVE_BEAT_MS = 2000
+const beatListeners = new Set()
+let beatTimer = null
+function onLiveBeat(listener) {
+  if (beatListeners.size === 0) {
+    beatTimer = setInterval(() => {
+      const now = Date.now()
+      for (const each of [...beatListeners]) each(now)
+    }, LIVE_BEAT_MS)
+  }
+  beatListeners.add(listener)
+  return () => {
+    if (beatListeners.delete(listener) && beatListeners.size === 0) clearInterval(beatTimer)
+  }
+}
 
 /**
  * Which bars changed since the last look, kept in `book`.
@@ -684,6 +828,51 @@ export function changeMotion(change, now, still = false) {
   const t = Math.min(1, Math.max(0, age) / SLIDE_MS)
   // Three slow blinks: enough to catch the eye, well under what can hurt it.
   return { slid: 1 - (1 - t) ** 3, blink: Math.abs(Math.sin((Math.PI * age) / (BLINK_MS / 3))) }
+}
+
+/**
+ * Live open interest, one store for every OI Profile on the page. A large chain
+ * streams only the strikes around each chart's own screen; kept apart, a far
+ * strike was live on one chart and minutes old on the other. Each entry lives
+ * while some chart streams the contract.
+ */
+const liveOi = new Map()
+const liveHolders = new Map()
+const liveListeners = new Set()
+
+function holdLive(symbol) {
+  const key = String(symbol).toUpperCase()
+  liveHolders.set(key, (liveHolders.get(key) ?? 0) + 1)
+}
+
+function dropLive(symbol) {
+  const key = String(symbol).toUpperCase()
+  const left = (liveHolders.get(key) ?? 1) - 1
+  if (left > 0) {
+    liveHolders.set(key, left)
+    return
+  }
+  liveHolders.delete(key)
+  if (liveOi.delete(key)) for (const each of liveListeners) each(key, false)
+}
+
+function onLiveTick(tick) {
+  const oi = Number(tick?.data?.oi)
+  // A 0 is "not carried" on some brokers, so it must not replace the
+  // last good value; the next answer does that if the feed stops.
+  if (!(oi > 0)) return
+  // When OI last arrived, not when this tick did: the host merges
+  // ticks, so a price-only tick re-sends the old OI and must not keep
+  // it fresh. An older host without the stamp falls back to now.
+  const at = Number(tick.data.oi_updated_at) || Date.now()
+  const key = String(tick.symbol).toUpperCase()
+  const prev = liveOi.get(key)
+  const traded = Number(tick.data.last_trade_time) || undefined
+  // Kept although it is not shown, so the day's first trade is marked as a change.
+  liveOi.set(key, { oi, at, traded })
+  const firstTrade = lastTradedBeforeToday(prev?.traded) && !lastTradedBeforeToday(traded)
+  // The first tick of a contract only brings the polled number up to date.
+  if (prev?.oi !== oi || firstTrade) for (const each of liveListeners) each(key, prev !== undefined)
 }
 
 export default function ({ registerIndicator, nulls, subscribeQuotes }) {
@@ -752,7 +941,16 @@ export default function ({ registerIndicator, nulls, subscribeQuotes }) {
       { key: 'highlight', type: 'boolean', label: 'Highlight Changes', default: true, group: 'Changes',
         tooltip: 'When open interest changes, the bar slides and blinks. Solid blue is what was added, hollow blue what was closed.' },
       { key: 'highlightSeconds', type: 'number', label: 'Keep Highlight For (seconds)', default: 30, min: 5, max: 300, step: 5, group: 'Changes' },
-      { key: 'statusLine', type: 'boolean', label: 'Status Line (last update, problems)', default: true, group: 'Display' },
+      // Saved charts hold the switch under the name it had when this was one line of text.
+      { key: 'statusLine', type: 'boolean', label: 'Information Table', default: true, group: 'Table',
+        tooltip: 'Put/call ratio, the change since yesterday, support, resistance, max pain, the biggest change, and when the bars were last refreshed.' },
+      {
+        key: 'tablePosition', type: 'select', label: 'Table Position', default: 'top-left', group: 'Table',
+        tooltip: "Right places sit beside the bars, and top ones under the chart's own text.",
+        options: ['Top', 'Middle', 'Bottom'].flatMap((row) =>
+          ['Left', 'Center', 'Right'].map((side) => ({ label: `${row} ${side}`, value: `${row}-${side}`.toLowerCase() }))
+        ),
+      },
     ],
 
     // Required by the contract (at least one plot); the real drawing is the
@@ -788,7 +986,7 @@ export default function ({ registerIndicator, nulls, subscribeQuotes }) {
         // fetched, so the change columns are incomplete and the next beat
         // should come soon rather than in three minutes.
         changePending: false,
-        // What the status line says. `updatedAt` is when the last chain landed;
+        // What the table says. `updatedAt` is when the last chain landed;
         // `problem` is why the latest attempt did not, or null when it did.
         updatedAt: 0,
         problem: null,
@@ -798,10 +996,11 @@ export default function ({ registerIndicator, nulls, subscribeQuotes }) {
         // pain can be taken over that expiry alone; null for a single expiry.
         nearestPrefix: null,
         nearestExpiry: '',
+        expiryCount: 1, // how many are added up, whatever "Expiries To Combine" says
         optionsExchange: '',
         atmStrike: null,
         walls: { support: null, resistance: null },
-        // The largest change of the last refresh that had one, for the status line.
+        // The largest change of the last refresh that had one, for the table.
         lastChange: null,
       }
 
@@ -834,13 +1033,13 @@ export default function ({ registerIndicator, nulls, subscribeQuotes }) {
         }
         frame = requestAnimationFrame(step)
       }
-      const look = (fromServer) => {
+      const look = (fromServer, now) => {
         // Nobody sees a hidden tab: the change is shown when the trader is back.
         if (document.hidden || !state.chain) return
-        const found = noteChanges(changes, state.chain, fromServer ? null : newsFrom, Date.now(), holdMs())
+        const found = noteChanges(changes, state.chain, fromServer ? null : newsFrom, now, holdMs())
         newsFrom = new Set()
         if (!found.length || ctx.settings().highlight === false) return
-        state.lastChange = { ...found[0], at: Date.now() }
+        state.lastChange = { ...found[0], at: now }
         animate()
         if (highlightTimer) clearTimeout(highlightTimer)
         highlightTimer = setTimeout(() => repaint?.(), holdMs() + 50)
@@ -945,120 +1144,129 @@ export default function ({ registerIndicator, nulls, subscribeQuotes }) {
       // feed streams the legs around these rather than the whole chain.
       let visibleRange = null
 
-      // One line, written for a trader: when the bars were last refreshed, or
-      // why they are not there. Every failure used to be silent, so a profile
-      // that could not load looked the same as one with nothing to show.
-      const statusText = (settings = {}) => {
+      // What the table says, written for a trader and most important first: a short pane drops
+      // the end. Rows are { label, value, color }, or { note } for a sentence. Every failure
+      // used to be silent, so a profile that could not load looked the same as one with
+      // nothing to show.
+      const tableRows = (settings, scheme) => {
         const p = state.problem
-        const hasChain = Array.isArray(state.chain) && state.chain.length > 0
-        const updated = state.updatedAt
-          ? `Updated ${clockTime(state.updatedAt, ctx.timezone?.())}`
-          : ''
+        const chain = Array.isArray(state.chain) ? state.chain : []
+        const rows = [{ label: 'OI Profile', value: state.updatedAt ? `Updated ${clockTime(state.updatedAt, ctx.timezone?.())}` : '' }]
+        const note = (text) => rows.push({ note: text })
         if (p?.kind === 'no-expiries') {
-          return `OI Profile: no option expiries found for ${p.underlying}. Check the Underlying and Exchange settings.`
+          note(`No option expiries found for ${p.underlying}. Check the Underlying and Exchange settings.`)
+          return rows
         }
         if (p?.kind === 'failed') {
-          return hasChain
-            ? `OI Profile: ${updated}. The last refresh failed; retrying.`
-            : `OI Profile: could not load ${p.underlying}; retrying.`
+          note(chain.length ? 'The last refresh failed; retrying.' : `Could not load ${p.underlying}; retrying.`)
         }
-        if (!hasChain) return state.loadingFor ? `OI Profile: loading ${state.loadingFor}` : ''
-        let text = `OI Profile: ${updated}`
+        if (!chain.length) {
+          if (p) return rows
+          if (!state.loadingFor) return []
+          note(`Loading ${state.loadingFor}`)
+          return rows
+        }
         // A saved Expiry Used that has stopped trading: say what stands in.
         const swap = state.droppedPicks
-        if (swap) text += ` | Expiry Used ${swap.dropped.join(', ')} no longer trades; showing ${swap.shown}`
+        if (swap) note(`Expiry Used ${swap.dropped.join(', ')} no longer trades; showing ${swap.shown}`)
         // Change mode with no change columns yet shows totals for now; say so
         // rather than let them pass for the change.
-        if (state.mode !== 'oi' && (state.changePending || !state.hasChange)) {
-          text += ', change still loading'
-        }
-        if (!state.marketOpen) text += ' (market closed)'
-        // Put/call ratio over every strike fetched (Strikes Around ATM either
-        // side), the one number most readers look for first.
-        let ce = 0
-        let pe = 0
-        for (const r of state.chain) {
-          ce += Number(r.ce_oi) || 0
-          pe += Number(r.pe_oi) || 0
-        }
-        // Named with its window: option analytics screens commonly cover ATM
-        // +-10 by default and this one Strikes Around ATM (25 by default), so
-        // the two read 1.22 and 1.34 on the same NIFTY chain and both are
-        // right. Over the same strikes they agreed exactly.
-        if (ce > 0) {
-          const window = Math.max(1, Math.floor(Number(settings.strikes) || 25))
-          // Combined expiries are summed into one ratio: say so, as max pain does.
-          const blend = state.nearestPrefix ? `, ${Math.max(1, Math.floor(Number(settings.expiries) || 1))} expiries` : ''
-          text += ` | PCR ${(pe / ce).toFixed(2)} (ATM ±${window}${blend})`
-        }
+        if (state.mode !== 'oi' && (state.changePending || !state.hasChange)) note('Change still loading')
+        if (!state.marketOpen) note('Market closed')
+        // Put/call ratio over every strike fetched, the one number most readers look for first.
+        const total = (key) => chain.reduce((sum, r) => sum + (Number(r[key]) || 0), 0)
+        const ce = total('ce_oi')
+        if (ce > 0) rows.push({ label: 'PCR', value: (total('pe_oi') / ce).toFixed(2) })
         // The session's build-up: what was added since the session before it,
         // calls against puts, named by that session (changeLabel). Only once
         // the change is in; a part-loaded change would read as a direction it
         // is not.
-        if (state.hasChange && !state.changePending) {
-          const sum = changeSummary(state.chain)
-          if (sum && (sum.ce || sum.pe)) {
-            const fmt = (v) => `${v > 0 ? '+' : ''}${formatLakh(v)}`
-            text += ` | ${changeLabel(state.changeSession)} calls ${fmt(sum.ce)}, puts ${fmt(sum.pe)}`
-            if (sum.ratio != null) text += ` (change PCR ${sum.ratio.toFixed(2)})`
-          }
+        const signed = (v) => `${v > 0 ? '+' : ''}${formatLakh(v)}`
+        const sum = state.hasChange && !state.changePending ? changeSummary(chain) : null
+        if (sum && (sum.ce || sum.pe)) {
+          const day = changeLabel(state.changeSession)
+          rows.push({ label: `${day} calls`, value: signed(sum.ce), color: scheme.ce })
+          rows.push({ label: `${day} puts`, value: signed(sum.pe), color: scheme.pe })
+          if (sum.ratio != null) rows.push({ label: 'Change PCR', value: sum.ratio.toFixed(2) })
+        }
+        const { support, resistance } = state.walls
+        if (settings.walls !== false && (support != null || resistance != null)) {
+          rows.push({ label: 'Support', value: String(support ?? '-'), color: scheme.pe })
+          rows.push({ label: 'Resistance', value: String(resistance ?? '-'), color: scheme.ce })
+        }
+        // In words as well as the marker: the marker sits on its strike's row, which is often
+        // above or below the visible prices (M&M at 2830 with max pain at 2900 drew nothing at
+        // all), and then nothing on screen said where it was.
+        if (settings.maxPain !== false && state.maxPain != null) {
+          const which = state.nearestPrefix ? ` (${state.nearestExpiry})` : ''
+          rows.push({ label: 'Max Pain', value: `${state.maxPain}${which}`, color: MAX_PAIN_COLOR })
         }
         const last = state.lastChange
         if (last && settings.highlight !== false) {
-          text += ` | Biggest change ${clockTime(last.at, ctx.timezone?.())}: ${last.strike} ${last.side === 'ce' ? 'Call' : 'Put'} ${last.by > 0 ? '+' : ''}${formatLakh(last.by)}`
+          rows.push({ label: 'Biggest change', value: clockTime(last.at, ctx.timezone?.()) })
+          rows.push({ label: `${last.strike} ${last.side === 'ce' ? 'Call' : 'Put'}`, value: signed(last.by), color: FRESH_COLOR })
         }
-        if (settings.walls !== false && (state.walls.support != null || state.walls.resistance != null)) {
-          // Named with its window, as the ratio is: Writer Trend reads the
-          // recorder's narrower window and can name a nearer resistance
-          // (BANKNIFTY on 4-Nov-2026: 58000 here, 57000 there, both right).
-          const wallWindow = Math.max(1, Math.floor(Number(settings.strikes) || 25))
-          text += ` | S ${state.walls.support ?? '-'} R ${state.walls.resistance ?? '-'} (ATM ±${wallWindow})`
-        }
-        // Max pain in words as well as the marker: the marker sits on its
-        // strike's row, which is often above or below the visible prices
-        // (M&M at 2830 with max pain at 2900 drew nothing at all), and then
-        // nothing on screen said where it was.
-        if (settings.maxPain !== false && state.maxPain != null) {
-          text += ` | Max Pain ${state.maxPain}`
-          if (state.nearestPrefix) text += ` (${state.nearestExpiry})`
-        }
-        return text
+        // What the figures above cover. Option analytics screens commonly cover ATM +-10 and
+        // this one Strikes Around ATM (25 by default), so the two read 1.22 and 1.34 on the
+        // same NIFTY chain and both are right; Writer Trend's narrower window can name a
+        // nearer resistance. Combined expiries are summed into one ratio.
+        rows.push({ label: 'Strikes', value: `ATM ±${Math.max(1, Math.floor(Number(settings.strikes) || 25))}` })
+        if (state.nearestPrefix) rows.push({ label: 'Expiries', value: String(state.expiryCount) })
+        return rows
       }
 
-      const drawStatus = (canvasCtx, rc, dpr, settings) => {
-        const text = statusText(settings)
-        if (!text) return
-        const fontPx = 10
+      /** Draws the table `room` clear of the bars. Returns its box, or null when there is nothing to say. */
+      const drawTable = (canvasCtx, rc, dpr, settings, room) => {
+        const scheme = COLOR_SCHEMES[settings.colors] ?? COLOR_SCHEMES['calls-red']
+        const rows = tableRows(settings, scheme)
+        if (!rows.length) return null
+        const font = (bold) => `${bold ? 'bold ' : ''}${10 * dpr}px ui-sans-serif, system-ui, sans-serif`
         canvasCtx.save()
-        canvasCtx.font = `${fontPx * dpr}px ui-sans-serif, system-ui, sans-serif`
-        canvasCtx.textBaseline = 'top'
-        const w = canvasCtx.measureText(text).width / dpr
-        const pad = 4
-        // Left of the bar column, not over it: at the top right it hid the
-        // bars of whichever strike sat near the top of the pane. Seen on the
-        // live chart, not in a test. A pane too narrow for both gives the
-        // line its left edge.
-        // And left of anything else holding the edge: Writer Flow's streak
-        // column sits left of the bars, and the line printed over its labels
-        // ("Call buy 14m" was unreadable at 1366 px, 23-Nov-2026).
-        const barColumn = Math.max(
-          columnWidths(rc, settings, state.valueMode).total,
-          rightEdgeHeld(canvasCtx, rc, edgeOwner)
-        )
-        const x = Math.max(4, rc.plotWidth - barColumn - w - pad * 2 - 10)
-        // The second row, under the chart's own legend: on the first, a Both
-        // view pushed the line far enough left to print over the symbol's
-        // OHLC values (seen on NIFTY futures in a 1440px window).
-        const y = STATUS_TOP_PX
-        canvasCtx.globalAlpha = 0.85
-        canvasCtx.fillStyle = TOOLTIP_BG
-        canvasCtx.beginPath()
-        canvasCtx.roundRect(x * dpr, y * dpr, (w + pad * 2) * dpr, (fontPx + pad * 2) * dpr, 4 * dpr)
-        canvasCtx.fill()
+        canvasCtx.font = font(true)
+        const measure = (text) => canvasCtx.measureText(text).width / dpr
+        const inner = Math.ceil(Math.max(TABLE_MIN_PX, ...rows.map((r) => (r.note ? 0 : measure(r.label) + 14 + measure(r.value)))))
+        const lines = rows.flatMap((r) => (r.note ? wrapped(r.note, inner, measure).map((note, k) => ({ note, more: k > 0 })) : [r]))
+        // Left of the bars, not over them, and left of whatever else is pinned to the edge:
+        // Writer Flow's streaks ("Call buy 14m" was unreadable under this at 1366 px,
+        // 23-Nov-2026) and Option Levels' strikes.
+        const bars = columnWidths(rc, settings, state.valueMode).total + room
+        const pinned = rightEdgeHeld(canvasCtx, rc) + rightLabelsHeld(canvasCtx) + EDGE_GAP_PX
+        const box = tableSpot(settings.tablePosition, inner + TABLE_PAD_PX * 2, lines.length, {
+          width: rc.plotWidth,
+          height: rc.plotHeight,
+          right: rc.plotWidth - Math.max(bars, pinned),
+          legendBottom: primitive.legendBottom?.() ?? LEGEND_BOTTOM_PX,
+        })
         canvasCtx.globalAlpha = 1
-        canvasCtx.fillStyle = state.problem ? MAX_PAIN_COLOR : TOOLTIP_FG
-        canvasCtx.fillText(text, (x + pad) * dpr, (y + pad) * dpr)
+        canvasCtx.fillStyle = TABLE_BG
+        canvasCtx.beginPath()
+        canvasCtx.roundRect(box.x * dpr, box.y * dpr, box.w * dpr, box.h * dpr, 4 * dpr)
+        canvasCtx.fill()
+        canvasCtx.textBaseline = 'middle'
+        const left = box.x + TABLE_PAD_PX
+        const right = box.x + box.w - TABLE_PAD_PX
+        lines.slice(0, box.shown).forEach((r, i) => {
+          const top = box.y + TABLE_PAD_PX / 2 + i * TABLE_ROW_PX
+          if (i > 0 && !r.more) {
+            canvasCtx.fillStyle = TABLE_RULE
+            canvasCtx.fillRect(left * dpr, top * dpr, (right - left) * dpr, Math.max(1, dpr / 2))
+          }
+          const middle = (top + TABLE_ROW_PX / 2 + 0.5) * dpr
+          if (r.note) {
+            canvasCtx.font = font(false)
+            canvasCtx.fillStyle = MAX_PAIN_COLOR
+            canvasCtx.fillText(r.note, left * dpr, middle)
+            return
+          }
+          canvasCtx.font = font(i === 0)
+          canvasCtx.fillStyle = i === 0 ? TOOLTIP_FG : TABLE_LABEL
+          canvasCtx.fillText(r.label, left * dpr, middle)
+          canvasCtx.font = font(i > 0)
+          canvasCtx.fillStyle = r.color ?? TOOLTIP_FG
+          canvasCtx.fillText(r.value, (right - measure(r.value)) * dpr, middle)
+        })
         canvasCtx.restore()
+        return box
       }
 
       // This instance's hold on the pane's right edge (holdRightEdge).
@@ -1119,15 +1327,16 @@ export default function ({ registerIndicator, nulls, subscribeQuotes }) {
           // instead of waiting for the next poll.
           const settings = ctx.settings()
 
+          const geom = layout(rc, settings)
+          // On rows too thin to hold two amounts a call's and a put's share a line.
+          const amounts = settings.highlight === false ? 0 : geom && geom.halfPx < FRESH_LABEL_PX / 2 ? 2 : 1
           // Painted before the early return below: an empty profile is exactly
           // when the reader most needs to be told why.
-          if (settings.statusLine !== false) drawStatus(canvasCtx, rc, dpr, settings)
+          const table = settings.statusLine === false ? null : drawTable(canvasCtx, rc, dpr, settings, amounts * AMOUNT_ROOM_PX || EDGE_GAP_PX)
 
           const chain = state.chain
-          if (!Array.isArray(chain) || chain.length === 0) return
-          const scheme = COLOR_SCHEMES[settings.colors] ?? COLOR_SCHEMES['calls-red']
-          const geom = layout(rc, settings)
           if (!geom) return
+          const scheme = COLOR_SCHEMES[settings.colors] ?? COLOR_SCHEMES['calls-red']
           const { rows, halfPx, columns, rightEdge, left } = geom
           let lo = Infinity
           let hi = -Infinity
@@ -1192,8 +1401,15 @@ export default function ({ registerIndicator, nulls, subscribeQuotes }) {
                   canvasCtx.lineWidth = Math.max(1, 1.5 * dpr)
                   canvasCtx.strokeRect(x * dpr, top * dpr, w * dpr, h * dpr)
                 }
-                // Once a strike: beside the outer column, so it never covers the inner one.
-                if (col === columns[0]) freshLabels.push({ by, x, y: top + h / 2 })
+                // Once a strike: beside the outer column, so it never covers the inner one. The
+                // call's amount sits over the strike and the put's under it, so the two share a
+                // line only on rows too thin to hold them.
+                if (col === columns[0]) {
+                  const middle = top + h / 2
+                  const half = halfPx < FRESH_LABEL_PX / 2 ? 0 : FRESH_LABEL_PX / 2
+                  const y = side === 'ce' ? Math.min(middle, r.y - half) : Math.max(middle, r.y + half)
+                  freshLabels.push({ by, x, y, strike: r.strike, side })
+                }
                 canvasCtx.globalAlpha = barAlpha
               }
             }
@@ -1239,9 +1455,21 @@ export default function ({ registerIndicator, nulls, subscribeQuotes }) {
             }
           }
 
-          // The levels this pane shows, and where their names go.
           const bold = `bold ${10 * dpr}px ui-sans-serif, system-ui, sans-serif`
           const plain = `${10 * dpr}px ui-sans-serif, system-ui, sans-serif`
+          const strikeYs = rows.map((r) => r.y)
+
+          // Two columns on two scales need naming, or a short change bar
+          // reads as a small open interest.
+          canvasCtx.font = plain
+          const captions = !both ? [] : columns.map((col) => {
+            const text = col.kind === 'oi' ? 'Open Interest' : 'Change in OI'
+            const w = canvasCtx.measureText(text).width / dpr + 8
+            return { text, x: col.right - col.width / 2 - w / 2, y: captionTop(strikeYs, halfPx, rc.plotHeight), w, h: CAPTION_PX }
+          })
+          const drawn = table ? [table, ...captions] : captions
+
+          // The levels this pane shows, and where their names go.
           const levels = [
             ...(settings.walls === false ? [] : [
               { strike: state.walls.support, name: 'Support', color: scheme.pe, font: bold, above: false },
@@ -1259,52 +1487,69 @@ export default function ({ registerIndicator, nulls, subscribeQuotes }) {
             canvasCtx.font = l.font
             return [{ ...l, y: row.y, text, w: canvasCtx.measureText(text).width / dpr + 4 }]
           })
-          const levelBoxes = placeLabels(levels, left, rightEdge)
+          const levelBoxes = placeLabels(levels, {
+            left,
+            right: rightEdge,
+            height: rc.plotHeight,
+            half: halfPx,
+            rows: strikeYs,
+            taken: drawn,
+            beside: table ? null : Math.min(left, rc.plotWidth - rightEdgeHeld(canvasCtx, rc, edgeOwner)),
+          })
 
-          // The amounts, largest first; one that would print over another is left out.
+          // The amounts of the largest changes near the money. Scrolled to where
+          // none of those strikes are, the largest on screen instead.
           if (freshLabels.length) {
-            freshLabels.sort((a, b) => Math.abs(b.by) - Math.abs(a.by))
+            const near = strikesNearMoney(chain, state.atmStrike)
+            const largest = []
+            for (const r of chain) {
+              if (!near.has(Number(r.strike))) continue
+              for (const side of ['ce', 'pe']) {
+                const change = changeOf(Number(r.strike), side, now)
+                if (change) largest.push({ id: `${r.strike}|${side}`, by: Math.abs(change.value - change.from) })
+              }
+            }
+            largest.sort((a, b) => b.by - a.by)
+            const named = new Set(largest.slice(0, FRESH_LABELS).map((l) => l.id))
+            const shown = rows.some((r) => near.has(r.strike))
+              ? freshLabels.filter((l) => named.has(`${l.strike}|${l.side}`))
+              : freshLabels
+            shown.sort((a, b) => Math.abs(b.by) - Math.abs(a.by))
             canvasCtx.globalAlpha = 1
             canvasCtx.font = `bold ${10 * dpr}px ui-sans-serif, system-ui, sans-serif`
             canvasCtx.textBaseline = 'middle'
-            const drawn = []
-            for (const l of freshLabels) {
-              if (drawn.length >= FRESH_LABELS) break
-              if (drawn.some((y) => Math.abs(y - l.y) < 13)) continue
-              drawn.push(l.y)
-              const text = `${l.by > 0 ? '+' : ''}${formatLakh(l.by)}`
+            // On thin rows an amount steps left of one already there instead of
+            // being dropped; C and P say whose it is once two share a line.
+            const taken = [...drawn, ...levelBoxes.filter(Boolean)]
+            for (const l of shown.slice(0, FRESH_LABELS)) {
+              const text = `${l.side === 'ce' ? 'C' : 'P'} ${l.by > 0 ? '+' : ''}${formatLakh(l.by)}`
               const w = canvasCtx.measureText(text).width / dpr + 8
-              const { x } = clearOf({ x: l.x - w - 4, y: l.y - 7, w, h: 14 }, levelBoxes)
+              const box = { x: l.x - w - 4, y: l.y - FRESH_LABEL_PX / 2, w, h: FRESH_LABEL_PX }
+              // A pane too narrow to hold it left of the table has it over the table's edge.
+              const at = [clearOf(box, taken), clearOf(box, taken.filter((t) => t !== table))].find((b) => b.x >= 0)
+              if (!at) continue
+              taken.push(at)
+              const { x } = at
               canvasCtx.fillStyle = FRESH_COLOR
               canvasCtx.beginPath()
-              canvasCtx.roundRect(x * dpr, (l.y - 7) * dpr, w * dpr, 14 * dpr, 3 * dpr)
+              canvasCtx.roundRect(x * dpr, box.y * dpr, w * dpr, box.h * dpr, 3 * dpr)
               canvasCtx.fill()
               canvasCtx.fillStyle = TOOLTIP_FG
               canvasCtx.fillText(text, (x + 4) * dpr, l.y * dpr)
             }
           }
 
-          // Two columns on two scales need naming, or a short change bar
-          // reads as a small open interest. Sits at the foot of the pane,
-          // clear of the status line at the top.
-          if (both) {
+          canvasCtx.font = plain
+          canvasCtx.textBaseline = 'middle'
+          for (const { text, x, y, w, h } of captions) {
+            canvasCtx.globalAlpha = 0.85
+            canvasCtx.fillStyle = TOOLTIP_BG
+            canvasCtx.beginPath()
+            canvasCtx.roundRect(x * dpr, y * dpr, w * dpr, h * dpr, 4 * dpr)
+            canvasCtx.fill()
             canvasCtx.globalAlpha = 1
-            canvasCtx.font = `${10 * dpr}px ui-sans-serif, system-ui, sans-serif`
-            canvasCtx.textBaseline = 'bottom'
-            for (const col of columns) {
-              const label = col.kind === 'oi' ? 'Open Interest' : 'Change in OI'
-              const w = canvasCtx.measureText(label).width / dpr
-              const x = col.right - col.width / 2 - w / 2
-              const y = rc.plotHeight - 6
-              canvasCtx.globalAlpha = 0.85
-              canvasCtx.fillStyle = TOOLTIP_BG
-              canvasCtx.beginPath()
-              canvasCtx.roundRect((x - 4) * dpr, (y - 14) * dpr, (w + 8) * dpr, 16 * dpr, 4 * dpr)
-              canvasCtx.fill()
-              canvasCtx.globalAlpha = 1
-              canvasCtx.fillStyle = TOOLTIP_FG
-              canvasCtx.fillText(label, x * dpr, (y - 1) * dpr)
-            }
+            canvasCtx.fillStyle = TOOLTIP_FG
+            canvasCtx.fillText(text, (x + 4) * dpr, (y + h / 2 + 0.5) * dpr)
           }
 
           // Support and resistance in the colours of the side holding them, and
@@ -1323,6 +1568,7 @@ export default function ({ registerIndicator, nulls, subscribeQuotes }) {
           }
           canvasCtx.setLineDash([])
           levels.forEach((l, i) => {
+            if (!levelBoxes[i]) return
             canvasCtx.font = l.font
             canvasCtx.fillStyle = l.color
             labelOnBacking(canvasCtx, l.text, levelBoxes[i].x + 2, levelBoxes[i].y, dpr)
@@ -1525,22 +1771,22 @@ export default function ({ registerIndicator, nulls, subscribeQuotes }) {
         const key = `${auto ? 'AUTO' : preferred}|${underlying}|${count}`
         const fresh = Date.now() - expiryCachedAt < EXPIRY_CACHE_MS
         if (key !== expiryCacheKey || expiryCache.expiries.length === 0 || !fresh) {
-          let answer = {
-            exchange: preferred,
-            expiries: await fetchNearestExpiries(preferred, underlying, count),
-          }
-          // Auto's first guess is only a guess: CRUDEOIL has no options on NFO
-          // and used to draw nothing at all. One cheap symbol-database lookup
-          // per exchange, and only when the guess came back empty.
-          if (answer.expiries.length === 0 && auto) {
-            for (const exchange of FNO_EXCHANGES) {
-              if (exchange === preferred) continue
+          let answer = { exchange: preferred, expiries: [] }
+          try {
+            // Auto's first guess is only a guess: CRUDEOIL has no options on NFO
+            // and used to draw nothing at all. One cheap symbol-database lookup
+            // per exchange, and only when the guess came back empty.
+            for (const exchange of [preferred, ...FNO_EXCHANGES.filter((e) => auto && e !== preferred)]) {
               const expiries = await fetchNearestExpiries(exchange, underlying, count)
               if (expiries.length > 0) {
                 answer = { exchange, expiries }
                 break
               }
             }
+          } catch (error) {
+            // A failed lookup is not "no expiries": the list in hand still
+            // stands, and with none the load has failed.
+            if (key !== expiryCacheKey || expiryCache.expiries.length === 0) throw error
           }
           if (answer.expiries.length > 0) foundOn.set(underlying, answer.exchange)
           // An empty answer for the instrument already on screen is far more
@@ -1566,19 +1812,26 @@ export default function ({ registerIndicator, nulls, subscribeQuotes }) {
 
       // Everything derived from a chain is derived once, here, rather than on
       // every animation frame.
-      // `meta` is what the request was for: the nearest expiry's symbol prefix
-      // when several expiries are combined (for max pain), else null.
-      const applyChain = (body, valueMode, hasChange, meta = {}) => {
+      // `meta` is what the answer is for: the nearest expiry's symbol prefix
+      // when several expiries are combined (for max pain), else null. `at` is
+      // when it came, which decides the live ticks it gives way to.
+      const applyChain = (body, valueMode, hasChange, meta = {}, at = Date.now()) => {
         const chain = Array.isArray(body.oi_chain) ? body.oi_chain : null
         polledChain = chain
         state.valueMode = valueMode
         state.hasChange = hasChange
         state.marketOpen = body.market_open !== false
-        state.changeSession = typeof body.change_session === 'string' ? body.change_session : null
-        state.updatedAt = Date.now()
+        state.opensAt = Number(body.opens_at) || 0
+        const session = typeof body.change_session === 'string' ? body.change_session : null
+        // Overnight the exchange settles every figure, which is no change in the
+        // market: a new session's bars are not marked against the last one's.
+        if (session && state.changeSession && session !== state.changeSession) forgetChanges()
+        state.changeSession = session
+        state.updatedAt = at
         state.problem = null
         state.nearestPrefix = meta.prefix ?? null
         state.nearestExpiry = meta.expiry ?? ''
+        state.expiryCount = meta.count ?? 1
         state.optionsExchange = body.options_exchange ?? ''
         state.atmStrike = Number.isFinite(Number(body.atm_strike)) ? Number(body.atm_strike) : null
         state.beyond = Array.isArray(body.beyond_window?.rows) ? body.beyond_window.rows : null
@@ -1591,7 +1844,6 @@ export default function ({ registerIndicator, nulls, subscribeQuotes }) {
       // the page's one shared socket. A host without `subscribeQuotes`, or a
       // feed that never sends `oi`, leaves the polled numbers exactly as they were.
       let polledChain = null
-      const liveOi = new Map()
       let liveDirty = false
       // One subscription per streamed leg, symbol -> unsubscribe, so a change
       // in which legs are wanted adds and drops only the difference.
@@ -1601,28 +1853,19 @@ export default function ({ registerIndicator, nulls, subscribeQuotes }) {
       // At most this many legs stream at once. The broker feed is shared with
       // every chart and watchlist on the account (about 3,000 symbols per
       // broker), and the whole chain was up to 1,212 legs (50 strikes either
-      // side, six expiries). The legs streamed are the ones around the strikes
-      // on screen, which is where a live number can be seen at all.
+      // side, six expiries). A chain that fits streams whole, so its totals do
+      // not depend on the zoom (one expiry at 25 strikes either side is 102);
+      // otherwise the strikes near the money go first, then those on screen.
       const MAX_LIVE_LEGS = 160
       // Strikes beyond the visible edge still streamed, so a small pan does not
       // start with stale bars at the edge.
       const LIVE_MARGIN_STRIKES = 3
 
-      // The live OI of one leg if a fresh tick holds it, else its polled OI.
-      const legOi = (leg) => {
-        const t = liveOi.get(String(leg.symbol).toUpperCase())
-        if (t && t.oi > 0 && Date.now() - t.at <= beatSeconds() * 1000) return t.oi
-        return Number(leg.oi) || 0
-      }
-
-      const redraw = (fromServer = false) => {
+      const redraw = (fromServer = false, now = Date.now()) => {
         const chain = polledChain
-        // A tick older than one refresh beat no longer counts as live: when the
-        // next poll lands, a contract whose feed went quiet shows the poll.
-        state.chain =
-          chain && liveOi.size
-            ? overlayLiveOi(chain, liveOi, Date.now(), beatSeconds() * 1000).chain
-            : chain
+        // The live OI of one leg, as the bars show it, else its polled OI.
+        const legOi = (leg) => liveFigure(liveOi, leg.symbol, state.updatedAt, now) ?? (Number(leg.oi) || 0)
+        state.chain = chain && liveOi.size ? overlayLiveOi(chain, liveOi, state.updatedAt, now).chain : chain
         if (state.chain) {
           const nearest = chain ? nearestExpiryRows(chain, state.nearestPrefix, legOi) : null
           state.maxPain = maxPainStrike(withBeyond(nearest ?? state.chain, state.beyond))
@@ -1631,31 +1874,22 @@ export default function ({ registerIndicator, nulls, subscribeQuotes }) {
           state.maxPain = null
           state.walls = { support: null, resistance: null }
         }
-        look(fromServer)
+        look(fromServer, now)
         ctx.requestRecompute()
       }
 
-      const onTick = (tick) => {
-        const oi = Number(tick?.data?.oi)
-        // A 0 is "not carried" on some brokers, so it must not replace the
-        // last good value; that one ages out on its own if the feed stops.
-        if (!(oi > 0)) return
-        // When OI last arrived, not when this tick did: the host merges
-        // ticks, so a price-only tick re-sends the old OI and must not keep
-        // it fresh. An older host without the stamp falls back to now.
-        const at = Number(tick.data.oi_updated_at) || Date.now()
-        const key = String(tick.symbol).toUpperCase()
-        const prev = liveOi.get(key)
-        liveOi.set(key, { oi, at })
-        if (prev?.oi !== oi) liveDirty = true
-        // The first tick of a contract only brings the polled number up to date.
-        if (prev && prev.oi !== oi) newsFrom.add(key)
+      const onLiveOi = (key, isNews) => {
+        liveDirty = true
+        if (isNews) newsFrom.add(key)
       }
+      liveListeners.add(onLiveOi)
 
       const stopLive = () => {
-        for (const unsubscribe of liveSubs.values()) unsubscribe()
+        for (const [symbol, unsubscribe] of liveSubs) {
+          unsubscribe()
+          dropLive(symbol)
+        }
         liveSubs.clear()
-        liveOi.clear()
         liveExchange = ''
       }
 
@@ -1686,10 +1920,14 @@ export default function ({ registerIndicator, nulls, subscribeQuotes }) {
           .filter((r) => Number(r.strike) >= lo && Number(r.strike) <= hi)
           .sort((a, b) => Math.abs(Number(a.strike) - centre) - Math.abs(Number(b.strike) - centre))
         const wanted = new Set()
-        for (const row of near) {
-          for (const leg of [...(row.ce_legs ?? []), ...(row.pe_legs ?? [])]) {
+        const legsOf = (row) => [...(row.ce_legs ?? []), ...(row.pe_legs ?? [])].filter((leg) => leg?.symbol)
+        const all = rows.flatMap(legsOf)
+        if (all.length <= MAX_LIVE_LEGS) return new Set(all.map((leg) => leg.symbol))
+        const money = strikesNearMoney(rows, state.atmStrike)
+        for (const row of [...rows.filter((r) => money.has(Number(r.strike))), ...near]) {
+          for (const leg of legsOf(row)) {
             if (wanted.size >= MAX_LIVE_LEGS) return wanted
-            if (leg?.symbol) wanted.add(leg.symbol)
+            wanted.add(leg.symbol)
           }
         }
         return wanted
@@ -1712,25 +1950,51 @@ export default function ({ registerIndicator, nulls, subscribeQuotes }) {
           if (wanted.has(symbol)) continue
           unsubscribe()
           liveSubs.delete(symbol)
-          if (liveOi.delete(String(symbol).toUpperCase())) liveDirty = true
+          dropLive(symbol)
         }
         for (const symbol of wanted) {
           if (liveSubs.has(symbol)) continue
-          liveSubs.set(symbol, subscribeQuotes([{ symbol, exchange }], onTick))
+          holdLive(symbol)
+          // A function of its own: a feed that keeps its listeners in a Set would
+          // take two charts passing the same one for a single listener.
+          liveSubs.set(symbol, subscribeQuotes([{ symbol, exchange }], (tick) => onLiveTick(tick)))
         }
       }
 
       // Ticks arrive far faster than bars need repainting; fold them in on a
       // slow beat instead of recomputing on every one. The same beat follows
       // the visible strikes, so a pan or zoom streams what is now on screen.
-      const LIVE_REDRAW_MS = 2000
-      const liveTimer = setInterval(() => {
+      const stopBeat = onLiveBeat((now) => {
         if (cancelled) return
+        adoptNewerAnswer()
         if (liveSubs.size || polledChain) syncLive()
         if (!liveDirty) return
         liveDirty = false
-        redraw()
-      }, LIVE_REDRAW_MS)
+        redraw(false, now)
+      })
+
+      // Another chart has asked the server the same question since this one did
+      // (its settings may differ: an expired pick falls back to the nearest
+      // expiry). Take its answer, and wait a full beat from there: two charts
+      // then stand on one set of numbers, for half the requests.
+      let shownAnswer = null
+      const adoptNewerAnswer = () => {
+        const newest = shownAnswer && lastAnswers.get(shownAnswer.asked)
+        if (!newest || newest === shownAnswer || newest.at <= shownAnswer.at || inFlight) return
+        const settings = ctx.settings()
+        if (dataKey(settings, ctx.symbol?.()) !== watchedKey) return
+        const wantsChange = modeOf(settings) !== 'oi' || settings.outline !== false
+        if (wantsChange && !newest.hasChange) return
+        state.mode = modeOf(settings)
+        showAnswer(newest)
+        scheduleNext()
+      }
+      const showAnswer = (answer) => {
+        applyChain(answer.body, answer.hasChange ? state.mode : 'oi', answer.hasChange, answer.meta, answer.at)
+        state.changePending = answer.changePending
+        lastFetchAt = answer.at
+        shownAnswer = answer
+      }
 
       // `force` is for a settings change: the run already in flight is for
       // settings nobody is looking at any more, so it is abandoned rather than
@@ -1781,6 +2045,14 @@ export default function ({ registerIndicator, nulls, subscribeQuotes }) {
             return
           }
 
+          // What is asked once the expiries are worked out, for the other charts.
+          const asked = ['asked', underlying, exchange, expiries.join(','), settings.strikes ?? 25].join('|')
+          const keep = (answer) => {
+            shownAnswer = { ...answer, asked, meta: metaOf(answer.body), at: state.updatedAt }
+            rememberAnswer(requestKey, shownAnswer)
+            rememberAnswer(asked, shownAnswer)
+          }
+
           const request = async (includeChange) => {
             const res = await postProfileData({
               underlying,
@@ -1808,9 +2080,12 @@ export default function ({ registerIndicator, nulls, subscribeQuotes }) {
           const wantsChange = state.mode !== 'oi' || settings.outline !== false
 
           // Several expiries combined: max pain is taken over the nearest one's
-          // contracts alone, which share this symbol prefix (NIFTY22SEP26).
-          const meta =
-            expiries.length > 1 ? { prefix: `${underlying}${expiries[0]}`, expiry: expiries[0] } : {}
+          // contracts alone, which share this symbol prefix (NIFTY22SEP26). The
+          // answer names the expiries in it; one no longer listed is left out.
+          const metaOf = (body) => {
+            const shown = body.expiry_dates?.length ? body.expiry_dates : expiries
+            return shown.length > 1 ? { prefix: `${underlying}${shown[0]}`, expiry: shown[0], count: shown.length } : {}
+          }
 
           // Open interest comes back in well under a second. The change
           // columns need yesterday's close for every leg, which is one broker
@@ -1828,24 +2103,22 @@ export default function ({ registerIndicator, nulls, subscribeQuotes }) {
           if (!wantsChange || !state.hasChange) {
             const oiBody = await request(false)
             if (!oiBody) return
-            applyChain(oiBody, 'oi', false, meta)
+            applyChain(oiBody, 'oi', false, metaOf(oiBody))
             if (!wantsChange) {
-              rememberAnswer(requestKey, { body: oiBody, hasChange: false, changePending: false, meta, at: Date.now() })
+              keep({ body: oiBody, hasChange: false, changePending: false })
               return
             }
           }
 
           const changeBody = await request(true)
           if (!changeBody) return
-          applyChain(changeBody, state.mode, true, meta)
+          applyChain(changeBody, state.mode, true, metaOf(changeBody))
           // An underlying nobody has looked at today has no previous-session
           // OI cached for its legs. The backend fetches those in the
           // background rather than holding the request, so the change columns
           // arrive over the next few beats instead of all at once.
           state.changePending = changeBody.oi_change_pending === true
-          rememberAnswer(requestKey, {
-            body: changeBody, hasChange: true, changePending: state.changePending, meta, at: Date.now(),
-          })
+          keep({ body: changeBody, hasChange: true, changePending: state.changePending })
         } catch {
           // A failed poll is not worth tearing the indicator down for, but it
           // is worth saying: the bars on screen (if any) are now older than
@@ -1864,14 +2137,8 @@ export default function ({ registerIndicator, nulls, subscribeQuotes }) {
       // than the normal beat - the columns are visibly incomplete until then.
       const PENDING_BEAT_SECONDS = 15
 
-      const scheduleNext = (seconds) => {
-        if (cancelled) return
-        if (timer) clearTimeout(timer)
-        // Up to 10s of jitter, so every chart open on this underlying does not
-        // ask at the same instant.
-        const secs = seconds ?? (state.changePending ? PENDING_BEAT_SECONDS : beatSeconds())
-        timer = setTimeout(beat, secs * 1000 + Math.random() * 10000)
-      }
+      // A load that failed is tried again well before the normal beat.
+      const FAILED_BEAT_SECONDS = 30
 
       // A closed market cannot move, so the beat stretches rather than stops.
       // Stopping outright is a trap: `state.marketOpen` is only ever updated
@@ -1879,12 +2146,30 @@ export default function ({ registerIndicator, nulls, subscribeQuotes }) {
       // next session had started.
       const CLOSED_BEAT_SECONDS = 15 * 60
 
+      const nextSeconds = () => {
+        // The answer names today's open while it is ahead: waiting out a full
+        // stretch left yesterday's bars on screen for up to 15 minutes after it.
+        const opensIn = state.opensAt ? (state.opensAt - Date.now()) / 1000 : Infinity
+        const closedSeconds = Math.min(CLOSED_BEAT_SECONDS, Math.max(PENDING_BEAT_SECONDS, opensIn))
+        if (state.problem?.kind === 'failed') {
+          return Math.max(FAILED_BEAT_SECONDS, state.marketOpen ? 0 : closedSeconds)
+        }
+        if (state.changePending) return PENDING_BEAT_SECONDS
+        return state.marketOpen ? beatSeconds() : closedSeconds
+      }
+
+      const scheduleNext = (seconds = nextSeconds()) => {
+        if (cancelled) return
+        if (timer) clearTimeout(timer)
+        // Up to 10s of jitter, so every chart open on this underlying does not
+        // ask at the same instant.
+        timer = setTimeout(beat, seconds * 1000 + Math.random() * 10000)
+      }
+
       const beat = async () => {
         // Nothing on screen to update: skip the fetch and come back later.
         if (!document.hidden) await fetchChain()
-        // A pending anchor pass outranks the closed-market stretch only while
-        // the market is open; a closed market has nothing left to fill.
-        scheduleNext(state.marketOpen ? undefined : CLOSED_BEAT_SECONDS)
+        scheduleNext()
       }
 
       // The settings dialog gives no change event, so the watcher polls the
@@ -1936,6 +2221,7 @@ export default function ({ registerIndicator, nulls, subscribeQuotes }) {
         // the fast open-interest pass again.
         state.hasChange = false
         state.problem = null
+        shownAnswer = null
         state.updatedAt = 0
         ctx.requestRecompute()
         fetchChain(true).finally(() => scheduleNext())
@@ -1950,13 +2236,11 @@ export default function ({ registerIndicator, nulls, subscribeQuotes }) {
       const startWantsChange = modeOf(startSettings) !== 'oi' || startSettings.outline !== false
       if (held && heldAge < beatSeconds() * 1000) {
         state.mode = modeOf(startSettings)
-        applyChain(held.body, held.hasChange ? state.mode : 'oi', held.hasChange, held.meta)
-        state.updatedAt = held.at
-        state.changePending = held.changePending
-        lastFetchAt = held.at
+        showAnswer(held)
       }
       if (held && heldAge < beatSeconds() * 1000 && (held.hasChange || !startWantsChange) && !held.changePending) {
-        scheduleNext(Math.max(1, beatSeconds() - heldAge / 1000))
+        // Never past today's open, which can come before the rest of the beat.
+        scheduleNext(Math.max(1, Math.min(nextSeconds(), beatSeconds() - heldAge / 1000)))
       } else {
         fetchChain().finally(() => scheduleNext())
       }
@@ -1968,8 +2252,7 @@ export default function ({ registerIndicator, nulls, subscribeQuotes }) {
         if (document.hidden) return
         // Changes that came in while the tab was hidden are shown now.
         liveDirty = true
-        const since = state.marketOpen ? beatSeconds() * 1000 : CLOSED_BEAT_SECONDS * 1000
-        if (Date.now() - lastFetchAt < since) return
+        if (Date.now() - lastFetchAt < nextSeconds() * 1000) return
         fetchChain().finally(() => scheduleNext())
       }
       document.addEventListener('visibilitychange', onVisible)
@@ -1980,7 +2263,8 @@ export default function ({ registerIndicator, nulls, subscribeQuotes }) {
         if (highlightTimer) clearTimeout(highlightTimer)
         if (frame) cancelAnimationFrame(frame)
         clearInterval(watcher)
-        clearInterval(liveTimer)
+        stopBeat()
+        liveListeners.delete(onLiveOi)
         stopLive()
         document.removeEventListener('visibilitychange', onVisible)
         if (edgeCanvas) releaseRightEdge(edgeCanvas, edgeOwner)

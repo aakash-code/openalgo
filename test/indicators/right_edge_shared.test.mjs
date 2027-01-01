@@ -12,7 +12,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-const oi = await import(new URL('../../strategies/indicators/oi_profile_live.js', import.meta.url))
+const oi = await import(process.env.OI_PROFILE || new URL('../../strategies/indicators/oi_profile_live.js', import.meta.url))
 const wf = await import(new URL('../../strategies/indicators/writer_flow_live.js', import.meta.url))
 
 const PLOT = 800
@@ -88,7 +88,7 @@ function writerFlow() {
   return { primitives, stop }
 }
 
-async function oiProfile() {
+async function oiProfile(more) {
   globalThis.document = { hidden: false, addEventListener() {}, removeEventListener() {} }
   globalThis.fetch = async (url) => {
     if (String(url).includes('/search/api/expiries')) return ok({ expiries: ['19-OCT-26'] })
@@ -106,7 +106,7 @@ async function oiProfile() {
   oi.default({ registerIndicator: (d) => { descriptor = d }, nulls: (a) => a })
   let primitive
   const stop = descriptor.attach({
-    settings: () => ({ barWidth: 140, maxPain: false, strikes: 5, expiries: 1 }),
+    settings: () => ({ barWidth: 140, maxPain: false, strikes: 5, expiries: 1, ...more }),
     symbol: () => 'NIFTY',
     timezone: () => 'Asia/Kolkata',
     addPrimitive: (p) => { primitive = p },
@@ -114,11 +114,11 @@ async function oiProfile() {
     requestRecompute() {},
   })
   const until = Date.now() + 3000
-  // Until the chain has arrived: a frame then draws bars.
+  // Until the chain has arrived: a frame then draws bars at the edge.
   while (Date.now() < until) {
     const frame = canvas()
     if (primitive) primitive.draw(frame.c, rc())
-    if (frame.rects.length > 0) break
+    if (frame.rects.some((r) => r.x + r.w === PLOT)) break
     await new Promise((r) => setTimeout(r, 20))
   }
   return { primitive, stop }
@@ -130,7 +130,8 @@ test('OI Profile holds the strip beside the price axis while it has bars, and le
   try {
     primitive.draw(shared.c, rc())
     const held = wf.rightEdgeHeld(shared.c, rc())
-    const widest = Math.max(...shared.rects.map((r) => PLOT - r.x))
+    // Bars are 10 px tall and more; the table's thin rules lie further left.
+    const widest = Math.max(...shared.rects.filter((r) => r.h > 1).map((r) => PLOT - r.x))
     assert.ok(held >= widest, `held ${held}px, but the bars reach ${widest}px in from the edge`)
   } finally {
     stop()
@@ -187,32 +188,36 @@ test('Writer Flow holds its streak column left of what OI Profile holds, and let
   wf.releaseRightEdge(shared.c, oiOwner)
 })
 
-test("OI Profile's status line sits left of everything held, not over Writer Flow's streaks", async () => {
-  const { primitive, stop } = await oiProfile()
+test("OI Profile's table sits left of everything held, not over Writer Flow's streaks or Option Levels' strikes", async () => {
+  const { primitive, stop } = await oiProfile({ tablePosition: 'middle-right' })
+  const streaks = {}
+  const tags = {}
+  let plates = []
+  const frame = canvas()
+  const c = new Proxy(frame.c, {
+    get: (t, k) => (k === 'roundRect' ? (x, y, w) => plates.push(x + w) : t[k]),
+    set: () => true,
+  })
+  const tableRight = () => {
+    plates = []
+    primitive.draw(c, rc())
+    assert.ok(plates.length > 0, 'no table was drawn')
+    return plates[0]
+  }
   try {
-    const texts = []
-    const frame = canvas()
-    const c = new Proxy(frame.c, {
-      get: (t, k) => (k === 'fillText' ? (s, x) => texts.push({ s: String(s), x }) : t[k]),
-      set: () => true,
-    })
-    // Held wider than OI Profile's own bar column, so only reading the other
-    // holders can put the line left of it; narrow enough that the line still
-    // fits on this 800 px canvas, which measures text at 6 px a character.
-    primitive.draw(c, rc())
+    const alone = tableRight()
     const own = oi.rightEdgeHeld(c, rc())
-    const held = own + 60
-    const streaks = {}
-    oi.holdRightEdge(c, streaks, () => held)
-    texts.length = 0
-    primitive.draw(c, rc())
-    const status = texts.find((t) => t.s.startsWith('OI Profile:'))
-    assert.ok(status, 'no status line was drawn')
-    const right = status.x + status.s.length * 6
-    assert.ok(status.x > 10, `the line did not fit at all (x ${status.x}), so this proves nothing`)
-    assert.ok(right <= PLOT - held, `status line reaches ${PLOT - right}px from the edge, inside the held ${held}`)
-    oi.releaseRightEdge(c, streaks)
+    assert.ok(own >= 140 && alone > 200 && alone <= PLOT - own, `the table ends at ${alone}, the bars hold ${own}`)
+    // Held wider than OI Profile's own bar column, so only reading the other
+    // holders can put the table left of it.
+    oi.holdRightEdge(c, streaks, () => own + 90)
+    const withStreaks = tableRight()
+    assert.ok(withStreaks <= PLOT - own - 90, `ends at ${withStreaks}, inside the streaks`)
+    wf.holdRightLabels(c, tags, { width: 60, note: true })
+    assert.equal(tableRight(), withStreaks - 60)
   } finally {
+    oi.releaseRightEdge(c, streaks)
+    wf.releaseRightLabels(c, tags)
     stop()
   }
 })

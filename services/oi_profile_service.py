@@ -14,19 +14,25 @@ window_start/window_end is given, the delta across that arbitrary
 intraday window.
 """
 
+import math
 import os
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from typing import Any
 
 import pytz
 from cachetools import TTLCache
 
-from database.market_calendar_db import is_market_open
+from database.market_calendar_db import (
+    get_effective_session_window,
+    is_market_open,
+    ist_midnight_ms,
+)
 from database.token_db_enhanced import fno_search_symbols
 from services.history_service import get_history
+from services.live_option_book import earlier_session
 from services.nse_oi_bhavcopy import cached_previous_session_oi as _nse_cached_book
 from services.nse_oi_bhavcopy import displayed_session as _nse_displayed_session
 from services.nse_oi_bhavcopy import previous_session_oi as _nse_previous_session_oi
@@ -255,9 +261,9 @@ def _find_futures_symbol(
         return None
 
 
-def _previous_session_oi(candles: list[dict]) -> float:
+def _previous_session_oi(candles: list[dict], session: date | None = None) -> float:
     """
-    Open interest at the close of the session before the latest one.
+    Open interest at the close of the session before `session`, the one on screen.
 
     This is the anchor "Change in OI" is measured from, and it is the
     exchange's own: verified against NSE on 16-Sep-2026 for
@@ -272,7 +278,12 @@ def _previous_session_oi(candles: list[dict]) -> float:
     leg above showed 85% where NSE and Sensibull both showed 170%. The
     overnight step is real open interest, and the day's change owns it.
 
-    Not simply ``candles[-2]``. Outside market hours the broker appends a
+    The last candle dated before the session. Just after the open the day may
+    have no candle of its own yet, and the one before the latest is then a
+    session too old: the change would cover two.
+
+    Without a session, or dates, it is the candle before the latest. Not simply
+    ``candles[-2]``. Outside market hours the broker appends a
     candle for the new calendar date carrying the last quote, so the newest
     two rows are an exact copy of each other; taking the second-to-last then
     compares a session against itself and reports every strike as unchanged.
@@ -281,6 +292,12 @@ def _previous_session_oi(candles: list[dict]) -> float:
     """
     if not candles:
         return 0.0
+
+    dated = [(t, c) for c in candles if (t := _candle_time(c)) is not None]
+    if session is not None and dated:
+        opens = ist_midnight_ms(session) / 1000
+        before = [(t, c) for t, c in dated if t < opens]
+        return float(max(before, key=lambda row: row[0])[1].get("oi", 0) or 0) if before else 0.0
 
     rows = list(candles)
     last = rows[-1]
@@ -481,7 +498,7 @@ def _anchor_worker(
                 if _anchor_generation != generation:
                     return
             rows = _history_rows(symbol, options_exchange, "D", history_start, today, api_key)
-            value = _previous_session_oi(rows) if rows else 0.0
+            value = _previous_session_oi(rows, date.fromisoformat(today)) if rows else 0.0
             if value <= 0:
                 logger.warning(f"No previous-session OI for {symbol}; its change stays unknown")
                 value = _NO_ANCHOR
@@ -499,6 +516,52 @@ def _anchor_worker(
         with _anchor_lock:
             if _anchor_generation == generation:
                 _anchor_running.clear()
+
+
+def _known_prev_oi(
+    symbols: list[str], options_exchange: str, today: str
+) -> tuple[dict[str, float], list[str]]:
+    """Each contract's previous close as far as it is known now, and the contracts it is not.
+
+    From the session's cache, then from the exchange's file when that is already
+    in hand: no network. A contract with no close to find is in neither.
+    """
+    known: dict[str, float] = {}
+    missing: list[str] = []
+    with _prev_oi_cache_lock:
+        for symbol in symbols:
+            cached = _prev_oi_cache.get((symbol, options_exchange, today))
+            if cached is None:
+                missing.append(symbol)
+            elif cached != _NO_ANCHOR:
+                known[symbol] = cached
+    # Once the day's NSE file is in hand, every later symbol switch is answered
+    # from it here, with no network and nothing left pending. Only the first
+    # underlying of the day waits on the worker to fetch it.
+    book = _nse_cached_book(options_exchange) if missing else None
+    if book is not None:
+        answered, missing = _resolve_from_nse(missing, book, options_exchange, today)
+        known.update(answered)
+    return known, missing
+
+
+def _untraded_closes(chain: list[dict], options_exchange: str, session: date) -> dict[str, int]:
+    """The previous close, where known, of each contract that has not traded in `session`.
+
+    Until a contract trades, the broker repeats the last open interest it saw,
+    which can miss the exchange's settled figure by a few lots. Read as today's
+    it is a change nobody made: on 1-Jan-2027, 7 of NIFTY 02FEB27's 82 contracts
+    (24350PE -195, 24900CE +65), none of which had traded that day.
+    """
+    start_ms = ist_midnight_ms(session)
+    untraded = [
+        leg["symbol"]
+        for row in chain
+        for leg in (row.get("ce"), row.get("pe"))
+        if leg and leg.get("symbol") and earlier_session(leg, start_ms)
+    ]
+    known, _ = _known_prev_oi(untraded, options_exchange, session.isoformat())
+    return {symbol: int(oi) for symbol, oi in known.items()}
 
 
 def _fetch_prev_session_oi(
@@ -530,39 +593,16 @@ def _fetch_prev_session_oi(
     # and it ends the history range, so the broker fallback's "row before the
     # latest" is that same session's previous close.
     today = _nse_displayed_session(options_exchange).strftime("%Y-%m-%d")
-    # Two weeks back: the range has to hold two sessions that traded even
-    # across a long weekend and a holiday, because the anchor is the row
-    # before the latest one.
+    # Two weeks back: the range has to hold the session before the one on
+    # screen even across a long weekend and a holiday.
     history_start = (datetime.now(ist) - timedelta(days=14)).strftime("%Y-%m-%d")
-
-    results: dict[str, float] = {}
-    missing: list[str] = []
 
     # Only anchor symbols with non-zero current OI, and only those whose
     # previous close is not already known for this session.
-    with _prev_oi_cache_lock:
-        for s in option_symbols:
-            symbol = s["symbol"]
-            if s.get("oi", 0) <= 0:
-                continue
-            cached = _prev_oi_cache.get((symbol, options_exchange, today))
-            if cached is None:
-                missing.append(symbol)
-            elif cached != _NO_ANCHOR:
-                results[symbol] = cached
-
+    held = [s["symbol"] for s in option_symbols if s.get("oi", 0) > 0]
+    results, missing = _known_prev_oi(held, options_exchange, today)
     if not missing:
         return results, False
-
-    # Once the day's NSE file is in hand, every later symbol switch is answered
-    # from it here, with no network and nothing left pending. Only the first
-    # underlying of the day waits on the worker to fetch it.
-    book = _nse_cached_book(options_exchange)
-    if book is not None:
-        answered, missing = _resolve_from_nse(missing, book, options_exchange, today)
-        results.update(answered)
-        if not missing:
-            return results, False
 
     global _anchor_generation, _anchor_running
     with _anchor_lock:
@@ -598,23 +638,26 @@ def _oi_entering(candles: list[dict], target_time: int) -> float:
     The last bar strictly before target_time carries the right value, but only
     within the same session - reaching back across a session boundary picks up
     the settlement gap that :func:`_previous_session_oi` exists to avoid. A window
-    starting on the session's own first bar therefore falls back to that bar's
-    close, which is the closest the intraday series can get.
+    starting on the session's own first bar, or before the contract's first trade,
+    is therefore measured from the first bar it holds, which is the closest the
+    intraday series can get. Measured from 0, a contract first traded inside the
+    window showed its whole open interest as built in it.
     """
     ist = pytz.timezone("Asia/Kolkata")
     target_date = datetime.fromtimestamp(target_time, ist).date()
-    best = None
+    before = after = None
     for c in candles:
         t = _candle_time(c)
-        if t is None or t >= target_time:
+        if t is None:
             continue
-        if datetime.fromtimestamp(t, ist).date() != target_date:
-            continue
-        if best is None or t > best[0]:
-            best = (t, c.get("oi", 0) or 0)
-    if best is not None:
-        return float(best[1])
-    return _oi_at_or_before(candles, target_time)
+        if t >= target_time:
+            if after is None or t < after[0]:
+                after = (t, c.get("oi", 0) or 0)
+        elif datetime.fromtimestamp(t, ist).date() == target_date:
+            if before is None or t > before[0]:
+                before = (t, c.get("oi", 0) or 0)
+    entering = before or after
+    return float(entering[1]) if entering else _oi_at_or_before(candles, target_time)
 
 
 def _oi_at_or_before(candles: list[dict], target_time: int) -> float:
@@ -666,6 +709,9 @@ def _fetch_windowed_oi_changes(
         for bar in _anchor_intervals(interval):
             rows = _history_rows(symbol, options_exchange, bar, start, end, api_key, deadline)
             if rows:
+                times = [_candle_time(row) for row in rows]
+                if not any(t is not None and window_start <= t <= window_end for t in times):
+                    return 0.0  # No trade in the window, so nothing was added or closed in it.
                 return _oi_at_or_before(rows, window_end) - _oi_entering(rows, window_start)
         # No history at any bar size: unknown, not a zero change. _in_batches
         # leaves the leg out, so its change stays unpainted rather than flat.
@@ -681,6 +727,36 @@ def _market_open(exchange: str) -> bool:
     except Exception:
         logger.warning(f"Could not read market status for {exchange}", exc_info=True)
         return False
+
+
+def _opens_at(exchange: str) -> int | None:
+    """Epoch ms at which today's session starts, while that is still ahead; else None."""
+    window = get_effective_session_window(
+        datetime.now(pytz.timezone("Asia/Kolkata")).date(), exchange
+    )
+    return window["start_ms"] if window and window["start_ms"] > time.time() * 1000 else None
+
+
+def _common_range(chains: list[dict], strike_count: int) -> tuple[float, float]:
+    """The lowest and the highest strike that every expiry was read for. Pure.
+
+    Each expiry is read `strike_count` of its own strikes either side of the
+    price, and a far one lists them further apart. Outside the narrowest window
+    a strike holds only some of the expiries, and drawn beside full totals it
+    reads as small: on 1-Jan-2027 BANKNIFTY's 54000 held June's open interest
+    alone. A side with fewer strikes than asked for ends where the listing does,
+    so it is whole and limits nothing.
+    """
+    lowest, highest = -math.inf, math.inf
+    for chain in chains:
+        strikes, atm = [row["strike"] for row in chain.get("chain", [])], chain.get("atm_strike")
+        if atm is None:
+            continue
+        if sum(k < atm for k in strikes) >= strike_count:
+            lowest = max(lowest, min(strikes))
+        if sum(k > atm for k in strikes) >= strike_count:
+            highest = min(highest, max(strikes))
+    return lowest, highest
 
 
 def _chain(underlying, exchange, expiry, strike_count, api_key):
@@ -711,13 +787,18 @@ def _chain(underlying, exchange, expiry, strike_count, api_key):
     except Exception:
         logger.exception("OI Profile: the live option book could not answer; asking the broker")
     broker_call_stats.note("oi_profile", "option_chain")
-    return get_option_chain(
+    ok, resp, code = get_option_chain(
         underlying=underlying,
         exchange=exchange,
         expiry_date=expiry,
         strike_count=strike_count,
         api_key=api_key,
     )
+    if ok and resp.get("quotes_included") is False:
+        # Every figure in it is a 0 that stands for "not answered".
+        message = f"The broker did not send {underlying}'s option prices just now."
+        return False, {"status": "error", "message": message}, 502
+    return ok, resp, code
 
 
 def get_oi_profile_data(
@@ -762,6 +843,18 @@ def get_oi_profile_data(
     Returns:
         Tuple of (success, response_data, status_code)
     """
+    # Determine options exchange
+    options_exchange = exchange.upper()
+    if options_exchange in ("NSE_INDEX", "NSE"):
+        options_exchange = "NFO"
+    elif options_exchange in ("BSE_INDEX", "BSE"):
+        options_exchange = "BFO"
+
+    # The session whose open interest, and build, is shown. Before the open it
+    # is the last one, so the chart names it rather than calling it today.
+    session = _nse_displayed_session(options_exchange)
+    market_open = _market_open(options_exchange)
+
     cache_key = (
         underlying.upper(),
         exchange.upper(),
@@ -773,6 +866,9 @@ def get_oi_profile_data(
         include_change,
         include_candles,
         strike_count,
+        # So an answer made just before the open is not given just after it.
+        session,
+        market_open,
     )
     with _profile_cache_lock:
         cached = _profile_cache.get(cache_key)
@@ -780,13 +876,6 @@ def get_oi_profile_data(
         return True, cached, 200
 
     try:
-        # Determine options exchange
-        options_exchange = exchange.upper()
-        if options_exchange in ("NSE_INDEX", "NSE"):
-            options_exchange = "NFO"
-        elif options_exchange in ("BSE_INDEX", "BSE"):
-            options_exchange = "BFO"
-
         # Step 1: Get option chain per expiry (current OI via multiquotes).
         # Multiple expiries are summed per strike, the way Sensibull's OI
         # Profile shows cumulative OI across the expiries you tick.
@@ -794,7 +883,8 @@ def get_oi_profile_data(
         if not expiries:
             return False, {"status": "error", "message": "Select at least one expiry"}, 400
 
-        chain_response = None
+        answered: dict[str, dict] = {}
+        unlisted = None
         strike_map: dict[float, dict] = {}
         option_symbols_for_history: list[dict] = []
         lot_size = None
@@ -802,16 +892,20 @@ def get_oi_profile_data(
         for expiry in expiries:
             success, resp, status_code = _chain(underlying, exchange, expiry, strike_count, api_key)
 
-            if not success:
-                if chain_response is None:
-                    # Nothing usable at all - surface the broker's answer.
-                    return False, resp, status_code
-                logger.warning(f"OI Profile: no option chain for {underlying} {expiry}, skipped")
+            if not success and status_code == 404:
+                # Not listed: a series saved in a layout that has since expired.
+                logger.warning(f"OI Profile: {underlying} {expiry} is not listed, left out")
+                unlisted = (False, resp, status_code)
                 continue
+            if not success:
+                # Left out, this expiry's open interest would read as closed on
+                # every strike. The client keeps the picture it has and asks again.
+                logger.warning(f"OI Profile: {underlying} {expiry} could not be read")
+                message = f"{expiry} could not be loaded: {resp.get('message')}"
+                return False, {**resp, "message": message}, status_code
 
-            # The first expiry that answers sets spot, ATM and the futures leg.
-            if chain_response is None:
-                chain_response = resp
+            answered[expiry] = resp
+            closes = _untraded_closes(resp.get("chain", []), options_exchange, session)
 
             for item in resp.get("chain", []):
                 strike = item["strike"]
@@ -832,8 +926,8 @@ def get_oi_profile_data(
                     leg = item.get(side)
                     if not leg:
                         continue
-                    oi = leg.get("oi", 0) or 0
                     symbol = leg.get("symbol")
+                    oi = closes.get(symbol, leg.get("oi", 0) or 0)
                     row[f"{side}_oi"] += oi
                     if lot_size is None and leg.get("lotsize"):
                         lot_size = leg["lotsize"]
@@ -848,10 +942,21 @@ def get_oi_profile_data(
                             }
                         )
 
-        if chain_response is None:
-            return False, {"status": "error", "message": "No option chain data available"}, 502
+        if not answered:
+            return unlisted or (
+                False,
+                {"status": "error", "message": "No option chain data available"},
+                502,
+            )
 
-        oi_chain = [strike_map[k] for k in sorted(strike_map)]
+        # The first expiry that answers sets spot, ATM and the futures leg.
+        expiries = list(answered)
+        chain_response = answered[expiries[0]]
+        lowest, highest = _common_range(list(answered.values()), strike_count)
+        oi_chain = [strike_map[k] for k in sorted(strike_map) if lowest <= k <= highest]
+        option_symbols_for_history = [
+            s for s in option_symbols_for_history if lowest <= s["strike"] <= highest
+        ]
         atm_strike = chain_response.get("atm_strike")
         spot_price = chain_response.get("underlying_ltp")
 
@@ -906,9 +1011,6 @@ def get_oi_profile_data(
         prev_oi_map = {}
         change_pending = False
         windowed_requested = 0
-        # The session whose build the change columns show. Before the open it
-        # is the last one, so the chart names it rather than calling it today.
-        change_session: str | None = None
         if include_change:
             if windowed:
                 oi_change_map = _fetch_windowed_oi_changes(
@@ -927,14 +1029,14 @@ def get_oi_profile_data(
                 prev_oi_map, change_pending = _fetch_prev_session_oi(
                     option_symbols_for_history, options_exchange, api_key, interval
                 )
-                change_session = _nse_displayed_session(options_exchange).isoformat()
 
         # Step 4: Compute OI changes, summed over every selected expiry.
         # Each leg also goes out with the OI it is measured against ("base"), so
         # a client holding a live tick for that leg can recompute the change
         # itself (live - base) without another broker call. base is None when
         # the change for that leg is not known (not asked for, or still being
-        # fetched), and the client then leaves the polled change alone.
+        # fetched) or is a fixed window's, which a tick after its end must not
+        # move, and the client then leaves the polled change alone.
         for item in oi_chain:
             for side in ("ce", "pe"):
                 change = 0.0
@@ -942,8 +1044,6 @@ def get_oi_profile_data(
                 for symbol, current_oi in item[f"{side}_legs"]:
                     base = None
                     if windowed:
-                        if symbol in oi_change_map:
-                            base = current_oi - oi_change_map[symbol]
                         change += oi_change_map.get(symbol, 0.0)
                     elif symbol in prev_oi_map:
                         base = prev_oi_map[symbol]
@@ -970,24 +1070,27 @@ def get_oi_profile_data(
             "window_end": window_end,
             # Lets a live overlay stop asking once the exchange has closed,
             # instead of polling a number that cannot move until tomorrow.
-            "market_open": _market_open(options_exchange),
+            "market_open": market_open,
+            # When it opens next today (epoch ms), so a client that has stopped
+            # asking starts again at the bell and not at its next slow beat.
+            "opens_at": _opens_at(options_exchange),
             # Some legs have no anchor yet and are being fetched in the
             # background. The open interest above is complete; the change
             # columns are not, so a client showing them should ask again soon
             # rather than wait out its usual beat.
             "oi_change_pending": change_pending,
-            "change_session": change_session,
+            # The session these figures, and the change, belong to; a window is its own.
+            "change_session": None if windowed else session.isoformat(),
         }
         # The nearest expiry's strikes outside the window, for a whole-chain
         # max pain (see beyond_window). Only that expiry: max pain is where one
-        # expiry settles. The window's own strikes are fetched only from it
-        # when one expiry is shown, so with several, every fetched strike is
-        # still excluded, which is what the window's legs already cover.
+        # expiry settles. Every strike shown is within its window, so the
+        # strikes not shown are the ones to take from the file.
         try:
             beyond = _beyond_from_file(
                 options_exchange,
                 f"{underlying}{expiries[0]}",
-                {float(k) for k in strike_map},
+                {float(row["strike"]) for row in oi_chain},
             )
         except Exception:
             logger.exception("OI Profile: max pain beyond the window could not be read")

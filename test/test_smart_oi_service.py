@@ -1,6 +1,9 @@
 """Smart OI totals (services/smart_oi_service.py): the window, the anchor, the minute labels."""
 
+import time
 from datetime import datetime, timedelta
+
+import pytest
 
 from services.smart_oi_service import last_readings, minute_totals, window
 
@@ -66,6 +69,32 @@ def test_strikes_outside_the_window_are_left_out_and_coverage_is_counted():
 def test_the_previous_close_is_each_contracts_last_reading():
     prev = [row(0, 25900.0, "CE", 5), row(5, 25900.0, "CE", 9), row(6, 25900.0, "CE", 0)]
     assert last_readings(prev) == {(25900.0, "CE"): 9}
+
+
+def test_a_strike_nobody_holds_is_read_not_missing():
+    # Counted as missing, it left every minute of a stock incomplete and its chart blank: on
+    # 31-Dec-2026 that was 7 of 8 stocks tried (SBIN 59 of 62 contracts, TATASTEEL 50 of 62).
+    samples = [
+        row(1, 25900.0, "CE", 1_500, 10),
+        row(1, 25900.0, "PE", 0),
+        row(2, 25900.0, "PE", 65, 65),
+    ]
+    out = minute_totals(samples, [25900.0], {(25900.0, "CE"): 1_000, (25900.0, "PE"): 0})["rows"]
+    assert [r["held"] for r in out] == [2, 2]
+    assert [r["put_oi"] for r in out] == [0, 65]
+    assert [r["put_chg"] for r in out] == [0, 65]
+
+
+def test_a_zero_leaves_what_was_last_known_standing():
+    # 0 is "not sent". Read as a figure, 2,000 held would show as closed and then opened again.
+    samples = [row(m, 25900.0, "PE", oi) for m, oi in ((1, 0), (2, 1_900), (3, 0), (4, 1_950))]
+    out = minute_totals(samples, [25900.0], {(25900.0, "PE"): 2_000})["rows"]
+    assert [r["put_oi"] for r in out] == [2_000, 1_900, 1_900, 1_950]
+    assert [r["put_chg"] for r in out] == [0, -100, -100, -50]
+    # Without a close to stand on, a contract is not held until it is answered.
+    out = minute_totals(samples, [25900.0], None)["rows"]
+    assert [r["held"] for r in out] == [0, 1, 1, 1]
+    assert [r["put_chg"] for r in out] == [0, 0, 0, 50]
 
 
 # --- the record may hold the whole chain; readers still see ATM +-15 ---------
@@ -156,6 +185,61 @@ def test_the_live_minute_needs_every_contract_and_uses_the_same_base(monkeypatch
     assert got["status"] == "success"
     assert got["call_chg"] == 500 and got["put_chg"] == -300
     assert got["call_vol"] == 10 and got["put_vol"] == 20 and got["age"] == 0.4
+
+
+@pytest.fixture
+def live(monkeypatch):
+    """The live minute of one strike: the call closed at 1,000 and nobody held the put."""
+    import services.live_option_book as lob
+    import services.smart_oi_service as soi
+
+    monkeypatch.setenv("OI_BOOK_ENABLED", "true")
+    soi._live_anchors[("NIFTY", 0)] = {
+        "symbols": {(25900.0, "CE"): ("C", "NFO"), (25900.0, "PE"): ("P", "NFO")},
+        "previous": {(25900.0, "CE"): 1000, (25900.0, "PE"): 0},
+        "base": {(25900.0, "CE"): 1000, (25900.0, "PE"): 0},
+        "vol": {(25900.0, "CE"): 0, (25900.0, "PE"): 0},
+        "contracts": 2,
+        "last": None,
+    }
+
+    def answer(call, put):
+        rows = {"NFO:C": call, "NFO:P": put}
+
+        class Book:
+            def quotes(self, keys, max_age, caller, rest=True):
+                return {k: rows[k] for k in keys if rows[k]}
+
+            def feed_lag(self):
+                return 0.4
+
+        monkeypatch.setattr(lob, "get_book", Book)
+        return soi.live_point(soi.SmartOiView(underlying="NIFTY", strikes=0))
+
+    yield answer
+    soi._live_anchors.clear()
+
+
+AN_HOUR_MS = 3_600_000
+
+
+def test_the_live_minute_leaves_out_what_an_earlier_session_traded(live):
+    # Until it trades, the feed repeats the contract's last session: its last open interest,
+    # which can miss the exchange's close, and that whole day's volume.
+    now = time.time() * 1000
+    call = {"ltp": 1.0, "oi": 1195, "volume": 9000, "ltt": now - 48 * AN_HOUR_MS}
+    got = live(call, {"ltp": 2.0, "oi": 65, "volume": 65, "ltt": now + AN_HOUR_MS})
+    assert got["status"] == "success"
+    assert (got["call_oi"], got["call_chg"], got["call_vol"]) == (1000, 0, 0)
+    assert (got["put_oi"], got["put_chg"], got["put_vol"]) == (65, 65, 65)
+
+
+def test_a_strike_nobody_holds_does_not_stop_the_live_minute(live):
+    traded = {"ltp": 1.0, "oi": 1195, "volume": 90, "ltt": time.time() * 1000 + AN_HOUR_MS}
+    got = live(traded, {"ltp": 2.0, "volume": 0})
+    assert got["status"] == "success"
+    assert (got["call_chg"], got["put_oi"], got["put_chg"]) == (195, 0, 0)
+    assert live(traded, None)["status"] == "incomplete"
 
 
 # --- the day's answer ---------------------------------------------------------

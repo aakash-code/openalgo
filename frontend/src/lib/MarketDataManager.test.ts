@@ -141,3 +141,26 @@ describe('MarketDataManager open interest age', () => {
     })
   })
 })
+
+describe('MarketDataManager last trade time', () => {
+  afterEach(() => MarketDataManager.resetInstance())
+
+  it('hands on when a contract last traded, in epoch ms, however the feed writes it', () => {
+    const manager = MarketDataManager.getInstance()
+    const tick = (data: Record<string, unknown>) => {
+      ;(manager as unknown as ManagerHarness).handleMessage(
+        new MessageEvent('message', {
+          data: JSON.stringify({ type: 'market_data', symbol: 'C1', exchange: 'NFO', data }),
+        })
+      )
+      return manager.getCachedData('C1', 'NFO')?.data.last_trade_time
+    }
+
+    expect(tick({ oi: 500 })).toBeUndefined()
+    expect(tick({ oi: 500, ltt: 1_798_709_443 })).toBe(1_798_709_443_000)
+    expect(tick({ oi: 510, last_trade_time: '1798775000000', ltt: 1 })).toBe(1_798_775_000_000)
+    // A tick that does not say, or says it in words, leaves what was known.
+    expect(tick({ oi: 520 })).toBe(1_798_775_000_000)
+    expect(tick({ oi: 530, last_trade_time: 0, ltt: '01/01/2027 11:20' })).toBe(1_798_775_000_000)
+  })
+})

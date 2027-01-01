@@ -1,4 +1,4 @@
-"""The option strikes an exchange had listed on a past day.
+"""The option strikes and expiries an exchange had listed on a past day.
 
 An exchange adds strikes as the price moves, so today's symbol list holds
 contracts that did not exist last week. Read against a past day they take the
@@ -6,9 +6,14 @@ place of real strikes and never have a price: on 15-Dec-2026 CIPLA's 1700 and
 1720 calls were listed and 1650 and 1670 were not, and Vega's call total came
 out 5.6% low.
 
+The symbol list also drops a contract once it has expired: on 1-Jan-2027 the
+nearest expiry it named for 29-Dec-2026, an expiry day, was the week after's.
+
 The exchange's end-of-day F&O file names every contract listed that day,
 traded or not, so it answers exactly. Without the file (not published yet, or
-the exchange did not answer) the callers keep the strikes they have.
+the exchange did not answer) the callers keep the strikes they have. An expiry
+has nothing to fall back on: another week's contracts draw a line that looks
+right and is not.
 """
 
 from __future__ import annotations
@@ -69,6 +74,28 @@ def _listing(exchange: str, day: date) -> Listing | None:
             return None
         _LISTINGS[key] = listing
         return listing
+
+
+class ListUnknown(LookupError):
+    """The exchange's list of a past day could not be read; the message is for the trader."""
+
+
+def nearest_expiry(underlying: str, exchange: str, day: date) -> date | None:
+    """The nearest expiry open on a past day, or None when the underlying had no options.
+
+    Raises:
+        ListUnknown: the exchange's file of that day is not available now.
+    """
+    listing = _listing(exchange, day)
+    if listing is None:
+        raise ListUnknown(
+            f"The exchange's contract list of {day:%d %b %Y} is not available now, so that day's "
+            "expiry is not known. It is asked for again within ten minutes."
+        )
+    name = underlying.upper()
+    return min(
+        (expiry for listed, expiry in listing if listed == name and expiry >= day), default=None
+    )
 
 
 def on_day(

@@ -105,19 +105,33 @@ def _epoch_ms(value: object) -> int | None:
     return int(t * 1000) if t < 1e11 else int(t)
 
 
-def _earlier_session(row: dict, day_start_ms: float) -> bool:
-    """Whether the row's last trade was on a day before the minute being copied.
+# No option is listed for longer than five years, so an older last trade is told by a clock
+# this does not know: some brokers' feeds count seconds from 1980, which reads as ten years ago.
+_OLDEST_TRADE_MS = 5 * 366 * 86_400_000
 
-    When a subscription starts, Upstox sends each contract's last state again:
-    the last session's trade, its whole volume and the open interest the feed
-    last carried, which NSE's file need not agree with. On 7-Dec-2026 at 09:15
+
+def earlier_session(row: dict, day_start_ms: float) -> bool:
+    """Whether the row's last trade was before `day_start_ms`: it holds an earlier session.
+
+    `row` is a book row or an option chain leg. One that does not say when it
+    last traded is not called untraded.
+
+    Until a contract trades, Upstox sends its last state again, on the feed and
+    in a quote: the last session's trade, its whole volume and the open interest
+    it last carried, which NSE's file need not agree with. On 7-Dec-2026 at 09:15
     NIFTY08DEC2625600PE came as 8,067,735 with 4-Dec's full volume, NSE's file
     said 7,125,170, and the next minute read as 750,000 unwound. The first
     trade of the day brings the official figure (8-Dec, NIFTY08DEC2625900PE:
     3,695,835, NSE's exactly), so such a row is not this session's.
     """
-    traded = row.get("ltt")
-    return traded is not None and traded < day_start_ms
+    traded = _epoch_ms(row.get("ltt") or row.get("last_trade_time"))
+    return traded is not None and day_start_ms - _OLDEST_TRADE_MS < traded < day_start_ms
+
+
+class Quotes(dict):
+    """{key: quote}. `failed` when a broker request for some of the keys did not come back."""
+
+    failed = False
 
 
 NSE_INDICES = ("NIFTY", "BANKNIFTY", "FINNIFTY", "MIDCPNIFTY", "NIFTYNXT50", "INDIAVIX")
@@ -561,15 +575,17 @@ class LiveOptionBook:
         max_age_s: float = DEFAULT_MAX_AGE_S,
         caller: str = "unknown",
         rest: bool = True,
-    ) -> dict[str, dict]:
-        """Latest {ltp, oi, volume, age, source} per "EXCHANGE:SYMBOL" key.
+    ) -> Quotes:
+        """Latest {ltp, oi, volume, ltt, age, source} per "EXCHANGE:SYMBOL" key.
 
         From the feed when its tick is fresh; otherwise from one REST
         multiquote shared with every caller asking for the same symbols within
-        REST_SHARE_S. A symbol neither can price is absent from the answer.
+        REST_SHARE_S. A symbol neither can price is absent from the answer,
+        and the answer's `failed` says whether that is because the broker's
+        request did not come back.
         """
         now = time.time()
-        out: dict[str, dict] = {}
+        out = Quotes()
         missing: list[str] = []
         for k in keys:
             live = self._live(k, max_age_s, now)
@@ -584,17 +600,19 @@ class LiveOptionBook:
         # rest=False: the feed only. For callers that ask every few seconds,
         # where a REST fallback would be a broker call every few seconds.
         if missing and rest:
-            out.update(self._rest(missing, caller))
+            fetched = self._rest(missing, caller)
+            out.update(fetched)
+            out.failed = fetched.failed
         return out
 
-    def _rest(self, keys: list[str], caller: str) -> dict[str, dict]:
+    def _rest(self, keys: list[str], caller: str) -> Quotes:
         from database.auth_db import get_first_available_api_key
         from services.quotes_service import get_multiquotes
 
         lock_key = "|".join(sorted(keys))
         with self._rest_locks.hold(lock_key):
             # Another caller may have fetched them while this one waited.
-            out = {k: v for k in keys if (v := self._rest_share.get(k)) is not None}
+            out = Quotes({k: v for k in keys if (v := self._rest_share.get(k)) is not None})
             todo = [k for k in keys if k not in out]
             api_key = get_first_available_api_key() if todo else None
             for i in range(0, len(todo), MULTIQUOTE_BATCH):
@@ -604,8 +622,14 @@ class LiveOptionBook:
                     ok, resp, _ = get_multiquotes(self._pairs(chunk), api_key=api_key)
                 except Exception:
                     logger.exception(f"live option book: REST quotes for {caller} failed")
+                    out.failed = True
                     continue
                 if not ok:
+                    logger.warning(
+                        f"live option book: {len(chunk)} REST quotes for {caller} refused: "
+                        f"{resp.get('message')}"
+                    )
+                    out.failed = True
                     continue
                 now = time.time()
                 for item in resp.get("results") or resp.get("data") or []:
@@ -618,6 +642,7 @@ class LiveOptionBook:
                         "ltp": _number(data.get("ltp")),
                         "oi": int(_number(data.get("oi")) or 0),
                         "volume": int(_number(data.get("volume")) or 0),
+                        "ltt": _epoch_ms(data.get("last_trade_time")),
                         "at": now,
                         "age": 0.0,
                         "source": "rest",
@@ -641,9 +666,11 @@ class LiveOptionBook:
         """An option chain shaped like option_chain_service's, live from the book.
 
         `underlying_ltp`, `atm_strike` and per strike `ce`/`pe` legs with
-        `symbol`, `ltp`, `oi`, `volume`, `lotsize`. Contracts come from the
-        symbol master; prices and OI from the feed, or one shared REST call
-        for what the feed does not hold fresh.
+        `symbol`, `ltp`, `oi`, `volume`, `last_trade_time` (epoch ms, None when
+        not known), `lotsize`. Contracts come from the symbol master; prices and
+        OI from the feed, or one shared REST call for what the feed does not
+        hold fresh. When that call fails the chain does: strikes left out of it
+        would read as holding nothing.
         """
         from services.oi_flow_recorder_service import options_exchange
         from services.option_symbol_service import resolve_underlying_quote
@@ -680,8 +707,17 @@ class LiveOptionBook:
         got = (
             self.quotes([_key(s, opt_exch) for s in symbols], max_age_s, caller)
             if with_quotes
-            else {_key(s, opt_exch): {} for s in symbols}
+            else Quotes({_key(s, opt_exch): {} for s in symbols})
         )
+        if got.failed:
+            return (
+                False,
+                {
+                    "status": "error",
+                    "message": f"The broker did not send {underlying}'s option prices just now.",
+                },
+                502,
+            )
         rows: dict[float, dict] = {}
         oldest = 0.0
         for s in symbols:
@@ -697,6 +733,7 @@ class LiveOptionBook:
                 "ltp": q.get("ltp") or 0,
                 "oi": q.get("oi") or 0,
                 "volume": q.get("volume") or 0,
+                "last_trade_time": q.get("ltt"),
                 "lotsize": lot,
             }
         return (
@@ -733,7 +770,7 @@ class LiveOptionBook:
                         row
                         and row.get("at", 0) >= cutoff
                         and row.get("ltp")
-                        and not _earlier_session(row, day_start_ms)
+                        and not earlier_session(row, day_start_ms)
                     ):
                         self._keep_close(k, now, row["ltp"])
                         if meta["kind"] == "spot":
@@ -750,7 +787,7 @@ class LiveOptionBook:
                     or row.get("at", 0) < cutoff
                     or row.get("ltp") is None
                     or not row.get("oi")
-                    or _earlier_session(row, day_start_ms)
+                    or earlier_session(row, day_start_ms)
                 ):
                     continue
                 per.setdefault(meta["underlying"], []).append(

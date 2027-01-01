@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest'
 import type { OIProfileChainItem } from '@/api/oi-profile'
-import { applyLiveOi, type LiveOi, liveOiKey } from './oiProfileLive'
+import {
+  applyLiveOi,
+  changeLabel,
+  type LiveOi,
+  lastTradedBeforeToday,
+  liveOiKey,
+} from './oiProfileLive'
 
 const NOW = 1_000_000
 
@@ -70,10 +76,18 @@ describe('applyLiveOi', () => {
     expect(chain[0].ce_oi_change).toBe(300 + 100)
   })
 
-  it('a tick older than the max age falls back to the polled number', () => {
-    const stale = feed({ C1: 1300 }, NOW - 10_000)
-    expect(applyLiveOi([row()], stale, 'NFO', NOW, 5_000).chain[0].ce_oi).toBe(1000)
-    expect(applyLiveOi([row()], stale, 'NFO', NOW, 60_000).chain[0].ce_oi).toBe(1300)
+  it('a tick from before the answer gives way to it; one from after it stands', () => {
+    const ticks = feed({ C1: 1300 })
+    // The server shares an answer for a minute, so it may have been read before the tick.
+    expect(applyLiveOi([row()], ticks, 'NFO', NOW + 60_000).chain[0].ce_oi).toBe(1300)
+    expect(applyLiveOi([row()], ticks, 'NFO', NOW + 60_001).chain[0].ce_oi).toBe(1000)
+  })
+
+  it('with no anchor at all the change stays as polled: a window has ended', () => {
+    const r = { ...row(), ce_legs: [{ symbol: 'C1', oi: 1000, base: null }] }
+    const { chain } = applyLiveOi([r], feed({ C1: 1300 }), 'NFO', NOW)
+    expect(chain[0].ce_oi).toBe(1300)
+    expect(chain[0].ce_oi_change).toBe(200)
   })
 
   it('matches ticks whatever the case of the symbol and exchange', () => {
@@ -83,5 +97,25 @@ describe('applyLiveOi', () => {
       [liveOiKey('NFO', 'NIFTY13OCT2622600CE'), { oi: 1300, at: NOW }],
     ])
     expect(applyLiveOi([r], ticks, 'nfo', NOW).chain[0].ce_oi).toBe(1300)
+  })
+})
+
+describe('what the figures belong to', () => {
+  const MIDNIGHT = Date.UTC(2026, 11, 31, 18, 30) // 1-Jan-2027, 00:00 IST
+  const NOON = MIDNIGHT + 12 * 3_600_000
+
+  it.each([
+    [MIDNIGHT - 1, true],
+    [MIDNIGHT, false],
+    [undefined, false],
+    [1_483_200_000_000, false], // seconds since 1980, read as a date in 2017
+  ])('a last trade at %s was before today: %s', (lastTrade, before) => {
+    expect(lastTradedBeforeToday(lastTrade, NOON)).toBe(before)
+  })
+
+  it('names an earlier session by its date and this one as today', () => {
+    expect(changeLabel('2026-12-31', NOON)).toBe('31 Dec')
+    expect(changeLabel('2027-01-01', NOON)).toBe('Today')
+    expect(changeLabel(null, NOON)).toBe('Today')
   })
 })

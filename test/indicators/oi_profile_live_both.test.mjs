@@ -189,7 +189,7 @@ test('a narrow pane splits its bar share between the two columns', async () => {
   }
 })
 
-test('max pain is named in the status line when its strike is off screen', async () => {
+test('max pain is named in the table when its strike is off screen', async () => {
   // Max pain here is 23350 (writers lose 50,000 there against 200,000 at
   // 23300). Scroll so only 23300 is on screen: 23350 lands at y = -110.
   const h = harness({
@@ -198,7 +198,7 @@ test('max pain is named in the status line when its strike is off screen', async
     priceToY: (p) => (p === 23300 ? 300 : -110),
   })
   try {
-    await waitFor(() => h.frame().texts.some((t) => t.includes('| Max Pain 23350')), 'max pain in the status line')
+    await waitFor(() => h.frame().texts.join(' | ').includes('| Max Pain | 23350'), 'max pain in the table')
     const { texts } = h.frame()
     assert.ok(!texts.includes('Max Pain 23350'), 'no marker for a strike that is not on screen')
   } finally {
@@ -229,7 +229,7 @@ test('a change not yet known says so instead of showing zero', async () => {
     const { texts } = h.frame('oi-profile-strike:23300')
     assert.ok(texts.includes('Put Chg: loading'), texts.join(' | '))
     assert.ok(!texts.some((t) => /Chg: 0/.test(t)), `no zero change: ${texts.join(' | ')}`)
-    assert.ok(texts.some((t) => t.includes('change still loading')), 'the status line says so too')
+    assert.ok(texts.includes('Change still loading'), 'the table says so too')
   } finally {
     h.teardown()
   }
@@ -282,18 +282,6 @@ test("yesterday's outline stays inside the open interest column", async () => {
     }
     // The widest outline, 9,000, now spans the column exactly.
     assert.equal(Math.round(Math.max(...outlines.map((o) => o.w))), 140)
-  } finally {
-    h.teardown()
-  }
-})
-
-test('the status line sits below the first row of the chart legend', async () => {
-  const h = harness({ settings: { mode: 'both', outline: false }, fetchImpl: routine() })
-  try {
-    await waitFor(() => h.frame().texts.some((t) => t.startsWith('OI Profile: Updated')), 'the status line')
-    const status = h.frame().placed.find((p) => p.t.startsWith('OI Profile: Updated'))
-    // The legend's first row (symbol, OHLC) runs to about 22px.
-    assert.ok(status.y >= 24, `status drawn at y=${status.y}`)
   } finally {
     h.teardown()
   }

@@ -50,6 +50,10 @@ export interface OIProfileDataResponse {
   strike_count?: number
   /** Whether the options exchange is in session. A closed market cannot move. */
   market_open?: boolean
+  /** Epoch ms of today's open while it is still ahead; null once it has passed. */
+  opens_at?: number | null
+  /** The session the figures belong to, YYYY-MM-DD; null for a selected window. */
+  change_session?: string | null
   /** Some legs' previous-session OI is still being fetched in the background,
    *  so the change columns are incomplete. Ask again shortly. */
   oi_change_pending?: boolean

@@ -77,6 +77,7 @@ curl -X POST http://127.0.0.1:5000/api/v1/quotes \
 | bid | number | Best bid price |
 | prev_close | number | Previous day's close price |
 | volume | number | Total traded volume |
+| last_trade_time | number | When it last traded, epoch milliseconds. Only from brokers that send it (Upstox); absent, or a date in 1980, for a contract that never traded. Until a contract trades for the first time in a day, `oi` and `volume` can still be its last session's; this tells them apart |
 
 ## Availability
 

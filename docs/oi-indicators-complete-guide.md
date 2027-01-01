@@ -117,6 +117,12 @@ number is worse than a missing one.
 - **An OI of 0 after a contract has held OI counts as no reading.** Otherwise
   one dropped quote would draw the whole strike as covered, then written back
   a minute later.
+- **A contract that has not traded today is at its close.** Until its first
+  trade a broker repeats its last session: the last open interest it saw, which
+  can miss the exchange's settled figure, and sometimes the whole of that day's
+  volume. The time of its last trade tells (`last_trade_time`, which Upstox
+  sends). OI Profile, OI Change, Smart OI and the recorder all follow this, so a
+  contract nobody traded shows no change and no volume in any of them.
 - **A premium of 0 means "not traded yet"**, not a price.
 - **A contract unseen for longer than the quiet break starts over** from its
   next reading, instead of drawing hours of change as one step.
@@ -221,17 +227,22 @@ the chart. Each strike has a call bar and a put bar, with:
     second chart costs nothing.
   - The chart refreshes every 180 s (setting: Refresh), with a random 0–10 s
     offset so many charts do not hit the broker at once.
-  - There are no refreshes while the market is closed or the tab is hidden.
+  - While the market is closed it asks every 15 minutes, and again as it opens.
+    A failed refresh is tried again after 30 s. Nothing is asked while the tab is
+    hidden.
+  - With several expiries, only strikes that every one of them was read for are
+    drawn. If one cannot be read, the refresh fails and the last bars stay up.
 - **Live overlay:** if the broker's WebSocket carries OI (Upstox does), each
   tick's OI replaces the polled value.
   - Bars redraw every 2 seconds.
   - A tick of 0 OI is treated as unknown, not as an emptied contract.
-  - A tick ages out after one refresh beat, and the polled value comes back.
+  - A tick gives way to a newer refresh, and stands until then.
 - **Previous session's close (the anchor for Change in OI):**
   1. **The NSE F&O bhavcopy comes first.** This is NSE's official end-of-day
      file: about 1.1 MB, 35,657 contracts, parsed in about 1 s.
+     BSE's own file does the same for SENSEX and BANKEX.
   2. **Fallback:** one broker daily-history call per leg. This is used for
-     BFO, MCX and anything the bhavcopy does not cover.
+     MCX and anything the files do not cover.
 
 ### Formulas
 - **OI:** the contract's open interest, shown in lakhs (L) or crores (Cr).
@@ -261,11 +272,12 @@ the chart. Each strike has a call bar and a put bar, with:
 | Setting | Meaning |
 |---|---|
 | Underlying / Exchange | Blank follows the chart |
-| Expiries To Combine / Expiry Used | Sum 1–6 expiries, or pin specific ones. A pinned series that has stopped trading is skipped and the status line names it |
+| Expiries To Combine / Expiry Used | Sum 1–6 expiries, or pin specific ones. A pinned series that has stopped trading is skipped and the information table names it |
 | Mode | Open Interest, Change in OI (Daily), or both side by side |
 | Strikes Around ATM | 5 / 10 / 25 / 50. Fewer strikes means a faster load |
 | Previous Session Outline | Yesterday's OI drawn as an outline over today's bar |
-| Max Pain Marker, Support And Resistance Walls | On or off |
+| Max Pain Marker, Support And Resistance Walls | On or off. Their names stand above or below the strike's bars |
+| Information Table, Table Position | The summary table, on or off, in one of nine places (top, middle or bottom by left, center or right) |
 | Colours | Calls red / puts green (default), or the reverse |
 
 ### Verified against
@@ -292,8 +304,10 @@ the chart. Each strike has a call bar and a put bar, with:
 
 **Changes are marked.** A bar whose open interest changed slides and blinks, then
 keeps the changed part in blue for 30 seconds: solid is added, hollow is closed.
-The six largest carry their amount, and the status line keeps the biggest one with
-its time. Settings: "Highlight Changes" and "Keep Highlight For (seconds)".
+The six largest within five strikes of the money carry their amount, C for a call
+and P for a put, and the information table keeps the biggest one with its time. Two charts
+of one underlying, such as the NIFTY future and the index, name the same six at any
+zoom; an amount whose strike is off a chart is not drawn there. Settings: "Highlight Changes" and "Keep Highlight For (seconds)".
 
 ![OI Profile, NIFTY 01DEC26, 30-Nov-2026 15:14](images/oi-guide/1-oi-profile.png)
 
@@ -1052,7 +1066,8 @@ every number on it comes from the server endpoint `/vegaanalysis/api/data`.
     `broker/<name>/api/minute_candles.py`; today that is Upstox.
 - **Past days, kept (`db/vega_history/`):** each finished day's call and put
   lines, one value a minute, for Auto and Fixed strikes. Vega Analysis (strike
-  window) draws them on the chart and loads more as you scroll back.
+  window) and Vega Difference draw them on the chart and load more as you scroll
+  back.
   - A longer candle shows the last minute inside it: a daily candle shows the
     day's closing value. Each day starts again from 0.
   - Auto uses the ATM at the end of the day, which nobody knew that morning.
@@ -1062,6 +1077,18 @@ every number on it comes from the server endpoint `/vegaanalysis/api/data`.
     Vega Analysis page's own calculation. Off with `VEGA_HISTORY_ENABLED=false`.
   - A day with a price missing is left out with its reason and tried again on
     the next evenings.
+- **The expiry of a past day** is the nearest one the exchange listed on that day,
+  read from its end-of-day file (`services/listed_strikes.py`). The symbol list
+  drops a contract once it has expired, so after an expiry day it names the next
+  week's for it. Without the file the day is not drawn, and the page says why.
+  MCX has no such file: its past days take the nearest expiry still listed.
+- **The opening minute:** every change of the day is measured from 09:15. Where
+  today's minutes come from the OI Flow record, 09:15 is taken from the broker's own
+  candle for the options, the index and the future alike: the recorded price is the
+  feed's a moment after the minute turned, and on 1 January 2027 that put the whole
+  line about 0.7 off. That is one history request per contract and day.
+- **The details table of the chart study** is at the top right. Its Table Position
+  setting has nine places; on the right it is over the latest candles.
 - **StockMojo data (optional):** with `VEGA_SOURCE=stockmojo_first` and a
   StockMojo login saved on the server (`db/stockmojo_auth.json`), the
   StockMojo reading is read from StockMojo itself for every F&O stock and NSE
@@ -1228,14 +1255,24 @@ session open, and draws two running totals with cross signals and a chop band.
 ### Data
 - **Legs:** the ATM CE and PE 1-minute candles for each session in the
   lookback (default 5).
-- **Price:** the front-month future (as the TradingView script uses NIFTY1!),
-  or the chart's own price.
+- **Expiry and future:** the nearest expiry the exchange lists, and the future that
+  expires with the month's last options, so a holiday week is right. Earlier days,
+  whose contracts are no longer listed, go by the weekday.
+- **Price:** the future that expires with the options. A weekly expiry has no
+  future, so it is priced on the index. Off, it is the chart's own price.
+  - The TradingView script always uses the front-month future (NIFTY1!). For its
+    numbers, type that future under Underlying Future.
+  - With weekly options that future can stand so far above the index that no
+    volatility explains the call's price. On 1 January 2027 (117 points) the call
+    line fell to -279 and stood still; priced on the index it was at -9.
+  - The index has no price after 15:30, so the totals stand still from then on.
+- **A past day that could not be read** is asked for again after a minute.
 - **History:** past days come from the options store.
 - **Live updates:** these arrive on the Writer Flow minute event.
-- **ATM:** locked from the future's **opening price** at each session start, so
-  1m and 5m charts pick the same strike. On a chart of another symbol, the
-  study waits for the future instead of guessing a wrong strike. This fixed a
-  bug where a BHEL chart asked for a "400" NIFTY strike.
+- **ATM:** locked from that price's **opening** at each session start, so 1m and
+  5m charts, and the index and the future, pick the same strike. On a chart of
+  another symbol, the study waits for it instead of guessing a wrong strike.
+  This fixed a bug where a BHEL chart asked for a "400" NIFTY strike.
 
 ### Formulas
 - **IV:** solved by Black-76 using bisection.
@@ -1306,8 +1343,8 @@ The premium rose 30.45 because the index rose, yet volatility alone took
   whole leans.
 
 **About the example:** it uses the parity forward with r = 0, as section 7
-does. The chart's defaults price on the front-month future with a 6.5% rate,
-so its numbers on this day would differ a little. The formula is the same.
+does. The chart's defaults price this weekly expiry on the index with a 6.5%
+rate, so its numbers on this day would differ a little. The formula is the same.
 
 ---
 
@@ -1361,7 +1398,9 @@ The rest of this section is what the page draws, from either source.
 put open interest since the candle before. Above zero is added, below is closed.
 
 - **First candle of a day:** measured from the close before, using the exchange's
-  own file when it is in hand and the last recorded reading otherwise.
+  own file when it is in hand and the last recorded reading otherwise. A contract
+  has no change before its first trade of the day; days kept before this rule stay
+  as they are.
 - **Expiries Included:** by nearness, not by date, so a saved chart rolls on by
   itself. The pane names the dates of the day under the pointer.
 - **Strikes Above/Below ATM:** a window fixed for the whole day around that day's
@@ -1388,7 +1427,9 @@ in a banner.
   on; before that some 1m candles are empty, and the page says so. About 420
   of Upstox's 2,000 requests in 30 minutes, on top of the candles' 600.
 - **Nothing partial.** A minute in which any strike of the stock was not
-  answered is left out, and the page says how many readings failed.
+  answered is left out, and the page says how many readings failed. A strike that
+  nobody holds counts as 0, and one that is listed on one side only is not waited
+  for.
 - **Kept** in `db/stock_oi/date=<day>/day.parquet` (`STOCK_OI_DIR`), as many
   days as `MINUTE_CANDLES_KEEP_DAYS`. A past day can be shown from the day
   recording began, for the nearest expiry of that day only.

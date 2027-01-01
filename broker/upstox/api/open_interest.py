@@ -8,9 +8,11 @@ from __future__ import annotations
 
 import urllib.parse
 from collections.abc import Sequence
+from datetime import datetime
 from typing import Any, NamedTuple
 
 from broker.upstox.api.data import FULL_QUOTE_BATCH_SIZE, get_api_response
+from database.market_calendar_db import IST, ist_midnight_ms
 from database.token_db import get_tokens_bulk
 
 MAX_CONTRACTS = FULL_QUOTE_BATCH_SIZE
@@ -24,14 +26,17 @@ class Reading(NamedTuple):
     oi: int
 
 
-def _reading(row: dict[str, Any]) -> Reading | None:
+def _reading(row: dict[str, Any], day_start_ms: int) -> Reading | None:
     # Absent is not zero: a row without open interest is not an answer.
     if row.get("oi") is None:
         return None
     try:
+        # Until a contract trades, Upstox may still send its last day's volume: on
+        # 1-Jan-2027 at 09:15, 190 stock options held 1.26 crore of it.
+        earlier = 0 < int(row.get("last_trade_time") or 0) < day_start_ms
         return Reading(
             price=float(row.get("last_price") or 0),
-            volume=int(row.get("volume") or 0),
+            volume=0 if earlier else int(row.get("volume") or 0),
             oi=int(row["oi"]),
         )
     except (TypeError, ValueError):
@@ -57,8 +62,9 @@ def latest_readings(auth_token: str, symbols: Sequence[str], exchange: str) -> d
         errors = answer.get("errors") or [{}]
         raise ConnectionError(f"Upstox refused the open interest: {errors[0].get('message')}")
     out: dict[str, Reading] = {}
+    day_start_ms = ist_midnight_ms(datetime.now(IST).date())
     for row in (answer.get("data") or {}).values():
-        symbol, reading = by_key.get(row.get("instrument_token")), _reading(row)
+        symbol, reading = by_key.get(row.get("instrument_token")), _reading(row, day_start_ms)
         if symbol and reading:
             out[symbol] = reading
     return out

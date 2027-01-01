@@ -619,21 +619,26 @@ many open charts do not arrive together, and skips entirely while the tab is
 hidden. A closed market stretches the beat to fifteen minutes rather than
 stopping it, because only a fetch can tell the chart that the next session has
 opened - stopping outright leaves a chart left open overnight dead until it is
-reloaded. A scheduled beat never starts while another request is in flight.
+reloaded. The answer names today's open while it is ahead (`opens_at`), and the
+beat is cut short to land on it. A failed request is tried again after thirty
+seconds. A scheduled beat never starts while another request is in flight.
 A settings change (a new underlying, expiry or mode) does start one at once
 without waiting, so two can overlap briefly; a generation counter is what
 stops the slow answer for the instrument you have left from painting over the
 one you are looking at.
 
 **Live between polls, from ticks already flowing.** Where the broker's feed
-carries open interest, the indicator streams the contracts of the strikes on
-screen, plus three either side, through `subscribeQuotes` (see below) and moves
-the bars as ticks arrive, repainting at most every two seconds. It streams at
-most 160 contracts, the ones nearest the middle of the screen, because the
-broker feed is shared with every chart and watchlist on the account. Each
-contract is its own subscription, so a pan, a zoom or a chain recentred on a
-new ATM adds and drops only the difference: a contract still on screen keeps
-streaming and keeps its last tick. The poll then only sets the anchors and
+carries open interest, the indicator streams its contracts through
+`subscribeQuotes` (see below) and moves the bars as ticks arrive, repainting at
+most every two seconds. It streams at most 160 contracts, because the broker feed
+is shared with every chart and watchlist on the account. A chain that fits is
+streamed whole, so the totals do not depend on the zoom; a larger one streams the
+strikes within five of the money, then those on screen plus three either side.
+Every OI Profile on the page repaints on one shared beat, and charts with the same
+selection share each refresh and every live number either of them streams, so they
+show the same. Each contract is its own subscription, so a pan, a zoom or a chain
+recentred on a new ATM adds and drops only the difference: a contract still on
+screen keeps streaming and keeps its last tick. The poll then only sets the anchors and
 picks up contracts the feed does not cover. Brokers whose feed sends no `oi`
 keep the polled numbers; see
 [oi-profile-live-oi.md](oi-profile-live-oi.md) for which brokers send it.
@@ -647,12 +652,14 @@ routine refresh asks once, because the change answer already carries the open
 interest: asking twice cost two option-chain quotes per beat and, while the
 second was on its way, swapped the change bars for totals.
 
-**A profile that cannot load says why.** A status line at the top of the pane,
-just left of the bars so it never covers one, shows
-when the bars were last refreshed, or the reason they are not there: no option
-expiries for the underlying, or a refresh that failed and is being retried (the
-last good bars stay up). Every one of those used to be silent, so a profile
-that could not load looked the same as one with nothing to show.
+**A profile that cannot load says why.** The information table on the chart
+holds the put/call ratio, the change since yesterday, support, resistance, max
+pain, the biggest change and when the bars were last refreshed, or the reason
+they are not there: no option expiries for the underlying, or a refresh that
+failed and is being retried (the last good bars stay up). **Table Position**
+puts it in one of nine places, top, middle or bottom by left, center or right.
+A top place starts under the chart's own text, and a right one stands beside
+the bars, never on them.
 
 **A toolbar control of its own.** Because it is a view of the whole option
 chain rather than one more line on the price, `/trading` gives OI Profile a
@@ -667,7 +674,7 @@ tracking a single listener. It prints what the bars currently are: totals under
 **Open Interest**, the session's build under **Change in OI**, in lakhs and
 crores the way the numbers are actually read. It also prints the other half -
 the day's change with its percentage under Open Interest, the totals under
-Change in OI - and that strike's put/call ratio. The status line adds the
+Change in OI - and that strike's put/call ratio. The information table adds the
 overall PCR across every strike fetched.
 
 **Both views at once.** Mode has a third value, **Both, side by side**: the
@@ -690,14 +697,15 @@ when it is older than a refresh beat.
 Settings worth knowing: **Strikes Around ATM** (5/10/25/50) is the one that
 decides how much work a refresh is; **Previous Session Outline** draws the
 dashed box showing what each strike carried into the day; **Max Pain Marker**
-labels the strike where the most option value expires worthless (with expiries
+labels the strike where the most option value expires worthless, its name above
+or below that strike's bars and never on them (with expiries
 combined, it is the nearest expiry's and names it: max pain is where one expiry
 settles, and the summed bars are not an expiry); **Colours**
 switches between calls-red (Sensibull, Upstox) and calls-green (the OpenAlgo
 `/oiprofile` page); **Exchange** left on Auto sends SENSEX and BANKEX to BFO,
 tries NFO for everything else, and falls back to BFO and then MCX when the
 first guess lists no options, so a CRUDEOIL or GOLD chart needs no setting
-either; **Status Line** turns the top-right status off.
+either; **Information Table** turns the table off.
 
 ---
 

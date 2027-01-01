@@ -169,7 +169,7 @@ def test_the_index_and_its_future_keep_the_price_each_minute_ended_on(book, monk
             return datetime(2026, 12, 23, 10, cls.minute, 0, 9000, tzinfo=IST)
 
     monkeypatch.setattr(lob, "datetime", Clock)
-    monkeypatch.setattr(lob, "_earlier_session", lambda *a: False)
+    monkeypatch.setattr(lob, "earlier_session", lambda *a: False)
     spot, future, option = "NSE_INDEX:NIFTY", "NFO:NIFTY29DEC26FUT", "NFO:NIFTY29DEC2625400CE"
     book._info = {
         key: {"underlying": "NIFTY", "kind": kind}
@@ -405,3 +405,79 @@ def test_mcx_smart_oi_never_takes_nse_s_file():
         {"exchange": "MCX", "symbol": "CRUDEOIL16DEC267800CE", "strike": 7800.0, "side": "CE"}
     ]
     assert soi._official_close(date(2026, 12, 1), samples) is None
+
+
+# --- a contract that has not traded, and a request that failed ----------------
+
+
+@pytest.fixture
+def chain_book(book, monkeypatch):
+    """A book of three strikes the feed does not hold, NIFTY at 25,916."""
+    legs = {
+        f"NIFTY02FEB27{k}{s}": (float(k), s, 65)
+        for k in (25850, 25900, 25950)
+        for s in ("CE", "PE")
+    }
+    monkeypatch.setattr(book, "contracts", lambda u, ex, e: legs)
+    monkeypatch.setattr("services.oi_flow_recorder_service.options_exchange", lambda q: "NFO")
+    book.on_tick({"symbol": "NIFTY", "exchange": "NSE_INDEX", "data": {"ltp": 25916.0}})
+    return book
+
+
+def test_a_chain_says_when_each_contract_last_traded(chain_book, monkeypatch):
+    def multiquotes(symbols, api_key=None, **_):
+        data = {"ltp": 567.0, "oi": 1430, "volume": 0, "last_trade_time": 1798709443000}
+        return True, {"results": [{**s, "data": data} for s in symbols]}, 200
+
+    monkeypatch.setattr("services.quotes_service.get_multiquotes", multiquotes)
+    monkeypatch.setattr("database.auth_db.get_first_available_api_key", lambda: "k")
+    ok, chain, _ = chain_book.option_chain("NIFTY", "NSE_INDEX", "02FEB27", 1, caller="t")
+    assert ok
+    times = {leg["last_trade_time"] for row in chain["chain"] for leg in (row["ce"], row["pe"])}
+    assert times == {1798709443000}
+
+
+@pytest.mark.parametrize(
+    ("row", "earlier"),
+    [
+        ({"ltt": 1_798_741_799_999}, True),
+        ({"ltt": 1_798_741_800_000}, False),
+        ({"last_trade_time": 1_798_709_443_000}, True),
+        ({"last_trade_time": 1_798_709_443}, True),  # in seconds, as some brokers send it
+        ({"ltt": 1_483_200_000}, False),  # seconds since 1980: this morning, not 2017
+        ({"ltt": None}, False),
+        ({}, False),
+    ],
+)
+def test_only_a_known_earlier_trade_makes_a_contract_untraded(row, earlier):
+    start_of_1_jan_2027 = 1_798_741_800_000
+    assert lob.earlier_session(row, start_of_1_jan_2027) is earlier
+
+
+def test_a_failed_request_is_not_a_chain_with_strikes_missing(chain_book, monkeypatch, caplog):
+    monkeypatch.setattr("database.auth_db.get_first_available_api_key", lambda: "k")
+    monkeypatch.setattr(
+        "services.quotes_service.get_multiquotes",
+        lambda symbols, api_key=None, **_: (False, {"message": "Too many requests"}, 500),
+    )
+    ok, answer, status = chain_book.option_chain("NIFTY", "NSE_INDEX", "02FEB27", 1, caller="t")
+    assert (ok, status) == (False, 502)
+    assert answer["status"] == "error"
+    assert "Too many requests" in caplog.text
+
+
+def test_a_contract_the_broker_does_not_know_is_left_out_of_the_chain(chain_book, monkeypatch):
+    def multiquotes(symbols, api_key=None, **_):
+        data = {"ltp": 5.0, "oi": 65, "volume": 1}
+        known = [s for s in symbols if not s["symbol"].endswith("25950PE")]
+        return True, {"results": [{**s, "data": data} for s in known]}, 200
+
+    monkeypatch.setattr("services.quotes_service.get_multiquotes", multiquotes)
+    monkeypatch.setattr("database.auth_db.get_first_available_api_key", lambda: "k")
+    ok, chain, _ = chain_book.option_chain("NIFTY", "NSE_INDEX", "02FEB27", 1, caller="t")
+    assert ok
+    assert [sorted(r) for r in chain["chain"]] == [
+        ["ce", "pe", "strike"],
+        ["ce", "pe", "strike"],
+        ["ce", "strike"],
+    ]

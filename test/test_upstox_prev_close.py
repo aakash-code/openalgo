@@ -1,8 +1,9 @@
-"""The previous close is the previous session's, never today's running close."""
+"""Upstox's full quote: the previous close is the previous session's, never today's running
+close, and the last trade says which session the rest of the quote belongs to."""
 
 import pytest
 
-from broker.upstox.api.data import _previous_close
+from broker.upstox.api.data import BrokerData, _previous_close
 
 # A real v2 answer: ohlc.close follows the last price intraday, net_change is right.
 RUNNING = {"last_price": 293.5, "net_change": 7.5, "ohlc": {"open": 286.8, "close": 293.5}}
@@ -34,3 +35,21 @@ def test_nothing_usable_gives_zero(empty):
 def test_unreadable_numbers_fall_back_to_the_day_close():
     junk = {"last_price": "abc", "net_change": "x", "ohlc": {"close": 12}}
     assert _previous_close(junk, None) == 12.0
+
+
+@pytest.mark.parametrize(
+    ("sent", "kept"),
+    [
+        # As Upstox sends it (1-Jan-2027): NIFTY02FEB2725650PE, last traded the day before.
+        ("1798709443000", 1798709443000),
+        (1798709443000, 1798709443000),
+        ("0", None),
+        ("", None),
+        (None, None),
+    ],
+)
+def test_the_last_trade_is_passed_on_when_there_is_one(sent, kept):
+    quote = {"last_price": 567.0, "volume": 0, "oi": 1430.0, "last_trade_time": sent}
+    got = BrokerData.__new__(BrokerData)._quote_from_full_v3(quote)
+    assert got.get("last_trade_time") == kept
+    assert got["oi"] == 1430

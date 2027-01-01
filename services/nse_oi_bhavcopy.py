@@ -36,7 +36,7 @@ from typing import NamedTuple
 import pytz
 from cachetools import TTLCache
 
-from database.market_calendar_db import is_market_holiday
+from database.market_calendar_db import get_effective_session_window, is_market_holiday
 from utils.httpx_client import get_httpx_client
 from utils.keyed_locks import KeyedLocks
 from utils.logging import get_logger
@@ -322,16 +322,33 @@ def _displayed_session(today: date, exchange: str = "NFO", before_open: bool = F
     return today
 
 
+def _last_opened_session(now: datetime, exchange: str) -> date:
+    """The last day whose trading hours have begun, for an exchange with no file (MCX).
+
+    Its hours are the calendar's own: MCX opens at 09:00, and on some holidays
+    only for the evening. By the plain date, the close read before the open was
+    the one before the last session, and kept under the new day it was still
+    used after it: the day's change covered two sessions. The date stands when
+    the calendar will not say.
+    """
+    for back in range(_MAX_LOOKBACK_DAYS + 1):
+        day = now.date() - timedelta(days=back)
+        window = get_effective_session_window(day, exchange)
+        if window and window["start_ms"] <= now.timestamp() * 1000:
+            return day
+    return now.date()
+
+
 def displayed_session(exchange: str, now: datetime | None = None) -> date:
     """The session on screen now (_displayed_session), remembered for the day.
 
     The calendar cannot change within a day, so each answer is kept: a request
     pays the calendar read once per exchange, day and side of the open. An
-    exchange the files do not cover (MCX) is answered with the date, as before.
+    exchange the files do not cover (MCX) goes by its own trading hours.
     """
     now = now.astimezone(_IST) if now is not None else datetime.now(_IST)
     if exchange not in _SOURCES:
-        return now.date()
+        return _last_opened_session(now, exchange)
     key = (exchange, now.date(), now.time() < SESSION_OPEN)
     with _lock:
         known = _sessions.get(key)

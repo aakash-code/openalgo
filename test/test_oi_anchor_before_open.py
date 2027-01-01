@@ -36,6 +36,15 @@ def _file(oi: int) -> bytes:
     return text.getvalue().encode()
 
 
+def _mcx_hours(day, _exchange):
+    """MCX from 09:00 on weekdays, and only from 17:00 on 9-Dec-2026, as on a holiday morning."""
+    if day.weekday() >= 5:
+        return None
+    opens = IST.localize(datetime(day.year, day.month, day.day, 17 if day.day == 9 else 9))
+    start = int(opens.timestamp() * 1000)
+    return {"start_ms": start, "end_ms": start + 6 * 3_600_000, "is_special": False}
+
+
 @pytest.fixture(autouse=True)
 def _isolated(monkeypatch):
     for store in (
@@ -54,6 +63,7 @@ def _isolated(monkeypatch):
 
     monkeypatch.setattr(bhav, "_download", download)
     monkeypatch.setattr(bhav, "is_market_holiday", lambda day, exchange=None: day.weekday() >= 5)
+    monkeypatch.setattr(bhav, "get_effective_session_window", _mcx_hours)
     yield downloads
     for store in (
         bhav._book_cache,
@@ -103,10 +113,28 @@ def test_before_the_open_the_last_session_is_on_screen():
     assert at(2026, 12, 14, 8, 0) == date(2026, 12, 11)  # Monday before the open, too
 
 
-def test_an_exchange_without_a_file_keeps_the_date():
-    assert bhav.displayed_session("MCX", IST.localize(datetime(2026, 12, 9, 3, 58))) == date(
-        2026, 12, 9
-    )
+@pytest.mark.parametrize(
+    ("moment", "session"),
+    [
+        ((2026, 12, 8, 8, 59), date(2026, 12, 7)),
+        ((2026, 12, 8, 9, 0), date(2026, 12, 8)),
+        ((2026, 12, 8, 23, 50), date(2026, 12, 8)),
+        ((2026, 12, 9, 12, 0), date(2026, 12, 8)),  # the evening session only, and not yet
+        ((2026, 12, 9, 17, 0), date(2026, 12, 9)),
+        ((2026, 12, 12, 11, 0), date(2026, 12, 11)),  # Saturday shows Friday
+        ((2026, 12, 14, 8, 0), date(2026, 12, 11)),  # Monday before the open, too
+    ],
+)
+def test_an_exchange_without_a_file_goes_by_its_own_hours(moment, session):
+    # By the plain date, MCX's close read before 09:00 was the one before the last session, and
+    # it was kept under the new day's date: after the open the change covered two sessions.
+    assert bhav.displayed_session("MCX", IST.localize(datetime(*moment))) == session
+
+
+def test_an_exchange_without_a_file_keeps_the_date_when_the_calendar_is_silent(monkeypatch):
+    monkeypatch.setattr(bhav, "get_effective_session_window", lambda day, exchange: None)
+    at = IST.localize(datetime(2026, 12, 9, 3, 58))
+    assert bhav.displayed_session("MCX", at) == date(2026, 12, 9)
 
 
 def test_before_the_open_the_anchor_is_the_session_before_the_last(clock):
@@ -222,3 +250,53 @@ def test_the_remembered_sessions_never_outgrow_one_day():
                 bhav.displayed_session(exchange, IST.localize(datetime(2026, 12, day, hour, 30)))
     assert len(bhav._sessions) <= 4
     assert {key[1] for key in bhav._sessions} == {date(2026, 12, 30)}
+
+
+# --- the broker's own daily candles, for what no file covers ---------------------
+
+
+def _daily(day, oi):
+    """A daily candle as brokers date it, at midnight IST."""
+    at = IST.localize(datetime(2026, 12, day)).timestamp()
+    return {
+        "open": 1,
+        "high": oi,
+        "low": 1,
+        "close": 1,
+        "volume": 1,
+        "oi": oi,
+        "timestamp": int(at),
+    }
+
+
+@pytest.mark.parametrize(
+    ("rows", "session", "close"),
+    [
+        # Just after the open the day has no candle of its own: the newest is the close before.
+        ([_daily(7, 3000), _daily(8, 3400)], date(2026, 12, 9), 3400),
+        ([_daily(7, 3000), _daily(8, 3400), _daily(9, 3600)], date(2026, 12, 9), 3400),
+        # Before the open the last session is shown, measured from the one before it.
+        ([_daily(7, 3000), _daily(8, 3400)], date(2026, 12, 8), 3000),
+        ([_daily(7, 3000), _daily(8, 3400), _daily(9, 3400)], date(2026, 12, 8), 3000),
+        # Not traded on the 7th or the 8th: what it held then is what it closed the 4th with.
+        ([_daily(4, 2500), _daily(9, 2600)], date(2026, 12, 9), 2500),
+        ([_daily(9, 2600)], date(2026, 12, 9), 0),
+    ],
+)
+def test_the_close_before_is_the_last_candle_dated_before_the_session(rows, session, close):
+    assert svc._previous_session_oi(rows, session) == close
+
+
+def test_an_mcx_contract_is_measured_from_the_close_before_its_session(clock, monkeypatch):
+    legs = [{"symbol": "CRUDEOIL16DEC265800CE", "oi": 3600}]
+    monkeypatch.setattr(svc, "_history_rows", lambda *a, **k: [_daily(7, 3000), _daily(8, 3400)])
+
+    def measured_from():
+        svc._fetch_prev_session_oi(legs, "MCX", "key")
+        svc._anchor_executor.submit(lambda: None).result(timeout=30)
+        return svc._fetch_prev_session_oi(legs, "MCX", "key")
+
+    clock(2026, 12, 9, 8, 0)
+    assert measured_from() == ({"CRUDEOIL16DEC265800CE": 3000}, False)
+    clock(2026, 12, 9, 17, 1)
+    assert measured_from() == ({"CRUDEOIL16DEC265800CE": 3400}, False)

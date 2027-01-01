@@ -35,9 +35,81 @@ fix, live in [docs/releases](releases/).
   turns it off and "Keep Highlight For" sets 5 to 300 seconds. Between refreshes
   it follows the live feed, so it needs a broker whose feed carries open interest;
   with any other it marks what each refresh brings.
-- **OI Profile's Support, Resistance and Max Pain names no longer cover each
-  other.** On expiry day all three can sit on one strike. Each name now keeps a
-  place of its own beside its line, and a blue change amount moves left of them.
+- **OI Profile reads the same on two charts of one underlying.** With the NIFTY
+  future and the index side by side at different zooms, the blue amounts and the
+  calls and puts totals differed, because each chart counted live changes only for
+  the strikes on its own screen. Both now name the six largest changes within five
+  strikes of the money, marked C for calls and P for puts, and share each refresh.
+  Amounts that would overlap are set side by side instead of left out. A large
+  change further from the money keeps its blue mark but no amount. The status line
+  also says how many expiries are really added up; it said 1 when several were
+  ticked under "Expiry Used". With more than 160 contracts, strikes on neither
+  screen still follow the refresh (three minutes by default).
+- **Open interest: a contract nobody has traded today no longer shows a change.**
+  Until a contract trades, the broker repeats the last figure it saw, which can miss
+  the exchange's settled close by a few lots. OI Profile, OI Change and Smart OI read
+  the gap as positions added or closed. Such a contract is now shown at its close
+  until its first trade, in the chart, on the page and from the live feed. With
+  Upstox, `/api/v1/quotes`, `/multiquotes` and `/optionchain` also send
+  `last_trade_time`. Days of OI Change already kept are not reworked.
+- **OI Profile: wrong or misleading figures fixed.**
+  - When the broker did not answer, every strike was drawn as 0, and with several
+    expiries one that failed was silently left out, which looked like positions
+    closed. The last bars now stay, with a note, and the chart tries again in 30
+    seconds.
+  - With several expiries, strikes that only the far ones list were drawn beside full
+    totals (BANKNIFTY 54000 held June alone). Only strikes read for every expiry are
+    shown, so a BANKNIFTY chart of five expiries covers fewer strikes than before.
+  - MCX before 09:00, and any contract just after the open, could be measured from a
+    close one session too old.
+  - A chart or page open before the bell showed yesterday for up to 15 minutes after
+    it, and the page called yesterday's change "Today". Both now ask again as the
+    market opens, and the page names the session.
+  - A live figure could stay over a newer refresh, and a quiet contract went back to
+    an older figure after three minutes. The newer of the two is now shown.
+  - On `/oiprofile`, a dragged window stopped at the first minute of its last candle,
+    and one candle could not be selected. A contract first traded inside the window
+    counted its whole open interest as added.
+  - A failed expiry lookup said the underlying has no options, or on the page said
+    nothing. It now says the load failed.
+- **Smart OI of stocks is no longer empty.** One strike that nobody holds, or that is
+  listed on one side only, kept every minute of the stock off the chart. The first
+  candle of a day also counted an older day's volume for contracts that had not
+  traded yet; stored days keep that. The live minute of an index no longer adds the
+  last session's volume of such contracts.
+- **The option chain API says when prices did not come.** `quotes_included` in
+  `/api/v1/optionchain` was `true` even when the broker had not answered and every
+  figure was a placeholder 0. It is now `false` then.
+- **OI Profile's black information line is now a table you can place.** It shows the
+  same facts in rows: put/call ratio, change since yesterday, support, resistance,
+  max pain, the biggest change and the time of the last refresh. "Table Position" has
+  nine places, top, middle or bottom by left, center or right. It stays clear of the
+  chart's own text at the top, of the bars and of the blue amounts. In a narrow chart
+  the left, center and right places come close together.
+- **OI Profile's Support, Resistance and Max Pain names no longer cover each other or
+  a bar.** On expiry day all three can sit on one strike. Each name now stands above
+  or below the bars of its strike, and a call's blue amount and a put's have a line
+  each.
+- **Vega Difference shows the right numbers on past days.** Once a contract had
+  expired, its days were drawn from the next one's: NIFTY's 29 December ended at 40.24
+  instead of 8.93, and SENSEX's 31 December at -151.57 instead of -85.80. Finished days
+  now come from the ones OpenAlgo keeps, the same as in Vega Analysis, ten in one
+  request instead of one slow request each. Where none are kept (BANKNIFTY, FINNIFTY),
+  the expiry comes from the exchange's own list of that day, on the `/vegaanalysis`
+  page too. If that list cannot be read, the day is left empty and says why.
+- **Vega Difference on an expiry day keeps its last value** from 15:30 to the close,
+  and a chart opened before the day's first price fills in by itself. It stayed
+  empty all day.
+- **Today's vega lines start from the broker's own 09:15 price.** With the live option
+  book on (`OI_BOOK_ENABLED`) they started from the feed's price a moment later, which
+  moved NIFTY's whole call line by about 0.7 on 1 January. This asks the broker for one
+  more price history per contract and day, about 33 for each index opened.
+- **The details table of Vega Analysis is on the right,** and its "Table Position"
+  setting puts it in any of nine places.
+- **The ATM straddle reads the expiry the exchange lists.** It went by the weekday, so
+  from 20 January 2027 it would have asked for NIFTY contracts of the 26th, a holiday.
+  SENSEX and other indices now work with Expiry left blank. "Dark candles only on higher
+  volume" in Vega Difference had the same fault on the day before such a holiday month.
   Vega Difference writes the name of its dark green and dark red box at the box's
   start, so it no longer runs over the profile's bars.
 - **Vega Analysis (strike window) shows its past days on the chart.** Scroll back

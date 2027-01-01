@@ -38,6 +38,11 @@ export interface MarketData {
    * tells a consumer how old the open interest really is.
    */
   oi_updated_at?: number
+  /**
+   * Epoch ms of the last trade, from a feed that says. Until a contract trades, a feed
+   * repeats its last session's figures, and only this tells them from today's.
+   */
+  last_trade_time?: number
   change?: number
   change_percent?: number
   timestamp?: string
@@ -103,6 +108,7 @@ interface QuotesApiData {
   bid?: number
   ask?: number
   oi?: number
+  last_trade_time?: number
 }
 
 interface MultiQuotesResult {
@@ -115,6 +121,13 @@ interface MultiQuotesApiResponse {
   status: 'success' | 'error'
   results?: MultiQuotesResult[]
   message?: string
+}
+
+/** A feed's time as epoch ms. Brokers send seconds or milliseconds, as a number or as text. */
+function epochMs(value: unknown): number | undefined {
+  const time = Number(value)
+  if (!(time > 0)) return undefined
+  return time < 1e11 ? time * 1000 : time
 }
 
 export class MarketDataManager {
@@ -577,7 +590,7 @@ export class MarketDataManager {
         case 'market_data': {
           const symbol = (data.symbol as string).toUpperCase()
           const exchange = (data.exchange as string).toUpperCase()
-          const marketDataPayload = (data.data || {}) as MarketData
+          const marketDataPayload = (data.data || {}) as MarketData & { ltt?: unknown }
           const dataKey = `${exchange}:${symbol}`
 
           // Update cache
@@ -594,6 +607,10 @@ export class MarketDataManager {
             oi: marketDataPayload.oi ?? newData.oi,
             oi_updated_at:
               typeof marketDataPayload.oi === 'number' ? Date.now() : newData.oi_updated_at,
+            last_trade_time:
+              epochMs(marketDataPayload.last_trade_time) ??
+              epochMs(marketDataPayload.ltt) ??
+              newData.last_trade_time,
             change: marketDataPayload.change ?? newData.change,
             change_percent: marketDataPayload.change_percent ?? newData.change_percent,
             timestamp: marketDataPayload.timestamp ?? newData.timestamp,
@@ -837,6 +854,7 @@ export class MarketDataManager {
             volume: result.data.volume ?? newData.volume,
             oi: result.data.oi ?? newData.oi,
             oi_updated_at: typeof result.data.oi === 'number' ? Date.now() : newData.oi_updated_at,
+            last_trade_time: epochMs(result.data.last_trade_time) ?? newData.last_trade_time,
             bid_price: result.data.bid ?? newData.bid_price,
             ask_price: result.data.ask ?? newData.ask_price,
           })

@@ -112,10 +112,10 @@ for (const [listed, asked, note] of [
     try {
       await waitFor(() => asks.length > 0, 'the profile request')
       assert.equal(asks[0], asked)
-      await waitFor(() => h.texts().some((t) => t.startsWith('OI Profile: Updated')), 'the status line')
-      const status = h.texts().find((t) => t.startsWith('OI Profile: Updated'))
-      if (note) assert.ok(status.includes(note), status)
-      else assert.ok(!status.includes('no longer trades'), status)
+      await waitFor(() => h.texts().some((t) => t.startsWith('Updated')), 'the table')
+      const table = h.texts().join(' ')
+      if (note) assert.ok(table.includes(note), table)
+      else assert.ok(!table.includes('no longer trades'), table)
     } finally {
       h.teardown?.()
     }

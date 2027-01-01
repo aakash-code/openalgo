@@ -64,10 +64,32 @@ test('legs from several expiries mix live and polled', () => {
   assert.equal(chain[0].ce_oi_change, 400)
 })
 
-test('a tick older than the max age falls back to the polled number', () => {
-  const stale = ticks({ C1: 1300 }, NOW - 10_000)
-  assert.equal(overlayLiveOi([row()], stale, NOW, 5_000).chain[0].ce_oi, 1000)
-  assert.equal(overlayLiveOi([row()], stale, NOW, 60_000).chain[0].ce_oi, 1300)
+test('a tick from before the answer gives way to it; one from after it stands', () => {
+  const tick = ticks({ C1: 1300 })
+  // The server shares an answer for a minute, so it may have been read before the tick.
+  assert.equal(overlayLiveOi([row()], tick, NOW + 60_000).chain[0].ce_oi, 1300)
+  assert.equal(overlayLiveOi([row()], tick, NOW + 60_001).chain[0].ce_oi, 1000)
+  // A quiet contract an hour after its last change, with no newer answer: dropped for its
+  // age, the bar went back to an older figure until the next refresh.
+  assert.equal(overlayLiveOi([row()], tick, NOW - 1000, NOW + 3_600_000).chain[0].ce_oi, 1300)
+})
+
+test('with no anchor at all the change stays as polled', () => {
+  const r = { ...row(), ce_legs: [{ symbol: 'C1', oi: 1000, base: null }] }
+  const { chain } = overlayLiveOi([r], ticks({ C1: 1300 }), NOW)
+  assert.equal(chain[0].ce_oi, 1300)
+  assert.equal(chain[0].ce_oi_change, 200)
+})
+
+test('a contract that has not traded today keeps the polled number, its close', () => {
+  const midnight = Date.UTC(2026, 11, 31, 18, 30) // 1-Jan-2027, 00:00 IST
+  const at = midnight + 11 * 3_600_000
+  const lastTraded = (traded) =>
+    overlayLiveOi([row()], new Map([['C1', { oi: 1195, at, traded }]]), at, at).chain[0]
+  assert.deepEqual(lastTraded(midnight - 1), row())
+  assert.equal(lastTraded(midnight).ce_oi_change, 395)
+  // No time, or one told by another clock (seconds since 1980), proves nothing.
+  for (const traded of [undefined, 1_483_200_000_000]) assert.equal(lastTraded(traded).ce_oi, 1195)
 })
 
 test('attach() subscribes to the legs, repaints from a tick, unsubscribes on teardown', async () => {
@@ -149,8 +171,8 @@ test('attach() subscribes to the legs, repaints from a tick, unsubscribes on tea
   await new Promise((r) => setTimeout(r, 2200))
   assert.ok(tooltip().includes('Call OI: 90.00L'), tooltip().join(' | '))
 
-  // OI whose last arrival is older than a refresh beat is no longer live,
-  // however recently a price-only tick re-sent it.
+  // OI that last arrived before the answer gives way to it, however recently
+  // a price-only tick re-sent it.
   onTick({
     symbol: 'NIFTY22SEP2623300CE',
     exchange: 'NFO',

@@ -69,6 +69,26 @@ def test_without_the_file_every_strike_stays_and_it_is_not_asked_for_on_each_cha
     assert exchange_file["asked"] == [(DAY, "NFO")]
 
 
+@pytest.mark.parametrize(
+    ("day", "expiry"),
+    [(DAY, EXPIRY), (EXPIRY, EXPIRY), (date(2026, 12, 30), date(2027, 1, 25))],
+)
+def test_the_expiry_of_a_past_day_is_the_nearest_one_listed_then(exchange_file, day, expiry):
+    assert listed_strikes.nearest_expiry("cipla", "NFO", day) == expiry
+
+
+def test_a_name_without_options_that_day_has_no_expiry(exchange_file):
+    assert listed_strikes.nearest_expiry("TCS", "NFO", DAY) is None
+
+
+def test_without_the_file_the_expiry_is_unknown_and_says_so(exchange_file):
+    exchange_file["answer"] = None
+    for _ in range(2):
+        with pytest.raises(listed_strikes.ListUnknown, match="contract list of 15 Dec 2026"):
+            listed_strikes.nearest_expiry("CIPLA", "NFO", DAY)
+    assert exchange_file["asked"] == [(DAY, "NFO")]
+
+
 def test_a_name_the_file_does_not_hold_keeps_its_strikes(exchange_file):
     assert ask(name="TCS") == [1630.0, 1640.0, 1650.0, 1660.0]
 

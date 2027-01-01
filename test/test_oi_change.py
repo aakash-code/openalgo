@@ -89,6 +89,22 @@ def test_a_reading_of_zero_is_not_a_position_closed():
     assert got["call"] == [10, 20]
 
 
+def test_a_contract_has_no_change_before_its_first_trade():
+    # The broker repeats its last figure until then, which can miss the exchange's close: on
+    # 31-Dec-2026 50 NIFTY contracts that never traded were kept with a change, 7,995 closed.
+    rows = [
+        row(0, 100, "CE", 985, NEXT),
+        row(1, 100, "CE", 985, NEXT),
+        row(2, 100, "CE", 1040, NEXT),
+    ]
+    quiet = pd.DataFrame(rows).assign(volume=[0, 0, 50])
+    for whole in (False, True):
+        change = calc.since_close(quiet, BEFORE, whole)
+        assert list(change[(NEXT, 100.0, "CE")]) == [0, 0, 50]
+    new = calc.since_close(quiet, {}, whole=True)
+    assert list(new[(NEXT, 100.0, "CE")]) == [0, 0, 1040]
+
+
 def test_expiries_chosen_are_added_up():
     got = live(ranks=(1, 2))
     assert got["expiries"] == [NEAR, NEXT]
@@ -233,6 +249,17 @@ def test_a_later_expiry_joins_the_running_day_only_when_asked_for(recorded, monk
     assert got["call"] == [10, 37, 2]
 
 
+def test_a_later_expiry_not_traded_yet_adds_nothing(recorded, monkeypatch):
+    def readings(_name, day):
+        rows = READINGS[READINGS["expiry"] == NEXT].assign(symbol="N100CE", volume=0)
+        return rows if day == DAY else rows.assign(oi=990)
+
+    monkeypatch.setattr(later, "readings", readings)
+    got = days.answer(ask(ranks=(1, 2)), DAY)["days"][0]
+    assert got["expiries"] == [NEAR, NEXT]
+    assert got["call"] == [10, 37, -3]
+
+
 def test_the_evening_keeps_a_finished_day_once(recorded, monkeypatch):
     monkeypatch.setattr(days.fno_calendar, "live_session", lambda _now: DAY)
     days.keep_finished_days()
@@ -372,6 +399,7 @@ def test_readings_come_back_from_disk_with_utc_times(tmp_path, monkeypatch):
     got = later.readings("NIFTY", DAY)
     assert set(got["time"]) == {OPEN}
     assert set(got["expiry"]) == {NEXT}
+    assert set(got["volume"]) == {10}
     assert later.readings("BANKNIFTY", DAY).empty
 
 

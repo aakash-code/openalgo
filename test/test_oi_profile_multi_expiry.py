@@ -1,6 +1,7 @@
 """OI Profile sums OI per strike across the selected expiries."""
 
-from datetime import datetime
+import time
+from datetime import date, datetime
 
 import pytest
 
@@ -431,3 +432,234 @@ def test_a_failed_warm_pass_does_not_wedge_the_pending_state(monkeypatch):
     svc._fetch_prev_session_oi(legs, "NFO", "k")
     svc._anchor_executor.submit(lambda: None).result(timeout=30)
     assert calls == ["WEDGE1"], "the next request must be able to retry the leg"
+
+
+# --- contracts that have not traded in the session on screen --------------------
+#
+# On 1-Jan-2027 NIFTY 02FEB27 showed a change on 7 of its 82 contracts that had not traded
+# that day (24350PE -195, 24900CE +65): the broker repeats the last figure it saw, which can
+# differ from the exchange's settled one. Their open interest was the exchange's close.
+
+SHOWN = date(2026, 12, 31)
+AN_EARLIER_TRADE = 1798606843000  # 30-Dec-2026 10:30 IST
+A_TRADE_TODAY = 1798693243000  # 31-Dec-2026 10:30 IST
+
+
+class _Book:
+    """An exchange file that names every contract of NIFTY."""
+
+    trade_date = date(2026, 12, 30)
+    underlyings = frozenset({"NIFTY"})
+
+    def __init__(self, **oi):
+        self.oi = {f"NIFTY02FEB27{k.upper()}": float(v) for k, v in oi.items()}
+
+
+def _leg(name, oi, traded=None):
+    leg = {"symbol": f"NIFTY02FEB27{name}", "oi": oi, "lotsize": 65}
+    return leg if traded is None else {**leg, "last_trade_time": traded}
+
+
+def _one_strike(ce, pe):
+    return (
+        True,
+        {
+            "underlying": "NIFTY",
+            "underlying_ltp": 25000,
+            "atm_strike": 25000,
+            "chain": [{"strike": 25000, "ce": ce, "pe": pe}],
+        },
+        200,
+    )
+
+
+@pytest.fixture
+def shown(monkeypatch):
+    """31-Dec-2026 on screen, with nothing known yet of any contract's close."""
+    monkeypatch.setattr(svc, "_nse_displayed_session", lambda exchange: SHOWN)
+    monkeypatch.setattr(svc, "_find_futures_symbol", lambda *a, **k: None)
+    svc._prev_oi_cache.clear()
+    yield monkeypatch
+    svc._prev_oi_cache.clear()
+
+
+def _profile(monkeypatch, chains, **changes):
+    """The answer for `chains`, one option chain answer by expiry."""
+    monkeypatch.setattr(svc, "get_option_chain", lambda **k: chains[k["expiry_date"]])
+    asked = {
+        "underlying": "NIFTY",
+        "exchange": "NFO",
+        "expiry_date": next(iter(chains)),
+        "expiry_dates": list(chains),
+        "interval": "5m",
+        "days": 1,
+        "api_key": "k",
+        "include_candles": False,
+        **changes,
+    }
+    return svc.get_oi_profile_data(**asked)
+
+
+def _only_row(answer):
+    ok, body, status = answer
+    assert (ok, status) == (True, 200), body
+    (row,) = body["oi_chain"]
+    return row
+
+
+@pytest.mark.parametrize("with_change", [True, False])
+def test_a_contract_not_traded_yet_holds_its_close(shown, with_change):
+    shown.setattr(svc, "_nse_cached_book", lambda ex: _Book(**{"25000ce": 1235, "25000pe": 900}))
+    chain = _one_strike(
+        _leg("25000CE", 1430, AN_EARLIER_TRADE), _leg("25000PE", 965, A_TRADE_TODAY)
+    )
+    row = _only_row(_profile(shown, {"02FEB27": chain}, include_change=with_change))
+    assert row["ce_oi"] == 1235
+    assert row["ce_oi_change"] == 0
+    # A contract that did trade keeps the broker's figure, and its change.
+    assert row["pe_oi"] == 965
+    assert row["pe_oi_change"] == (65 if with_change else 0)
+
+
+def test_a_contract_not_traded_yet_is_shown_when_the_broker_says_nothing(shown):
+    shown.setattr(svc, "_nse_cached_book", lambda ex: _Book(**{"25000ce": 1235, "25000pe": 900}))
+    chain = _one_strike(_leg("25000CE", 0, AN_EARLIER_TRADE), _leg("25000PE", 900, A_TRADE_TODAY))
+    row = _only_row(_profile(shown, {"02FEB27": chain}))
+    assert row["ce_oi"] == 1235
+    assert row["ce_legs"] == [{"symbol": "NIFTY02FEB2725000CE", "oi": 1235, "base": 1235.0}]
+
+
+@pytest.mark.parametrize("traded", [None, A_TRADE_TODAY])
+def test_a_contract_is_never_called_untraded_without_proof(shown, traded):
+    shown.setattr(svc, "_nse_cached_book", lambda ex: _Book(**{"25000ce": 1235, "25000pe": 900}))
+    chain = _one_strike(_leg("25000CE", 1430, traded), _leg("25000PE", 900, traded))
+    row = _only_row(_profile(shown, {"02FEB27": chain}))
+    assert (row["ce_oi"], row["ce_oi_change"]) == (1430, 195)
+
+
+def test_an_untraded_contract_with_no_known_close_keeps_the_brokers_figure(shown):
+    chain = _one_strike(_leg("25000CE", 1430, AN_EARLIER_TRADE), _leg("25000PE", 0))
+    shown.setattr(svc, "_history_rows", lambda *a, **k: None)
+    row = _only_row(_profile(shown, {"02FEB27": chain}))
+    assert (row["ce_oi"], row["ce_oi_change"]) == (1430, 0)
+
+
+# --- a total that leaves an expiry out -----------------------------------------
+
+
+def _ladder(expiry, strikes, atm=25000, oi=100):
+    """A chain of `strikes`, `oi` on each side of every one."""
+    rows = [
+        {
+            "strike": k,
+            "ce": {"symbol": f"NIFTY{expiry}{k}CE", "oi": oi, "lotsize": 65},
+            "pe": {"symbol": f"NIFTY{expiry}{k}PE", "oi": oi, "lotsize": 65},
+        }
+        for k in strikes
+    ]
+    body = {"underlying": "NIFTY", "underlying_ltp": 25010, "atm_strike": atm, "chain": rows}
+    return True, body, 200
+
+
+def _strikes_shown(answer):
+    ok, body, _ = answer
+    assert ok, body
+    return {row["strike"]: row["ce_oi"] for row in body["oi_chain"]}
+
+
+def test_only_strikes_every_expiry_was_read_for_are_shown(shown):
+    # Two either side of the price is 24900 to 25100 in steps of 50, and 24000 to 26000 in
+    # steps of 500: beyond 25100 the bar would be the far expiry's alone, beside full totals.
+    near = _ladder("05JAN27", [24900, 24950, 25000, 25050, 25100])
+    far = _ladder("30JUN27", [24000, 24500, 25000, 25500, 26000], oi=7)
+    answer = _profile(shown, {"05JAN27": near, "30JUN27": far}, strike_count=2)
+    assert _strikes_shown(answer) == {24900: 100, 24950: 100, 25000: 107, 25050: 100, 25100: 100}
+
+
+def test_an_expiry_with_no_more_strikes_listed_does_not_narrow_the_others(shown):
+    # The nearest lists nothing above 25050, so its side is whole: the far one's strikes stay.
+    near = _ladder("05JAN27", [24900, 24950, 25000, 25050])
+    far = _ladder("30JUN27", [24900, 24950, 25000, 25050, 25100], oi=7)
+    answer = _profile(shown, {"05JAN27": near, "30JUN27": far}, strike_count=2)
+    assert _strikes_shown(answer) == {24900: 107, 24950: 107, 25000: 107, 25050: 107, 25100: 7}
+
+
+def test_one_expiry_shows_every_strike_it_was_read_for(shown):
+    answer = _profile(shown, {"05JAN27": _ladder("05JAN27", [24900, 25000, 25400])}, strike_count=1)
+    assert sorted(_strikes_shown(answer)) == [24900, 25000, 25400]
+
+
+def test_max_pain_takes_the_nearest_expirys_unread_strikes_from_the_file(shown):
+    # 25500 was read for the far expiry only, so the nearest's 400 there must come from the file.
+    book = _Book()
+    book.oi = {"NIFTY05JAN2725500CE": 400.0, "NIFTY05JAN2725000CE": 1.0}
+    shown.setattr(svc, "_nse_cached_book", lambda exchange: book)
+    svc._BEYOND_CACHE.clear()
+    near = _ladder("05JAN27", [24950, 25000, 25050])
+    far = _ladder("30JUN27", [24500, 25000, 25500])
+    ok, body, _ = _profile(shown, {"05JAN27": near, "30JUN27": far}, strike_count=1)
+    assert ok
+    assert body["beyond_window"]["rows"] == [{"strike": 25500.0, "ce_oi": 400.0, "pe_oi": 0.0}]
+
+
+REFUSED = (False, {"status": "error", "message": "Too many requests"}, 502)
+UNLISTED = (False, {"status": "error", "message": "No strikes found"}, 404)
+
+
+def test_an_expiry_that_could_not_be_read_is_an_error_not_a_smaller_total(shown):
+    answer = _profile(shown, {"05JAN27": _ladder("05JAN27", [25000]), "12JAN27": REFUSED})
+    ok, body, status = answer
+    assert (ok, status) == (False, 502)
+    assert "12JAN27" in body["message"]
+    assert not svc._profile_cache
+
+
+@pytest.mark.parametrize("order", [("05JAN27", "29DEC26"), ("29DEC26", "05JAN27")])
+def test_an_expiry_no_longer_listed_is_left_out_and_not_named(shown, order):
+    chains = {"05JAN27": _ladder("05JAN27", [25000]), "29DEC26": UNLISTED}
+    ok, body, _ = _profile(shown, {e: chains[e] for e in order})
+    assert ok
+    assert body["expiry_dates"] == ["05JAN27"]
+    assert body["expiry_date"] == "05JAN27"
+
+
+def test_with_no_listed_expiry_the_reason_is_given(shown):
+    assert _profile(shown, {"29DEC26": UNLISTED}) == UNLISTED
+
+
+def test_a_chain_whose_quotes_failed_is_an_error_not_zeros(shown):
+    _, body, _ = _ladder("05JAN27", [25000], oi=0)
+    ok, answer, status = _profile(
+        shown, {"05JAN27": (True, {**body, "quotes_included": False}, 200)}
+    )
+    assert (ok, status) == (False, 502)
+    assert answer["status"] == "error"
+
+
+# --- the opening bell ------------------------------------------------------------
+
+
+def test_an_answer_from_before_the_open_is_not_given_after_it(shown):
+    chains = {"05JAN27": _ladder("05JAN27", [25000])}
+    shown.setattr(svc, "_market_open", lambda exchange: False)
+    shown.setattr(svc, "_nse_displayed_session", lambda exchange: date(2026, 12, 30))
+    _, before, _ = _profile(shown, chains)
+    shown.setattr(svc, "_market_open", lambda exchange: True)
+    shown.setattr(svc, "_nse_displayed_session", lambda exchange: SHOWN)
+    _, after, _ = _profile(shown, chains)
+    assert (before["market_open"], after["market_open"]) == (False, True)
+    assert (before["change_session"], after["change_session"]) == ("2026-12-30", "2026-12-31")
+
+
+def test_the_quick_answer_without_the_change_names_its_session_too(shown):
+    _, body, _ = _profile(shown, {"05JAN27": _ladder("05JAN27", [25000])}, include_change=False)
+    assert body["change_session"] == SHOWN.isoformat()
+
+
+@pytest.mark.parametrize(("starts_in", "sent"), [(90, True), (-90, False), (None, False)])
+def test_the_answer_says_when_the_market_opens_while_that_is_ahead(shown, starts_in, sent):
+    start = None if starts_in is None else int((time.time() + starts_in) * 1000)
+    window = None if start is None else {"start_ms": start, "end_ms": start + 60_000}
+    shown.setattr(svc, "get_effective_session_window", lambda day, exchange: window)
+    _, body, _ = _profile(shown, {"05JAN27": _ladder("05JAN27", [25000])})
+    assert body["opens_at"] == (start if sent else None)

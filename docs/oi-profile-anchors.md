@@ -67,18 +67,20 @@ every strike as built today.
 This is the opposite of how a *failed broker read* is treated, deliberately.
 See "unknown is not zero" below.
 
-**Coverage.** NSE only. BSE publishes its own file in a different format and
-crypto has none; both use source 2.
+**Coverage.** NFO, and BFO from BSE's own file of the same kind. MCX and crypto
+have none and use source 2.
 
 ## Source 2: one broker history call per leg (fallback)
 
-Ask the broker for each option's daily candles and read the row before the
-latest. Correct, and ~80 HTTP round trips per chain. Behind the process-wide
+Ask the broker for each option's daily candles and read the last one dated before
+the session on screen. Not the row before the latest: just after the open a day
+may have no candle of its own yet, and that row is then a session too old.
+Correct, and ~80 HTTP round trips per chain. Behind the process-wide
 350 ms gate in `services/history_service.py` that every history caller shares,
 that is 25–30 s for one underlying.
 
-It remains the fallback for BFO, crypto, and any leg the bhavcopy cannot speak
-for.
+It remains the source for MCX and crypto, and the fallback for any leg the
+bhavcopy cannot speak for.
 
 ## Nothing fetches an anchor inside a request
 
@@ -144,12 +146,17 @@ was calls +2.95 Cr, puts +2.75 Cr. The broker path already behaved this way (it
 drops the candle copied onto the new date).
 
 `displayed_session()` uses `is_market_holiday()` and the time of day to tell
-the rows apart and returns the **On screen** session, remembered for the day;
-MCX, which has no file, keeps the date. The parsed files are cached by
+the rows apart and returns the **On screen** session, remembered for the day.
+MCX, which has no file, goes by its own trading hours in the calendar: the last
+day whose session has begun, 09:00 on a normal day and the evening on some
+holidays. By the plain date, a close read before 09:00 was kept under the new day
+although it belonged to the session before, and the day's change then covered two
+sessions. The parsed files are cached by
 (exchange, session), and `cached_previous_session_oi(exchange, session)` lets
 a page ask for the session it shows (Smart OI and the levels do). The profile
-answer carries `change_session`, so the chart names the session ("8 Dec calls
-...") rather than calling it today. `_newest_before()` walks back day by day
+answer carries `change_session`, so the chart and the page name the session
+("8 Dec calls ...") rather than calling it today, and an answer made before the
+open is not given after it. `_newest_before()` walks back day by day
 from the **On screen** session to find the **Anchor file** — an unpublished date 404s, so weekends and
 holidays are skipped without a calendar lookup. If NSE cannot be reached or
 refuses the request, the walk stops at the first failure rather than reading an
@@ -174,6 +181,14 @@ write. Rules:
   `<= 0`, including a daily series whose previous-session close genuinely is
   zero (a contract that opened today). Such a leg draws no change; its open
   interest still draws. Only the NSE file can tell a real zero from a missing one.
+- A **chain the broker did not answer** is an error, not a profile of zeros, and
+  one expiry of several that fails fails the request: left out, its open interest
+  would read as closed on every strike. The client keeps the picture it has, says
+  the refresh failed and asks again. An expiry that is no longer listed is
+  different: it is left out, and the answer's `expiry_dates` names the others.
+- With several expiries, only the **strikes every expiry was read for** are sent.
+  A far expiry lists its strikes further apart, so the same number either side of
+  ATM reaches further out, and those strikes held its open interest alone.
 - An **explicit zero from NSE**, or absence from a file that covers the
   underlying, is a real anchor of 0. The whole of today's open interest is a
   genuine build. This is a behaviour change from the per-leg-only era, where
@@ -193,14 +208,15 @@ Live, market open, same legs through both paths:
 
 ## Not covered by the file
 
-- **BFO** (SENSEX, BANKEX) — BSE publishes an equivalent in a different format.
-  Not implemented; BFO uses the per-leg fallback.
-- **Crypto** — no such file exists.
+- **MCX and crypto** — no such file exists.
 - **The drag-selected window.** Dragging a range on the OI Profile candles sends
   `window_start`/`window_end` and measures the build across that intraday window
   (`_fetch_windowed_oi_changes`). A daily settlement file cannot answer it —
   it needs intraday bars, still one broker call per leg, still inline. It is
-  explicitly user-initiated and one-off, so it was left alone. Historify's
+  explicitly user-initiated and one-off, so it was left alone. It runs to the
+  end of the last candle selected. A contract with no trade in the window has no
+  change, and one that first traded inside it is measured from that trade, not
+  from zero. Historify's
   `market_data` table already holds one-minute bars with an `oi` column for
   5,970 NFO symbols, which is the obvious local source if this path starts to
   hurt.
@@ -211,7 +227,8 @@ Live, market open, same legs through both paths:
 |---|---|
 | `test/test_nse_oi_bhavcopy.py` | Symbol mapping including fractional strikes, the 4,552,925 arithmetic, both absence rules, NSE-only gating, the failure cool-off. Builds a file in memory — no network. |
 | `test/test_oi_profile_multi_expiry.py` | The anchor definition, unknown-is-not-zero, multi-expiry sums, and that a cold underlying answers at once, that a newer selection abandons the chain being warmed, and that a failed warm pass cannot wedge the pending state. |
-| `test/test_oi_profile_windowed.py` | That the windowed and previous-close paths are selected on the right condition. |
+| `test/test_oi_profile_windowed.py` | That the windowed and previous-close paths are selected on the right condition, and what a window counts for a contract that hardly traded in it. |
+| `test/test_oi_anchor_before_open.py` | Which session is on screen at each hour, for NFO and MCX, and which close the change is measured from. |
 
 The NSE path is switched off by default in `test_oi_profile_multi_expiry.py`, so
 those tests keep exercising the per-leg fallback.

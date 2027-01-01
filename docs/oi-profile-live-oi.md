@@ -18,19 +18,30 @@ which reaches the feed through the loader's `subscribeQuotes`).
    bars redraw every 2 seconds. This adds no broker API calls: the ticks are already
    flowing to the browser.
 
-A contract shows its polled number until a usable tick arrives, and again once
-that tick has aged out. A packet without `oi`, or with 0, does not by itself
-bring the polled number back: the last usable tick stays on screen until it ages
-out. The client treats a 0 tick as "unknown", never as an emptied contract,
-because some existing adapters (Angel among them) send 0 when the packet simply
-did not carry OI.
+A contract shows its polled number until a usable tick arrives. A packet without
+`oi`, or with 0, does not bring the polled number back: the last usable tick
+stays on screen. The client treats a 0 tick as "unknown", never as an emptied
+contract, because some existing adapters (Angel among them) send 0 when the
+packet simply did not carry OI.
 
-A tick ages out once the open interest in it is older than one refresh beat:
-3 minutes on `/oiprofile`, and the indicator's **Refresh (seconds)** setting on
-the chart (180 by default). Its age is when OI last arrived, not when the last
-tick did, so a price-only tick re-sending the cached OI does not keep it fresh.
-A feed that goes quiet therefore falls back to the polled number when the next
-poll lands.
+**The newer of the two is shown.** A tick gives way to an answer that came more
+than a minute after it, the minute for which the server shares one answer, and
+otherwise stands, however quiet the contract is. Its time is when OI last
+arrived, not when the last tick did, so a price-only tick re-sending the cached
+OI does not keep it fresh. A feed that goes quiet therefore falls back to the
+polled number when the next poll lands. By age alone, a tick could cover a newer
+answer, and a contract that had not changed for three minutes went back to an
+older figure.
+
+**A contract that has not traded today is shown at its close.** Until its first
+trade of the day, a broker repeats the last open interest it saw, in quotes and
+on the feed, and that can differ from the exchange's settled figure by a few
+lots. On 1-Jan-2027, 7 of the 82 contracts of NIFTY 02FEB27 showed a change
+(24350 Put -195, 24900 Call +65) although none of them had traded. The time of
+the last trade tells them apart: `last_trade_time` in a quote, `ltt` on the
+feed, both epoch milliseconds from Upstox. On a feed that does not say, or says
+it in a form that does not read as a time in the last five years, the tick is
+used as it comes.
 
 ## Change in OI stays anchored
 
@@ -40,7 +51,8 @@ exactly what it moves the OI (`live - base`), so the anchor rules in
 [oi-profile-anchors.md](oi-profile-anchors.md) are unchanged. A leg with no known
 base (change not asked for, or still being fetched) adds nothing to the change,
 which is exactly how the server builds it, so it never holds back the legs
-beside it.
+beside it. Where no leg of a side has a base, as for a selected window, the
+change stays as the server sent it: a tick after the window must not move it.
 
 ## Tick contract
 
@@ -91,6 +103,8 @@ Both keep working exactly as before through the polled answer.
 ## Where the live path does not apply
 
 - **Market closed.** The page does not subscribe; a closed market cannot move.
+  Both clients then ask every 15 minutes, and again as the market opens: the
+  answer carries `opens_at` (epoch ms) while today's open is ahead.
 - **Brokers in the "Polled only" row, and aliceblue (depth only).** The page behaves exactly as it did.
 - **Previous-session anchors** still come from history candles or the NSE
   bhavcopy. They are settled data and need no live feed.

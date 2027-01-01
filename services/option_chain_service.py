@@ -87,6 +87,16 @@ def _reference_metadata(symbol: str, exchange: str) -> dict[str, str]:
     }
 
 
+def _last_trade(quote: dict[str, Any]) -> dict[str, int]:
+    """When the contract last traded (epoch ms), from a broker that says so; else nothing.
+
+    Until a contract trades, a broker may answer with its last session's volume
+    and open interest, and only this tells them from today's.
+    """
+    traded = quote.get("last_trade_time")
+    return {"last_trade_time": traded} if traded else {}
+
+
 def get_strikes_with_labels(
     available_strikes: list[float], atm_strike: float, strike_count: int | None = None
 ) -> list[dict[str, Any]]:
@@ -743,6 +753,7 @@ def get_option_chain(
                     "oi": ce_quote.get("oi", 0),
                     "lotsize": item["ce"]["lotsize"],
                     "tick_size": item["ce"]["tick_size"],
+                    **_last_trade(ce_quote),
                 }
             else:
                 strike_data["ce"] = None
@@ -767,6 +778,7 @@ def get_option_chain(
                     "oi": pe_quote.get("oi", 0),
                     "lotsize": item["pe"]["lotsize"],
                     "tick_size": item["pe"]["tick_size"],
+                    **_last_trade(pe_quote),
                 }
             else:
                 strike_data["pe"] = None
@@ -812,7 +824,8 @@ def get_option_chain(
                 # time to expiry, which otherwise silently biases every Greek.
                 "server_ts": int(datetime.now(UTC).timestamp()),
                 "atm_strike": atm_strike,
-                "quotes_included": with_quotes,
+                # False as well when the broker did not answer: every figure is then 0.
+                "quotes_included": bool(quotes_map),
                 "greeks_included": bool(with_quotes and with_greeks),
                 "forward_price": forward_price,
                 "forward_source": forward_source,

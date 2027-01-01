@@ -9,6 +9,7 @@ one candle to the next.
 * A contract counts from the close before. One that had none there counts from
   its first reading, unless the exchange's own file says it is new: then the whole
   of its open interest is the day's.
+* A contract has no change before its first trade of the day.
 * A window of strikes is fixed for a day: the strike nearest that day's last price
   and as many either side, among the strikes that expiry has.
 
@@ -62,7 +63,8 @@ def since_close(
     """Each contract's change since the close before: one column a contract, one row a minute.
 
     Args:
-        readings: time (UTC seconds of the candle's start), expiry, strike, side, oi.
+        readings: time (UTC seconds of the candle's start), expiry, strike, side, oi, and
+            the day's volume where the reading has one.
         before: Open interest at the close before, by contract.
         whole: `before` names every contract that existed, so one it lacks is new.
     """
@@ -73,14 +75,21 @@ def since_close(
     # full day: the server does nothing else meanwhile.
     contract = held.groupby(["expiry", "strike", "side"], sort=True)
     column = contract.ngroup().to_numpy()
+    names = pd.MultiIndex.from_tuples(sorted(contract.groups), names=["expiry", "strike", "side"])
+    base = np.array([before.get(c, 0 if whole else np.nan) for c in names], dtype=float)
+    oi = held["oi"].to_numpy(dtype=float)
+    if "volume" in held:
+        # Until a contract trades the broker repeats the last figure it saw, which can miss
+        # the exchange's settled one: on 31-Dec-2026, 50 NIFTY contracts that never traded
+        # showed a change all day.
+        close = base[column]
+        oi = np.where(held["volume"].eq(0).to_numpy() & ~np.isnan(close), close, oi)
     times, row = np.unique(held["time"].to_numpy(), return_inverse=True)
     grid = np.full((len(times), contract.ngroups), np.nan)
     # The last reading of a minute wins, as they come oldest first.
-    grid[row, column] = held["oi"].to_numpy()
-    names = pd.MultiIndex.from_tuples(sorted(contract.groups), names=["expiry", "strike", "side"])
+    grid[row, column] = oi
     wide = pd.DataFrame(grid, index=pd.Index(times, name="time"), columns=names).ffill()
-    opened = wide.bfill().iloc[0]
-    base = [before.get(c, 0 if whole else opened[c]) for c in wide.columns]
+    base = np.where(np.isnan(base), wide.bfill().iloc[0], base)
     return wide.sub(base, axis=1).fillna(0)
 
 

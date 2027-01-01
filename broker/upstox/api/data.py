@@ -418,6 +418,10 @@ class BrokerData:
         # The live ohlc.close is never used as prev_close -- it tracks the LTP.
         prev_close = _previous_close(quote, quote.get("prev_ohlc"))
 
+        # Epoch milliseconds, sent as text. Until a contract trades, Upstox answers
+        # with its last session's state, and only this says so; "0" is never traded.
+        traded = str(quote.get("last_trade_time") or "")
+
         return {
             "ask": float(best_ask.get("price", 0)) if best_ask.get("price") else 0,
             "bid": float(best_bid.get("price", 0)) if best_bid.get("price") else 0,
@@ -429,6 +433,7 @@ class BrokerData:
             # top-level volume is the day's traded volume; ohlc.volume is only the candle's
             "volume": int(quote.get("volume", 0)) if quote.get("volume") else 0,
             "oi": int(quote.get("oi", 0)) if quote.get("oi") else 0,
+            **({"last_trade_time": int(traded)} if traded.isdigit() and int(traded) else {}),
         }
 
     def _get_indicator_ltp(self, instrument_key: str) -> dict:

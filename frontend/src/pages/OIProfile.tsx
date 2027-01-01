@@ -32,7 +32,13 @@ import { useMediaQuery } from '@/hooks/useMediaQuery'
 import { useSupportedExchanges } from '@/hooks/useSupportedExchanges'
 import { TABLET_UP_QUERY } from '@/lib/breakpoints'
 import { subscribeQuotes } from '@/lib/MarketDataManager'
-import { applyLiveOi, type LiveOi, liveOiKey } from '@/lib/oiProfileLive'
+import {
+  applyLiveOi,
+  changeLabel,
+  type LiveOi,
+  lastTradedBeforeToday,
+  liveOiKey,
+} from '@/lib/oiProfileLive'
 import Plot from '@/lib/Plot2D'
 import {
   lakhCroreTicks,
@@ -151,6 +157,9 @@ export default function OIProfile() {
   const [intervals, setIntervals] = useState<string[]>(['5m'])
   const [selectedInterval, setSelectedInterval] = useState('5m')
   const [profileData, setProfileData] = useState<OIProfileDataResponse | null>(null)
+  // When the answer on screen came, epoch ms: a live tick from before it gives way to it.
+  const [answeredAt, setAnsweredAt] = useState(0)
+  const [expiryTry, setExpiryTry] = useState(0)
   const [isLoading, setIsLoading] = useState(false)
   const requestIdRef = useRef(0)
   // Arbitrary time window (unix seconds) the user drag-selected on the
@@ -223,7 +232,8 @@ export default function OIProfile() {
     }
   }, [selectedExchange, exchangeDefaults])
 
-  // Fetch expiries when underlying changes
+  // Fetch expiries when underlying changes, or again when that failed
+  // biome-ignore lint/correctness/useExhaustiveDependencies: expiryTry is the trigger of a retry, not a value read inside
   useEffect(() => {
     if (!selectedUnderlying) return
     setExpiries([])
@@ -244,23 +254,33 @@ export default function OIProfile() {
           setExpiries([])
           setSelectedExpiries([])
         }
-      } catch {
+      } catch (error) {
         if (cancelled) return
         setExpiries([])
         setSelectedExpiries([])
+        showToast.error(
+          serverSentence(
+            error,
+            `Could not load the expiries of ${selectedUnderlying}. Press Refresh to try again.`
+          )
+        )
       }
     }
     fetchExpiries()
     return () => {
       cancelled = true
     }
-  }, [selectedUnderlying, selectedExchange])
+  }, [selectedUnderlying, selectedExchange, expiryTry])
 
   // Fetch profile data
   const fetchProfileData = useCallback(async () => {
     if (selectedExpiries.length === 0) return
     const requestId = ++requestIdRef.current
     setIsLoading(true)
+    const show = (answer: OIProfileDataResponse) => {
+      setProfileData(answer)
+      setAnsweredAt(Date.now())
+    }
     try {
       const expiriesForAPI = selectedExpiries.map(convertExpiryForAPI)
       const days = INTERVAL_DAYS[selectedInterval] || 5
@@ -286,7 +306,7 @@ export default function OIProfile() {
         const fast = await oiProfileApi.getProfileData({ ...params, include_change: false })
         if (requestIdRef.current !== requestId) return
         if (fast.status === 'success') {
-          setProfileData(fast)
+          show(fast)
           // The screen now holds a fast answer, which is no selection's full
           // one. Without this, switching away and straight back would find the
           // old key still here and skip the fast pass, leaving the other
@@ -298,7 +318,7 @@ export default function OIProfile() {
       const response = await oiProfileApi.getProfileData(params)
       if (requestIdRef.current !== requestId) return
       if (response.status === 'success') {
-        setProfileData(response)
+        show(response)
         paintedKeyRef.current = selectionKey
         // A success can still carry a note, when the daily OI change covers
         // only some contracts because loading the rest took too long.
@@ -327,14 +347,19 @@ export default function OIProfile() {
   // tab is hidden, and stretches rather than stops once the market closes -
   // only a fetch can tell the page the next session has opened.
   //
-  // A drag-selected window is a fixed [start, end]; re-asking cannot change it.
-  const liveRefreshPaused = Boolean(windowRange) || selectedExpiries.length === 0
+  // A drag-selected window is a fixed [start, end]; once it has ended, re-asking cannot
+  // change it.
+  const liveRefreshPaused =
+    selectedExpiries.length === 0 ||
+    (windowRange !== null && answeredAt > (windowRange.end + 1) * 1000)
   const refreshMs = profileData?.oi_change_pending
     ? PENDING_REFRESH_MS
     : profileData?.market_open === false
       ? CLOSED_REFRESH_MS
       : LIVE_REFRESH_MS
+  const opensAt = profileData?.opens_at
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: each answer starts the wait afresh
   useEffect(() => {
     if (liveRefreshPaused) return
 
@@ -342,6 +367,11 @@ export default function OIProfile() {
       if (!document.hidden) fetchProfileData()
     }
     const timer = setInterval(beat, refreshMs)
+    // The answer names today's open while it is ahead: waiting out a closed beat left the
+    // last session's figures on screen for up to 15 minutes after it.
+    const opening = opensAt
+      ? setTimeout(beat, Math.max(PENDING_REFRESH_MS, opensAt - Date.now()))
+      : undefined
     // A tab coming back to the front is stale by however long it was away.
     const onVisible = () => {
       if (!document.hidden) fetchProfileData()
@@ -349,9 +379,10 @@ export default function OIProfile() {
     document.addEventListener('visibilitychange', onVisible)
     return () => {
       clearInterval(timer)
+      clearTimeout(opening)
       document.removeEventListener('visibilitychange', onVisible)
     }
-  }, [liveRefreshPaused, refreshMs, fetchProfileData])
+  }, [liveRefreshPaused, refreshMs, opensAt, answeredAt, fetchProfileData])
 
   // Drag-select a range on the candlestick panel to scope OI change to that
   // window instead of the default daily delta. Clears when the interval
@@ -370,11 +401,15 @@ export default function OIProfile() {
       const minIdx = Math.min(...candleIndices)
       const maxIdx = Math.max(...candleIndices)
       const start = candleEpochSeconds(profileData.candles[minIdx])
-      const end = candleEpochSeconds(profileData.candles[maxIdx])
-      if (start === null || end === null || start >= end) return
-      setWindowRange({ start, end })
+      const last = candleEpochSeconds(profileData.candles[maxIdx])
+      const minutes = Number.parseInt(profileData.interval ?? selectedInterval, 10)
+      if (start === null || last === null || !(minutes > 0)) return
+      // A candle is stamped with its start, so the window runs to the end of the last one.
+      // Stopping at its start counted only its first minute, and no single candle could be
+      // chosen.
+      setWindowRange({ start, end: last + minutes * 60 - 1 })
     },
-    [profileData]
+    [profileData, selectedInterval]
   )
 
   const clearWindow = useCallback(() => setWindowRange(null), [])
@@ -473,8 +508,9 @@ export default function OIProfile() {
         // Only a positive OI is usable (0 means "not carried" on some brokers),
         // and its age is when OI last arrived, not when this tick did: a
         // price-only tick re-sends the cached OI and must not keep it fresh.
-        const { oi, oi_updated_at: at } = data
+        const { oi, oi_updated_at: at, last_trade_time: lastTrade } = data
         if (typeof oi !== 'number' || !(oi > 0) || typeof at !== 'number') return
+        if (lastTradedBeforeToday(lastTrade)) return
         const key = liveOiKey(ex, symbol)
         const prev = liveOiRef.current.get(key)
         if (prev?.oi === oi && prev.at === at) return
@@ -493,18 +529,15 @@ export default function OIProfile() {
     return () => clearInterval(timer)
   }, [])
 
-  // A tick older than one refresh beat is no longer treated as live, so a feed
-  // that goes quiet falls back to the polled number when the next poll lands.
   const live = useMemo(
     () =>
       applyLiveOi(
         profileData?.oi_chain ?? [],
         liveSnapshot,
         profileData?.options_exchange ?? '',
-        Date.now(),
-        LIVE_REFRESH_MS
+        answeredAt
       ),
-    [profileData?.oi_chain, profileData?.options_exchange, liveSnapshot]
+    [profileData?.oi_chain, profileData?.options_exchange, liveSnapshot, answeredAt]
   )
 
   // Build the 3-column plot
@@ -703,11 +736,11 @@ export default function OIProfile() {
       },
       // Column 3: OI Change
       xaxis3: {
-        // Named for what it measures: the build since this session opened, or
-        // across the window the trader dragged out.
+        // Named for what it measures: the build across the window the trader
+        // dragged out, or of the session the figures belong to.
         ...plotAxis(
           themeColors.look,
-          windowRange ? 'CE <-> PE Change (Window)' : 'CE <-> PE Change (Today)'
+          `CE <-> PE Change (${windowRange ? 'Window' : changeLabel(profileData.change_session)})`
         ),
         ...(indianFigures ? lakhCroreTicks([...ceOIChange, ...peOIChange]) : {}),
         ...pane('change', [0.76, 1]),
@@ -733,6 +766,12 @@ export default function OIProfile() {
 
     return { data, layout }
   }, [profileData, live, themeColors, wide, phonePane, indianFigures, windowRange])
+
+  // Named by the answer: it leaves out an expiry that is no longer listed, and it stays on
+  // screen while another selection loads.
+  const shownExpiries = (
+    profileData?.expiry_dates ?? selectedExpiries.map(convertExpiryForAPI)
+  ).join(' + ')
 
   return (
     <div data-page-flush className="flex min-h-[calc(100dvh-var(--frame-h))] flex-col">
@@ -863,7 +902,9 @@ export default function OIProfile() {
 
         {/* Refresh */}
         <Button
-          onClick={fetchProfileData}
+          onClick={() =>
+            expiries.length > 0 ? fetchProfileData() : setExpiryTry((tries) => tries + 1)
+          }
           disabled={isLoading}
           className={`col-start-3 md:ml-auto ${CONTROL}`}
         >
@@ -884,7 +925,7 @@ export default function OIProfile() {
               : []),
             {
               label: selectedExpiries.length > 1 ? 'Expiries' : 'Expiry',
-              value: selectedExpiries.join(' + '),
+              value: shownExpiries,
               wide: selectedExpiries.length > 1,
             },
             ...(live.liveLegs > 0
@@ -895,7 +936,7 @@ export default function OIProfile() {
             windowRange
               ? {
                   label: 'Window',
-                  value: `${new Date(windowRange.start * 1000).toLocaleTimeString()} - ${new Date(windowRange.end * 1000).toLocaleTimeString()}`,
+                  value: `${new Date(windowRange.start * 1000).toLocaleTimeString()} - ${new Date((windowRange.end + 1) * 1000).toLocaleTimeString()}`,
                   wide: true,
                 }
               : {
@@ -911,9 +952,7 @@ export default function OIProfile() {
       {/* Chart */}
       {profilePlot.data.length > 0 && (
         <>
-          <PanelHeader
-            title={`${selectedUnderlying} ${selectedExpiries.map(convertExpiryForAPI).join(' + ')} - Futures with OI Profile`}
-          />
+          <PanelHeader title={`${selectedUnderlying} ${shownExpiries} - Futures with OI Profile`} />
           <PhoneTabs
             label="OI Profile panes"
             tabs={[

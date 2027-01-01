@@ -80,6 +80,10 @@ def minute_totals(
     record holds no previous session, and then each contract is measured from
     its first reading today. A contract absent from a previous session that
     is held is new today: its whole open interest is today's change.
+
+    A reading of 0 is "not sent", not every position closed. What was last
+    known then stands, and before a contract's first reading that is its close:
+    a strike nobody holds closed at 0, and is as well read as any other.
     """
     wanted = set(strikes)
     by_time: dict[datetime, list[dict]] = {}
@@ -96,8 +100,10 @@ def minute_totals(
             key = (float(s["strike"]), s["side"])
             if s.get("oi"):
                 oi[key] = int(s["oi"])
-                if key not in base:
-                    base[key] = previous.get(key, 0) if previous is not None else int(s["oi"])
+            elif previous is not None and key in previous:
+                oi.setdefault(key, previous[key])
+            if key in oi:
+                base.setdefault(key, previous.get(key, 0) if previous is not None else oi[key])
             v = s.get("volume")
             if v is not None:
                 v = int(v)
@@ -125,6 +131,21 @@ def minute_totals(
         )
     # Each contract's base and its last day volume, for the live minute (live_point).
     return {"rows": rows, "contracts": 2 * len(strikes), "base": base, "vol": vol}
+
+
+def _at_close_until_traded(samples: list[dict], close: dict[tuple[float, str], int]) -> list[dict]:
+    """A stock's readings, with each contract at its close until its first trade of the day.
+
+    Until then the broker repeats the last figure it saw, which can miss the
+    exchange's settled one. The OI Flow recorder corrects its own readings
+    (oi_flow_recorder_service.untraded_today), so the indices need nothing here.
+    """
+    return [
+        {**s, "oi": close[key]}
+        if not s["volume"] and (key := (float(s["strike"]), s["side"])) in close
+        else s
+        for s in samples
+    ]
 
 
 def every_minute(rows: list[dict]) -> list[dict]:
@@ -209,7 +230,16 @@ def smart_oi_payload(view: SmartOiView) -> dict:
     strikes = (
         window(every, price, min(view.strikes, MAX_STRIKES)) if price and view.strikes else every
     )
+    if stock is not None and previous is not None:
+        samples = _at_close_until_traded(samples, previous)
     live = minute_totals(samples, strikes, previous)
+    if stock is not None:
+        # Only what is followed: a side that is not listed, or that the broker never
+        # answers, would leave every minute incomplete and the stock's chart blank.
+        shown = set(strikes)
+        live["contracts"] = len(
+            {(k, s["side"]) for s in samples if (k := float(s["strike"])) in shown}
+        )
     # A minute the recorder lost keeps the reading before it, and is counted for
     # the page to say so: history's open interest is another series (above).
     rows = every_minute(live["rows"])
@@ -283,10 +313,19 @@ def live_point(view: SmartOiView) -> dict:
     with the market instead of once a minute. Given only when every contract
     of the window has a fresh tick: otherwise its total would be missing a
     strike, and nothing is returned (with the reason).
+
+    A contract that has not traded today holds its base, as the recorder has
+    it: the feed repeats its last session, whole volume and all.
     """
     import pytz
 
-    from services.live_option_book import DEFAULT_MAX_AGE_S, enabled, get_book
+    from database.market_calendar_db import ist_midnight_ms
+    from services.live_option_book import (
+        DEFAULT_MAX_AGE_S,
+        earlier_session,
+        enabled,
+        get_book,
+    )
 
     if not enabled():
         return {"status": "off", "message": "The live option book is off (OI_BOOK_ENABLED)."}
@@ -298,24 +337,33 @@ def live_point(view: SmartOiView) -> dict:
     # The feed only: this is asked every two seconds per open chart, and a
     # REST fallback here would be a broker call every two seconds.
     got = book.quotes(list(keys.values()), DEFAULT_MAX_AGE_S, caller="smart_oi_live", rest=False)
-    held = {key: got.get(k) for key, k in keys.items() if got.get(k) and got[k].get("oi")}
-    if len(held) < anchors["contracts"]:
-        return {
-            "status": "incomplete",
-            "message": f"{len(held)} of {anchors['contracts']} contracts have a live reading right now.",
-        }
     base, last_vol = anchors["base"], anchors["vol"]
     previous = anchors["previous"]
+    day_start_ms = ist_midnight_ms(_today())
+    held = 0
     tot = {"CE": 0, "PE": 0}
     chg = {"CE": 0, "PE": 0}
     vol = {"CE": 0, "PE": 0}
-    for key, q in held.items():
+    for key, k in keys.items():
+        q = got.get(k)
+        if not q:
+            continue
+        b = base.get(key, previous.get(key, 0) if previous is not None else None)
+        untraded = b is not None and earlier_session(q, day_start_ms)
+        # No open interest sent is a strike nobody holds only where nobody held it.
+        oi = b if untraded else q.get("oi") or (0 if b == 0 else None)
+        if oi is None:
+            continue
         side = key[1]
-        oi = int(q["oi"])
-        b = base.get(key, previous.get(key, 0) if previous is not None else oi)
-        tot[side] += oi
-        chg[side] += oi - b
-        vol[side] += max(0, int(q.get("volume") or 0) - last_vol.get(key, 0))
+        held += 1
+        tot[side] += int(oi)
+        chg[side] += int(oi) - (int(oi) if b is None else b)
+        vol[side] += 0 if untraded else max(0, int(q.get("volume") or 0) - last_vol.get(key, 0))
+    if held < anchors["contracts"]:
+        return {
+            "status": "incomplete",
+            "message": f"{held} of {anchors['contracts']} contracts have a live reading right now.",
+        }
 
     ist = pytz.timezone("Asia/Kolkata")
     now = datetime.now(ist).replace(second=0, microsecond=0)
@@ -329,7 +377,7 @@ def live_point(view: SmartOiView) -> dict:
         # Volume since the last recorded minute: the minute in progress.
         "call_vol": vol["CE"],
         "put_vol": vol["PE"],
-        "held": len(held),
+        "held": held,
         # Seconds since the feed last delivered anything: how live this is.
         "age": book.feed_lag(),
     }

@@ -237,10 +237,47 @@ def many(minute, interval="1m"):
     return vas._history_many(wanted, interval, str(DAY), str(DAY), "k", True)["leg"]
 
 
-def test_a_whole_record_needs_no_request(desk, monkeypatch):
+def test_a_whole_record_is_answered_at_once_and_asks_for_its_opening_candle(desk, monkeypatch):
     recorded(monkeypatch, range(168))
-    assert len(many(168)) == 168
+    assert many(168)["close"].tolist() == [9.0] * 168
+    assert desk["asked"] == ["later"]
+
+
+def test_the_day_starts_at_the_brokers_opening_candle_and_goes_on_as_recorded(desk, monkeypatch):
+    # 1-Jan-2027: the feed's price at 09:16:00 was 1 to 3 percent from the 09:15 candle's.
+    monkeypatch.setattr(vas, "_refresh_live_later", lambda key, api_key: vas._pull_live(key, "k"))
+    recorded(monkeypatch, range(168))
+    many(168)
+    assert many(168)["close"].tolist() == [5.0] + [9.0] * 167
+    recorded(monkeypatch, range(250))
+    assert many(250)["close"].tolist() == [5.0] + [9.0] * 249
+    assert desk["asked"] == [NIFTY]
+
+
+def test_an_opening_candle_that_is_not_final_is_neither_asked_for_nor_used(desk, monkeypatch):
+    monkeypatch.setattr(vas, "_refresh_live_later", lambda key, api_key: vas._pull_live(key, "k"))
+    recorded(monkeypatch, range(1))
+    assert many(1)["close"].tolist() == [9.0]
     assert desk["asked"] == []
+    vas._pull_live((NIFTY, "NFO", "1m", str(DAY), str(DAY)), "k")
+    recorded(monkeypatch, range(4))
+    assert many(4)["close"].tolist() == [9.0] * 4
+    assert many(4)["close"].tolist() == [5.0] + [9.0] * 3
+    assert desk["asked"] == [NIFTY, NIFTY]
+
+
+def test_after_the_close_the_answer_waits_for_the_opening_candle(desk, monkeypatch):
+    """The evening's answer is the one kept for good."""
+    recorded(monkeypatch, range(390))
+    assert many(400)["close"].tolist() == [5.0] + [9.0] * 389
+    many(460)
+    assert desk["asked"] == [NIFTY]
+
+
+def test_a_refused_opening_candle_leaves_the_recorded_price(desk, monkeypatch):
+    desk["refuse"] = True
+    recorded(monkeypatch, range(390))
+    assert many(400)["close"].tolist() == [9.0] * 390
 
 
 def test_minutes_the_recorder_lost_to_a_restart_come_from_the_broker_once(desk, monkeypatch):
@@ -248,7 +285,7 @@ def test_minutes_the_recorder_lost_to_a_restart_come_from_the_broker_once(desk, 
     recorded(monkeypatch, [m for m in range(168) if m not in lost])
     frame = many(168)
     assert list(frame.index) == [at(m, 0) for m in range(168)]
-    assert [m for m, close in enumerate(frame["close"]) if close == 5.0] == list(lost)
+    assert [m for m, close in enumerate(frame["close"]) if close == 5.0] == [0, *lost]
     recorded(monkeypatch, [m for m in range(250) if m not in lost])
     assert len(many(250)) == 250
     assert desk["asked"] == [NIFTY]
@@ -261,7 +298,7 @@ def test_a_restart_soon_after_the_open_keeps_the_recorded_closes(desk, monkeypat
     recorded(monkeypatch, [m for m in range(31) if m not in lost])
     closes = many(31)["close"]
     assert list(closes.index) == [at(m, 0) for m in range(31)]
-    assert [m for m, close in enumerate(closes) if close == 5.0] == list(lost)
+    assert [m for m, close in enumerate(closes) if close == 5.0] == [0, *lost]
     recorded(monkeypatch, [m for m in range(33) if m not in lost])
     assert many(33)["close"].iloc[31:].tolist() == [9.0, 9.0]
     assert desk["asked"] == [NIFTY]
@@ -300,6 +337,14 @@ def test_a_finished_minute_of_the_future_is_the_price_it_ended_on(desk, monkeypa
     feed_closes(monkeypatch, {169: 8.0, 170: 9.0})
     closes = desk["read"](171)["close"]
     assert closes.tolist()[168:] == [5.0, 8.0, 9.0, 6.0]
+
+
+def test_the_future_opens_where_its_options_do_at_the_finished_candle(desk, monkeypatch):
+    feed_closes(monkeypatch, {0: 8.0, 1: 8.5})
+    # Asked for as the opening minute ended, its candle is not final yet.
+    assert desk["read"](1)["close"].tolist() == [8.0, 6.0]
+    vas._LIVE_HISTORY.clear()
+    assert desk["read"](3)["close"].tolist() == [5.0, 8.5, 5.0, 6.0]
 
 
 def test_the_minute_in_progress_is_never_a_kept_close(desk, monkeypatch):
@@ -450,7 +495,7 @@ def test_after_the_close_the_calendars_own_time_zone_is_no_error(desk, monkeypat
     monkeypatch.setattr(vas, "session_close", lambda *a: CLOSES.astimezone(zone))
     recorded(monkeypatch, range(390))
     assert len(many(465)) == 390
-    assert desk["asked"] == []
+    assert desk["asked"] == [NIFTY]
 
 
 def test_background_history_keeps_to_the_paced_call(monkeypatch, tmp_path):

@@ -228,7 +228,7 @@ Trimmed to three strikes for brevity. The Greek fields are present only when `wi
 | expiry_ts | number \| null | Expiry instant as epoch seconds, carrying the exchange's cut-off time. `null` if it could not be derived |
 | server_ts | number | Server time as epoch seconds |
 | atm_strike | number | At-the-money strike price |
-| quotes_included | boolean | Whether live quotes were fetched |
+| quotes_included | boolean | Whether the broker answered with live quotes. `false` means every price, volume and open interest in the chain is a placeholder 0 |
 | greeks_included | boolean | Whether Greeks were attached |
 | forward_price | number \| null | Forward price used for Greeks. `null` when Greeks were not requested |
 | forward_source | string \| null | Where `forward_price` came from: `atm_pair` (the ATM call and put, which agree with the underlying or with most of the strikes around them), `atm_pair_unconfirmed` (the ATM call and put, away from the underlying with too few priced strikes around them to confirm or outvote them), `strikes_around_atm` (most of the strikes around the ATM pair agree with one another and not with it, or it has no price, and their median is used) or `underlying` (the ATM call or put has no price and the strikes around them give no forward the underlying LTP supports, so the underlying LTP is used). `null` when Greeks were not requested |
@@ -259,6 +259,7 @@ Trimmed to three strikes for brevity. The Greek fields are present only when `wi
 | prev_close | number | Previous close |
 | volume | number | Trading volume |
 | oi | number | Open interest |
+| last_trade_time | number | When it last traded, epoch milliseconds. Only from brokers that send it (Upstox); absent, or a date in 1980, for a contract that never traded. Until a contract trades for the first time in a day, `oi` and `volume` can still be its last session's; this tells them apart |
 | lotsize | number | Lot size |
 | tick_size | number | Tick size |
 

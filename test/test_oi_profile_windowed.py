@@ -94,3 +94,50 @@ def test_oi_at_or_before_picks_last_candle_not_after_target():
     assert svc._oi_at_or_before(candles, 250) == 20
     assert svc._oi_at_or_before(candles, 300) == 30
     assert svc._oi_at_or_before(candles, 50) == 0.0
+
+
+def _change(rows, start=100, end=300):
+    """One contract's change over a window, from its one-minute bars."""
+    legs = [{"symbol": "NIFTY24000CE", "oi": 100}]
+    with patch.object(svc, "_history_rows", return_value=rows):
+        return svc._fetch_windowed_oi_changes(legs, "NFO", "5m", start, end, "k")["NIFTY24000CE"]
+
+
+def test_a_contract_first_traded_inside_the_window_counts_from_that_bar():
+    # Measured from 0, its whole open interest read as built inside the window.
+    assert _change([{"time": 200, "oi": 5000}, {"time": 300, "oi": 5200}]) == 200
+
+
+def test_a_contract_first_traded_after_the_window_has_no_change_in_it():
+    assert _change([{"time": 400, "oi": 5000}]) == 0
+
+
+def test_a_contract_quiet_through_the_window_has_no_change_in_it():
+    assert _change([{"time": 50, "oi": 5000}, {"time": 400, "oi": 9000}]) == 0
+
+
+def test_a_contract_traded_before_the_window_counts_from_what_it_entered_with():
+    assert _change([{"time": 50, "oi": 5000}, {"time": 100, "oi": 5100}]) == 100
+
+
+def test_a_windowed_change_has_nothing_for_a_live_tick_to_move():
+    # A base would let a live tick move the change of a window that has ended.
+    with (
+        patch.object(svc, "get_option_chain", return_value=(True, CHAIN_RESPONSE, 200)),
+        patch.object(svc, "_fetch_windowed_oi_changes", return_value={"NIFTY24000CE": 30.0}),
+    ):
+        ok, body, _ = svc.get_oi_profile_data(
+            underlying="NIFTY",
+            exchange="NFO",
+            expiry_date="10SEP26",
+            interval="5m",
+            days=1,
+            api_key="k",
+            window_start=1_700_000_000,
+            window_end=1_700_003_600,
+            include_candles=False,
+        )
+    assert ok
+    (row,) = body["oi_chain"]
+    assert row["ce_oi_change"] == 30
+    assert row["ce_legs"] == [{"symbol": "NIFTY24000CE", "oi": 100, "base": None}]

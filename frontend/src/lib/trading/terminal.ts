@@ -329,7 +329,7 @@ import {
 } from './legend'
 import { fileForScriptId, isScriptInstance } from './openscriptFiles'
 import { loadOpenScriptStudies, SCRIPT_ALERT_EVENT } from './openscriptStudies'
-import { syncPrimitiveVisibility } from './primitiveVisibility'
+import { LEGEND_TOP_PX, shareLegendBottom, syncPrimitiveVisibility } from './primitiveVisibility'
 import { profileIntervalSupported, selectProfileInterval } from './profileIntervals'
 import { ProfileLayer, type ProfileMenuAction } from './profileLayer'
 import {
@@ -2671,7 +2671,7 @@ export class TradingTerminal {
       // The corner already holds this terminal's OHLC readout and, below it,
       // the SELL/qty/BUY panel (44 + 42*0.72 ~= 75). Indicator legend rows have
       // to start under both or they land on top of the buttons.
-      legendOffset: { top: 80 },
+      legendOffset: { top: LEGEND_TOP_PX },
       // Zoom and autoscale snap instead of easing when the system asks for
       // less motion.
       ...chartMotionOptions(),
@@ -2936,7 +2936,10 @@ export class TradingTerminal {
     // Hide does not reach the layers an indicator draws itself
     // (ctx.addPrimitive): mark them as their indicator is, before the repaint.
     this.chart.on('objects:change', () => {
-      if (this.chart) syncPrimitiveVisibility(this.chart.indicators())
+      if (this.chart) {
+        syncPrimitiveVisibility(this.chart.indicators())
+        shareLegendBottom(this.chart.indicators(), this.chart.panes())
+      }
       this.syncIndicators()
     })
     // An indicator that cannot run as set (a Timeframe at or below the chart's,
