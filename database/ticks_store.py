@@ -509,7 +509,7 @@ def get_ohlcv(
 
 #: What sorting a day may hold in memory; the rest goes to disk. Left alone,
 #: DuckDB took 5.4 GB for one NIFTY day (30-Dec-2026, 4.3 million ticks), inside
-#: the live app. With this it takes 2.3 GB and writes the same file.
+#: the live app. With this it takes 2.1 GB and writes the same file.
 _COMPACT_MEMORY = "1GB"
 
 
