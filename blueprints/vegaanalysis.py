@@ -8,7 +8,6 @@ from datetime import date, datetime
 
 import pytz
 from flask import Blueprint, jsonify, request, session
-from flask_cors import cross_origin
 
 from database.auth_db import get_api_key_for_tradingview, get_auth_token
 from services import fno_calendar, stockmojo_service
@@ -24,7 +23,6 @@ vegaanalysis_bp = Blueprint("vegaanalysis_bp", __name__, url_prefix="/")
 
 
 @vegaanalysis_bp.route("/vegaanalysis/api/data", methods=["POST"])
-@cross_origin()
 @check_session_validity
 def vega_data():
     """Call and put vega lines for one session."""

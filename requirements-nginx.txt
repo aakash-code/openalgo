@@ -181,7 +181,7 @@ SecretStorage==3.5.0; sys_platform == "linux"
 
 # TF JWT keep-alive's headless/headed browser login (services/tf_jwt_keepalive_service.py,
 # strategies/tf_auth.py, strategies/tf_login_setup.py).
-playwright==1.63.0
+playwright==1.65.2
 
 # xlsx report export for the security-audit skill and progress bars for its
 # longer-running scripts.
