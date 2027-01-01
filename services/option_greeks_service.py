@@ -370,7 +370,7 @@ def parse_option_symbol(
         # Strike must be in same units as futures price for Black-76
         strike = float(strike_str)
 
-        logger.info(
+        logger.debug(
             f"Parsed symbol {symbol}: base={base_symbol}, expiry={expiry}, strike={strike}, type={opt_type}"
         )
 

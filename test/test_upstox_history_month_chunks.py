@@ -6,6 +6,7 @@ after its start (UDAPI1148 "Invalid date range"): 31 Jan to 28 Feb is allowed,
 the refused chunk was skipped, and Historify stored the year without February.
 """
 
+import logging
 import os
 import sys
 from itertools import pairwise
@@ -64,3 +65,21 @@ def test_31_january_chunk_ends_by_28_february(monkeypatch):
 def test_daily_candles_keep_their_long_chunk(monkeypatch):
     seen = _ranges(monkeypatch, "D", "2020-01-01", "2022-12-31")
     assert seen == [(pd.Timestamp("2020-01-01"), pd.Timestamp("2022-12-31"))]
+
+
+def test_a_history_request_that_works_writes_nothing_to_the_log(monkeypatch, caplog):
+    """Ten progress notes a request were 38,000 lines in one session on 1 January 2027,
+    so the log a fault is looked up in reached back one day."""
+    candle = ["2026-06-01T09:15:00+05:30", 100.0, 101.0, 99.0, 100.5, 1200, 0]
+    monkeypatch.setattr(data.BrokerData, "_get_instrument_key", lambda self, s, e: "NSE_EQ|TEST")
+    monkeypatch.setattr(data, "_chunk_cache_get", lambda *a: None)
+    monkeypatch.setattr(
+        data,
+        "get_api_response",
+        lambda *a, **k: {"status": "success", "data": {"candles": [candle]}},
+    )
+    with caplog.at_level(logging.INFO, logger=data.logger.name):
+        bars = data.BrokerData("token").get_history("SBIN", "NSE", "5m", "2026-06-01", "2026-06-01")
+        data.logger.warning("the log is being watched")
+    assert len(bars) == 1
+    assert caplog.messages == ["the log is being watched"]

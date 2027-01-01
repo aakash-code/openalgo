@@ -295,6 +295,9 @@ each fix, live in [docs/releases](releases/).
 - **`/trading` reads the order book and position book once for all its charts**, every
   8 seconds, and not while the page is hidden. Each chart used to ask for both on its
   own, all night if the page stayed open. An order you place still shows at once.
+- **The server's log reaches back days instead of about one.** Every request for past
+  prices wrote several lines to it, about 90,000 a day in all. Those lines are now
+  written only at the debug level.
 
 ## [Unreleased]
 

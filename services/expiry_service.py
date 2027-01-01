@@ -104,7 +104,7 @@ def get_expiry_dates(
         exchange = exchange.strip().upper()
         instrumenttype = instrumenttype.strip().lower()
 
-        logger.info(
+        logger.debug(
             f"Getting expiry dates for symbol: {symbol}, exchange: {exchange}, instrumenttype: {instrumenttype}"
         )
 
@@ -159,7 +159,7 @@ def get_expiry_dates(
             )
 
         # Debug: Log some sample symbols to understand the format
-        logger.info(f"Sample symbols found: {[r[0] for r in results[:5]]}")
+        logger.debug(f"Sample symbols found: {[r[0] for r in results[:5]]}")
 
         # Filter for exact symbol match and extract expiry dates
         # Pattern: SYMBOL + DDMMMYY (like BANKNIFTY31JUL25) + optional suffix (like FUT/CE/PE)
@@ -239,7 +239,7 @@ def get_expiry_dates(
         ]
         expiry_dates = sorted(live_expiry_dates, key=parse_expiry_date)
 
-        logger.info(f"Found {len(expiry_dates)} expiry dates for symbol: {symbol}")
+        logger.debug(f"Found {len(expiry_dates)} expiry dates for symbol: {symbol}")
 
         return (
             True,

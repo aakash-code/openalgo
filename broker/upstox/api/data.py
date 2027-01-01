@@ -390,7 +390,7 @@ class BrokerData:
                 raise Exception(f"No quote data found for instrument key: {instrument_key}")
 
             logger.debug(f"Quote data found: {quote}")
-            logger.info(
+            logger.debug(
                 f"ohlc: {quote.get('ohlc')}, prev_close_price: {quote.get('prev_close_price')}"
             )
 
@@ -509,7 +509,7 @@ class BrokerData:
 
             # If symbols exceed batch size, process in batches
             if len(symbols) > BATCH_SIZE:
-                logger.info(f"Processing {len(symbols)} symbols in batches of {BATCH_SIZE}")
+                logger.debug(f"Processing {len(symbols)} symbols in batches of {BATCH_SIZE}")
                 all_results = []
 
                 # Split symbols into batches
@@ -523,7 +523,7 @@ class BrokerData:
                     batch_results = self._process_quotes_batch(batch)
                     all_results.extend(batch_results)
 
-                logger.info(
+                logger.debug(
                     f"Successfully processed {len(all_results)} quotes in {(len(symbols) + BATCH_SIZE - 1) // BATCH_SIZE} batches"
                 )
                 return all_results
@@ -612,7 +612,7 @@ class BrokerData:
         if not instrument_keys:
             return skipped_symbols + indicator_results
 
-        logger.info(f"Requesting quotes for {len(instrument_keys)} instruments")
+        logger.debug(f"Requesting quotes for {len(instrument_keys)} instruments")
         logger.debug(
             f"Instrument keys: {instrument_keys[:5]}..."
             if len(instrument_keys) > 5
@@ -824,7 +824,7 @@ class BrokerData:
                 # Move to next chunk
                 current_start = current_end + timedelta(days=1)
 
-            logger.info(f"Chunking complete: {successful_chunks}/{chunk_count} chunks successful")
+            logger.debug(f"Chunking complete: {successful_chunks}/{chunk_count} chunks successful")
 
             # If no data was retrieved, return empty DataFrame
             if not dfs:
@@ -843,7 +843,7 @@ class BrokerData:
                 .reset_index(drop=True)
             )
 
-            logger.info(f"Final result: {len(df)} total candles after deduplication")
+            logger.debug(f"Final result: {len(df)} total candles after deduplication")
 
             return df
 
@@ -925,7 +925,7 @@ class BrokerData:
 
                     if intraday_response.get("status") == "success":
                         intraday_candles = intraday_response.get("data", {}).get("candles", [])
-                        logger.info(f"Got {len(intraday_candles)} candles from intraday endpoint")
+                        logger.debug(f"Got {len(intraday_candles)} candles from intraday endpoint")
 
                         # Debug: Log sample raw candle data immediately
                         if intraday_candles:
@@ -936,7 +936,7 @@ class BrokerData:
                             intraday_candles, start_date, end_date
                         )
                         all_candles.extend(filtered_candles)
-                        logger.info(f"Added {len(filtered_candles)} filtered candles")
+                        logger.debug(f"Added {len(filtered_candles)} filtered candles")
                     else:
                         logger.debug(f"Intraday endpoint returned error: {intraday_response}")
 
@@ -957,7 +957,7 @@ class BrokerData:
 
                     if historical_response.get("status") == "success":
                         historical_candles = historical_response.get("data", {}).get("candles", [])
-                        logger.info(
+                        logger.debug(
                             f"Got {len(historical_candles)} candles from historical endpoint"
                         )
 
@@ -966,7 +966,7 @@ class BrokerData:
                             logger.debug(f"Sample historical candle: {historical_candles[0]}")
 
                         all_candles.extend(historical_candles)
-                        logger.info(f"Total candles after historical: {len(all_candles)}")
+                        logger.debug(f"Total candles after historical: {len(all_candles)}")
                     else:
                         logger.debug(f"Historical endpoint returned error: {historical_response}")
 
@@ -975,16 +975,16 @@ class BrokerData:
                     logger.exception("Historical endpoint exception details:")
 
             # Handle special case for today's daily data - use intraday API for current day
-            logger.info(
+            logger.debug(
                 f"Checking daily logic: unit={unit}, interval_value={interval_value}, original_interval={interval}"
             )
             if unit == "days" and interval == "D":
                 today = datetime.now().date()
-                logger.info(
+                logger.debug(
                     f"Daily timeframe check: today={today}, start_date={start_date.date()}, end_date={end_date.date()}"
                 )
                 if start_date.date() <= today <= end_date.date():
-                    logger.info("Today is within date range, checking if today's data exists")
+                    logger.debug("Today is within date range, checking if today's data exists")
                     # Check if today's data is already in historical data
                     today_found = False
                     if all_candles:
@@ -1005,10 +1005,10 @@ class BrokerData:
 
                     # If today's data not found, get it from quotes API
                     if not today_found:
-                        logger.info("Today's data not found, fetching from quotes API")
+                        logger.debug("Today's data not found, fetching from quotes API")
                         try:
                             quotes = self.get_quotes(symbol, exchange)
-                            logger.info(f"Quotes API response: {quotes}")
+                            logger.debug(f"Quotes API response: {quotes}")
 
                             if quotes and quotes.get("ltp", 0) > 0:
                                 # Check if quotes data is stale by comparing with most recent historical candle
@@ -1071,7 +1071,7 @@ class BrokerData:
                                         quotes.get("oi", 0),
                                     ]
                                     all_candles.append(today_candle)
-                                    logger.info("Added today's daily candle from quotes API")
+                                    logger.debug("Added today's daily candle from quotes API")
                             else:
                                 logger.info("No valid quotes data available for today")
 
@@ -1088,7 +1088,7 @@ class BrokerData:
 
             # Debug: Log sample candle data to understand structure
             logger.debug(f"Sample candle data (first 2): {all_candles[:2]}")
-            logger.info(f"Total candles for processing: {len(all_candles)}")
+            logger.debug(f"Total candles for processing: {len(all_candles)}")
 
             # Convert to DataFrame
             df = pd.DataFrame(
@@ -1096,9 +1096,9 @@ class BrokerData:
             )
 
             # Debug: Check timestamp column before conversion
-            logger.info(f"Timestamp column types before conversion: {df['timestamp'].dtype}")
+            logger.debug(f"Timestamp column types before conversion: {df['timestamp'].dtype}")
             logger.debug(f"Sample timestamp values: {df['timestamp'].head(10).tolist()}")
-            logger.info(f"Unique timestamp types: {df['timestamp'].apply(type).unique()}")
+            logger.debug(f"Unique timestamp types: {df['timestamp'].apply(type).unique()}")
 
             # Convert timestamp from ISO 8601 string to Unix timestamp (seconds since epoch)
             # Upstox returns timestamps like '2024-12-09T15:29:00+05:30'
@@ -1141,7 +1141,7 @@ class BrokerData:
                         else int(pd.to_datetime(x).timestamp())
                     )
                 )
-                logger.info(f"Successfully converted {len(df)} timestamps to Unix timestamps")
+                logger.debug(f"Successfully converted {len(df)} timestamps to Unix timestamps")
             except Exception as e:
                 logger.error(f"Failed to convert timestamps: {e}")
 
