@@ -872,6 +872,7 @@
     "strategy_portfolio_bp.list_strategies /api/strategy-portfolio": {"methods": ["GET"], "auth": "session", "limits": {"GET": ["60 per 1 minute"]}},
     "strategy_portfolio_bp.update_strategy /api/strategy-portfolio/<int:entry_id>": {"methods": ["PUT"], "auth": "session", "csrf": "protected", "limits": {"PUT": ["20 per 1 minute"]}},
     "strike_profile_bp.profile_data /strikeprofile/api/profile-data": {"methods": ["POST"], "auth": "session", "csrf": "protected"},
+    "synthetic_future_chart_bp.synthetic_candles /charts/api/synthetic": {"methods": ["GET"], "auth": "session"},
     "system_permissions_bp.fix_permissions /api/system/permissions/fix": {"methods": ["POST"], "auth": "session", "csrf": "protected"},
     "system_permissions_bp.get_permissions /api/system/permissions": {"methods": ["GET"], "auth": "session"},
     "telegram_bp.api_analytics /telegram/api/analytics": {"methods": ["GET"], "auth": "session"},

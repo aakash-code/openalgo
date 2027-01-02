@@ -543,11 +543,11 @@ routes added to `App.tsx` are listed under "New routes in App.tsx".
 - **Commits:** within terminal.ts fork changes (9c15e5082 range).
 
 ### Synthetic future charts
-- **What it is (trader-facing):** NIFTY SYNTHETIC (and five other indices) in the `/charts` symbol search: call minus put plus strike as live candles, nearest expiry, at-the-money strike.
-- **Status vs upstream:** MODIFIES upstream `SymbolSearchDialog.tsx` (`offerSynthetic`), `ChartPane.tsx` (passes it), `terminal.ts` (`loadSyntheticFuture`) and `expressionFeed.ts` (minute wicks).
-- **Backend it depends on:** None of its own; `/api/v1/expiry`, `/optionchain` and `/history`.
-- **Frontend:** `lib/trading/syntheticFuture.ts`. Tests: `syntheticFuture.test.ts`, `terminalSyntheticFuture.test.ts`, `e2e/synthetic-future.spec.ts`.
-- **Desktop port notes:** Small additive blocks inside shared upstream files; needs `deltaSpread.ts` (`addMinuteWicks`, `expired`).
+- **What it is (trader-facing):** NIFTY SYNTHETIC (also BANKNIFTY, MIDCPNIFTY and SENSEX) in the `/charts` symbol search: call minus put plus strike as live candles. Each day comes from its own nearest expiry and at-the-money strike.
+- **Status vs upstream:** MODIFIES upstream `SymbolSearchDialog.tsx` (`offerSynthetic`), `ChartPane.tsx` (passes it, and names a formula without an exchange), `terminal.ts` (`SyntheticFutureFeed` around the history feed, `followSynthetic`, `savedRows`; `loadExpression` also sets the chart's data key and tells the toolbar, a fix to offer upstream), `legend.ts` (`madeOf`) and `expressionFeed.ts` (minute wicks of a typed formula).
+- **Backend it depends on:** `GET /charts/api/synthetic` (`blueprints/synthetic_future_chart.py`, `services/synthetic_future_candles.py`), which reads the candles the options store keeps.
+- **Frontend:** `lib/trading/syntheticFuture.ts`. Tests: `test/test_synthetic_future_candles.py`, `syntheticFuture.test.ts`, `terminalSyntheticFuture.test.ts`, `e2e/synthetic-future.spec.ts`.
+- **Desktop port notes:** Needs the kept one-minute option candles of past days; without them only the last week can be drawn.
 
 ### OI Profile overlay toolbar toggle
 - **What it is (trader-facing):** A one-click toolbar button (with a settings gear) toggling the "OI Profile" overlay — open interest and its change per strike, drawn on the price. Button only appears when the `oi_profile_live.js` custom indicator is installed on the server.

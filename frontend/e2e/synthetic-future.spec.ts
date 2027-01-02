@@ -19,28 +19,27 @@ const json = (body: unknown, status = 200) => ({
   body: JSON.stringify(body),
 })
 
-/** Candles of an option whose price swings, folded from its minutes. */
-function candles(call: boolean, interval: string) {
+/** Two sessions of candles: the price swings through each day. */
+function candles(interval: string) {
   const step = SECONDS[interval] ?? 300
-  const open = Math.floor(Date.parse('2029-01-02T09:15:00+05:30') / 1000)
-  const price = (minute: number) =>
-    call ? 150 + 40 * Math.sin(minute / 30) : 120 - 35 * Math.sin(minute / 30)
-  const out = []
-  for (let t = 0; t < 375 * 60; t += step) {
-    const minutes = Array.from({ length: step / 60 + 1 }, (_, i) => price(t / 60 + i))
-    out.push({
-      timestamp: open + t,
-      open: minutes[0],
-      high: Math.max(...minutes),
-      low: Math.min(...minutes),
-      close: minutes.at(-1),
-      volume: 100,
+  return ['2029-01-01', '2029-01-02'].flatMap((day) => {
+    const open = Math.floor(Date.parse(`${day}T09:15:00+05:30`) / 1000)
+    return Array.from({ length: Math.ceil((375 * 60) / step) }, (_, i) => {
+      const at = (n: number) => 26230 + 60 * Math.sin((n * step) / 3600)
+      const [first, last] = [at(i), at(i + 1)]
+      return {
+        timestamp: open + i * step,
+        open: first,
+        high: Math.max(first, last) + 4,
+        low: Math.min(first, last) - 4,
+        close: last,
+        volume: 100,
+      }
     })
-  }
-  return out
+  })
 }
 
-async function openCharts(page: Page, chainAnswers = true) {
+async function openCharts(page: Page, failure?: string) {
   const asked: string[] = []
   await page.clock.install({ time: new Date('2029-01-02T15:45:00+05:30') })
   await page.route('**/*', (route) => {
@@ -78,23 +77,24 @@ async function openCharts(page: Page, chainAnswers = true) {
     status: 'success',
     data: [{ symbol: 'NIFTY', exchange: 'NSE_INDEX', name: 'NIFTY 50', lotsize: 1 }],
   })
-  await answer('**/api/v1/expiry', { status: 'success', data: ['02-JAN-29', '09-JAN-29'] })
-  const option = (type: string) => ({ symbol: `NIFTY02JAN29${STRIKE}${type}` })
-  await answer(
-    '**/api/v1/optionchain',
-    chainAnswers
-      ? {
-          status: 'success',
-          atm_strike: STRIKE,
-          chain: [{ strike: STRIKE, ce: option('CE'), pe: option('PE') }],
-        }
-      : { status: 'error', message: 'Your broker session has ended. Log in again.' },
-    chainAnswers ? 200 : 500
-  )
-  await page.route('**/api/v1/history', (route) => {
-    const { symbol, interval } = route.request().postDataJSON()
-    asked.push(`${symbol} ${interval}`)
-    return route.fulfill(json({ status: 'success', data: candles(symbol.endsWith('CE'), interval) }))
+  await page.route('**/charts/api/synthetic?*', (route) => {
+    const query = new URL(route.request().url()).searchParams
+    const interval = query.get('interval') ?? ''
+    asked.push(`${query.get('underlying')} ${interval}`)
+    if (failure) return route.fulfill(json({ status: 'error', message: failure }, 503))
+    return route.fulfill(
+      json({
+        status: 'success',
+        data: candles(interval),
+        contracts: {
+          exchange: 'NFO',
+          expiry: '02JAN29',
+          strike: STRIKE,
+          call: `NIFTY02JAN29${STRIKE}CE`,
+          put: `NIFTY02JAN29${STRIKE}PE`,
+        },
+      })
+    )
   })
   await page.goto('/charts')
   return asked
@@ -106,19 +106,26 @@ async function chooseSynthetic(page: Page) {
   await page.getByRole('button', { name: /^NIFTY SYNTHETIC/ }).click()
 }
 
-test('charts call minus put plus strike from the contracts at the money', async ({ page }) => {
+test('charts a synthetic future by its name and says what it is made of', async ({ page }) => {
   const asked = await openCharts(page)
   await chooseSynthetic(page)
-  await expect(
-    page.getByText(`NFO:NIFTY02JAN29${STRIKE}CE-NFO:NIFTY02JAN29${STRIKE}PE+${STRIKE}`).first()
-  ).toBeVisible()
-  await expect.poll(() => asked.filter((a) => a.includes('NIFTY02JAN29')).length).toBeGreaterThan(1)
+  await expect(page.getByText(`Call - put + ${STRIKE}, 02JAN29 (no trading)`)).toBeVisible()
+  await expect(page.getByRole('button', { name: /NIFTY SYNTHETIC/ }).first()).toBeVisible()
+  expect(asked[0]).toMatch(/^NIFTY /)
   await expect(page.getByText(/^Loading NIFTY SYNTHETIC/)).toHaveCount(0)
   await page.screenshot({ path: 'test-results/synthetic-future.png' })
 })
 
-test('says why when the contracts cannot be read', async ({ page }) => {
-  await openCharts(page, false)
+test('is still charted after the page is loaded again', async ({ page }) => {
+  await openCharts(page)
   await chooseSynthetic(page)
-  await expect(page.getByText(/Your broker session has ended/).first()).toBeVisible()
+  await expect(page.getByText(/Call - put/)).toBeVisible()
+  await page.reload()
+  await expect(page.getByText(/Call - put/)).toBeVisible()
+})
+
+test('says why when the candles cannot be worked out', async ({ page }) => {
+  await openCharts(page, 'Your broker did not send the price of NIFTY. Try again in a moment.')
+  await chooseSynthetic(page)
+  await expect(page.getByText(/did not send the price of NIFTY/).first()).toBeVisible()
 })

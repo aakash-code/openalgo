@@ -1,22 +1,36 @@
-import type { ExpiryResponse } from '@/api/option-chain'
-import type { OptionChainResponse } from '@/types/option-chain'
-import { expired } from './deltaSpread'
+import type { Bar, BarsRequest, DataFeed } from 'openalgo-charts'
+import { utcSecondsToIstDateString } from 'openalgo-charts'
+import { readJsonReply } from '@/lib/jsonReply'
 import type { SearchRow } from './terminal'
 
-/** The server call this needs, which a chart pane already has. */
-type Api = <T>(path: string, body: Record<string, unknown>) => Promise<T>
-
-/** The indices a synthetic future is offered for: where each is quoted, and where its options trade. */
-const UNDERLYINGS: Readonly<Record<string, { exchange: string; options: string }>> = {
-  NIFTY: { exchange: 'NSE_INDEX', options: 'NFO' },
-  BANKNIFTY: { exchange: 'NSE_INDEX', options: 'NFO' },
-  FINNIFTY: { exchange: 'NSE_INDEX', options: 'NFO' },
-  MIDCPNIFTY: { exchange: 'NSE_INDEX', options: 'NFO' },
-  SENSEX: { exchange: 'BSE_INDEX', options: 'BFO' },
-  BANKEX: { exchange: 'BSE_INDEX', options: 'BFO' },
+/** The indices a synthetic future is offered for, and where their options trade. */
+const OPTIONS: Readonly<Record<string, string>> = {
+  NIFTY: 'NFO',
+  BANKNIFTY: 'NFO',
+  MIDCPNIFTY: 'NFO',
+  SENSEX: 'BFO',
 }
 
+const SUFFIX = ' SYNTHETIC'
 const LABEL = 'SYNTHETIC FUTURE'
+
+/** What the server draws by itself; every longer timeframe is built from these. */
+export const SYNTHETIC_INTERVALS: readonly string[] = [
+  '1m',
+  '3m',
+  '5m',
+  '10m',
+  '15m',
+  '30m',
+  '1h',
+  'D',
+]
+
+/** The index a symbol is the synthetic future of, or null for any other symbol. */
+export function syntheticUnderlying(symbol: string): string | null {
+  const name = symbol.endsWith(SUFFIX) ? symbol.slice(0, -SUFFIX.length) : ''
+  return Object.hasOwn(OPTIONS, name) ? name : null
+}
 
 /**
  * The synthetic futures a search text asks for: `NIFTY` or `NIFTY SYN` names
@@ -25,60 +39,86 @@ const LABEL = 'SYNTHETIC FUTURE'
 export function syntheticRows(query: string, exchanges: readonly string[]): SearchRow[] {
   const typed = query.trim().toUpperCase().replace(/\s+/g, ' ')
   const all = typed.length >= 3 && LABEL.startsWith(typed)
-  return Object.entries(UNDERLYINGS)
-    .filter(([name, { options }]) => {
-      if (!exchanges.includes(options)) return false
-      return (
-        all ||
-        typed === name ||
-        (typed.length > name.length && `${name} ${LABEL}`.startsWith(typed))
-      )
-    })
-    .map(([name, { options }]) => ({
-      symbol: `${name} SYNTHETIC`,
+  return Object.entries(OPTIONS)
+    .filter(
+      ([name, options]) =>
+        exchanges.includes(options) &&
+        (all ||
+          typed === name ||
+          (typed.length > name.length && `${name} ${LABEL}`.startsWith(typed)))
+    )
+    .map(([name, options]) => ({
+      symbol: `${name}${SUFFIX}`,
       exchange: options,
-      name: 'Synthetic future, nearest expiry at the money',
+      name: 'Synthetic future',
       instrumenttype: 'SYN',
-      syntheticOf: name,
     }))
 }
 
+/** The call and put the live price is made of now. */
+export interface SyntheticContracts {
+  exchange: string
+  expiry: string
+  strike: number
+  call: string
+  put: string
+}
+
+interface Reply {
+  status: string
+  message?: string
+  data?: (Omit<Bar, 'time'> & { timestamp: number })[]
+  contracts?: SyntheticContracts | null
+}
+
 /**
- * The chart formula of an index's synthetic future: call minus put plus strike,
- * at the strike nearest the index now and the nearest expiry.
+ * A history feed that also answers for a synthetic future.
  *
- * The strike stays the same for the whole chart. Changing it from candle to
- * candle would put a jump in the price that no contract ever made.
+ * The server draws each day from that day's own options, which a formula of
+ * one contract cannot do: a week before its expiry that contract hardly
+ * traded. Everything above this feed (the cache, the other timeframes, the
+ * indicators) then treats it as one instrument.
  */
-export async function syntheticFormula(underlying: string, api: Api): Promise<string> {
-  const market = UNDERLYINGS[underlying]
-  if (!market) throw new Error(`${underlying} has no synthetic future chart.`)
-  const listed = await api<ExpiryResponse>('expiry', {
-    symbol: underlying,
-    exchange: market.options,
-    instrumenttype: 'options',
-  })
-  const expiry = (listed.data ?? []).map((d) => d.replace(/-/g, '')).find((d) => !expired(d))
-  if (!expiry) {
-    throw new Error(
-      `No ${underlying} options are listed. Log in to your broker so today's contract list is downloaded.`
-    )
+export class SyntheticFutureFeed implements DataFeed {
+  private readonly inner: DataFeed
+  private readonly current = new Map<string, SyntheticContracts>()
+
+  constructor(inner: DataFeed) {
+    this.inner = inner
   }
-  const { chain, atm_strike: strike } = await api<OptionChainResponse>('optionchain', {
-    underlying,
-    exchange: market.exchange,
-    expiry_date: expiry,
-    strike_count: 1,
-  })
-  const row = chain?.find((r) => r.strike === strike)
-  if (!row?.ce?.symbol || !row.pe?.symbol) {
-    throw new Error(`${underlying} ${expiry} has no call and put at the strike nearest the index.`)
+
+  /** What a synthetic future's live price is made of, once its candles were read. */
+  contracts(symbol: string): SyntheticContracts | undefined {
+    return this.current.get(symbol)
   }
-  return `${market.options}:${row.ce.symbol}-${market.options}:${row.pe.symbol}+${strike}`
+
+  async getBars(req: BarsRequest): Promise<Bar[]> {
+    const underlying = syntheticUnderlying(req.symbol)
+    if (!underlying) return this.inner.getBars(req)
+    if (req.from === undefined || req.to === undefined) {
+      throw new Error('A synthetic future needs the days to draw.')
+    }
+    const query = new URLSearchParams({
+      underlying,
+      interval: req.interval,
+      from: utcSecondsToIstDateString(req.from),
+      to: utcSecondsToIstDateString(req.to),
+    })
+    const response = await fetch(`/charts/api/synthetic?${query}`, {
+      headers: { Accept: 'application/json' },
+      signal: req.signal,
+    })
+    const reply = await readJsonReply<Reply>(response)
+    if (reply.status !== 'success' || !reply.data) {
+      throw new Error(reply.message ?? 'The synthetic future could not be read. Try again.')
+    }
+    if (reply.contracts) this.current.set(req.symbol, reply.contracts)
+    return reply.data.map(({ timestamp, ...prices }) => ({ time: timestamp, ...prices }))
+  }
 }
 
 /** Whether a formula is the call minus the put plus the strike of one contract. */
-export function isSyntheticFuture(symbol: string): boolean {
+export function isSyntheticFormula(symbol: string): boolean {
   const m = /^([A-Z]+:[A-Z0-9.]+)CE-([A-Z]+:[A-Z0-9.]+)PE\+([0-9.]+)$/.exec(symbol)
   return m !== null && m[1] === m[2] && m[1].endsWith(m[3])
 }

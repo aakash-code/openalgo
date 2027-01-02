@@ -2052,6 +2052,35 @@
    "why": "A webhook duplicate window."
   },
   {
+   "id": "services/synthetic_future_candles.py:_finished",
+   "role": "cache",
+   "owner": "synthetic future candles",
+   "holds": "external",
+   "ttl_s": 43200,
+   "maxsize": 512,
+   "lock": "intrinsic",
+   "invalidated_by": [],
+   "crosses_processes": false,
+   "why_no_invalidation": "The traded minutes of a finished day never change."
+  },
+  {
+   "id": "services/synthetic_future_candles.py:_first_prices",
+   "role": "cache",
+   "owner": "synthetic future candles",
+   "holds": "external",
+   "ttl_s": 43200,
+   "maxsize": 32,
+   "lock": "intrinsic",
+   "invalidated_by": [],
+   "crosses_processes": false,
+   "why_no_invalidation": "The first price of a session never changes."
+  },
+  {
+   "id": "services/synthetic_future_candles.py:_not_held",
+   "role": "throttle",
+   "why": "A day OpenAlgo does not keep, not looked for again for ten minutes."
+  },
+  {
    "id": "services/telegram_bot_service.py:_eventlet_installed",
    "role": "cache",
    "owner": "telegram bot",

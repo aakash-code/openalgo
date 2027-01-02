@@ -18,6 +18,7 @@ before building one: most of what a feature needs has been fetched already.
 | One-minute candles of a stock's options and future | `minute_collector.session_candles(...)` |
 | Open interest of a stock's options through the day | `stock_oi.session(...)` |
 | A finished day of any contract the evening save kept | `options_store_service.day_rows(...)` |
+| Synthetic future of an index, any day | `synthetic_future_candles.candles(...)` |
 | Vega lines and premium decay | `vega_analysis_service`, `premium_decay_service` |
 | Today's 5-minute candles of a share | `tf_today_candles.today_candles(...)` |
 
@@ -42,6 +43,7 @@ unknown, never as zero.
 | `services/oi_flow_recorder_service.py` | Minutes missed while OpenAlgo was down |
 | `services/options_store_service.py` | COLLECTOR: a finished day of index options |
 | `services/stock_oi.py` | COLLECTOR: stock options' open interest |
+| `services/synthetic_future_candles.py` | Today's minutes of an index and of its at-the-money call and put; a day of the last week the evening save missed |
 | `services/tf_boost_backfill_service.py` | Past days for the boost list |
 | `services/tf_cpr_service.py` | Daily candles, once a day a share |
 | `services/tf_future_liquidity_service.py` | Quotes of the listed shares' futures |

@@ -7,7 +7,7 @@ import {
 } from 'openalgo-charts/transform'
 import { addMinuteWicks, isOptionSpread } from './deltaSpread'
 import { intervalSeconds, lookbackDays } from './intervals'
-import { isSyntheticFuture } from './syntheticFuture'
+import { isSyntheticFormula } from './syntheticFuture'
 
 /**
  * Is this search text arithmetic rather than one instrument?
@@ -135,13 +135,13 @@ export class ExpressionFeed implements DataFeed {
       this.emptyPages.set(chart, { count: bars.length ? 0 : emptied + 1, to })
       return bars
     }
-    const minuteWicks = isOptionSpread(req.symbol) || isSyntheticFuture(req.symbol)
+    const minuteWicks = isOptionSpread(req.symbol) || isSyntheticFormula(req.symbol)
     return minuteWicks ? this.withMinuteWicks(expr, req, bars, fallback) : bars
   }
 
   /**
-   * A Delta Spreads or synthetic future chart above one minute takes its wicks from the legs'
-   * minutes (see `addMinuteWicks`). Only the last week, as much as a one-minute
+   * A Delta Spreads or call-minus-put-plus-strike formula above one minute takes its wicks from
+   * the legs' minutes (see `addMinuteWicks`). Only the last week, as much as a one-minute
    * chart loads, so the extra fetch is bounded; older pages keep their bodies.
    */
   private async withMinuteWicks(

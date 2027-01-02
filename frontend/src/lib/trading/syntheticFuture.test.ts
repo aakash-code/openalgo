@@ -1,44 +1,21 @@
 import type { Bar, DataFeed } from 'openalgo-charts'
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it } from 'vitest'
 import { ExpressionFeed } from './expressionFeed'
-import { isSyntheticFuture, syntheticFormula, syntheticRows } from './syntheticFuture'
+import { isSyntheticFormula, syntheticRows, syntheticUnderlying } from './syntheticFuture'
 
 const CE = 'NFO:NIFTY05JAN2926200CE'
 const PE = 'NFO:NIFTY05JAN2926200PE'
 const FORMULA = `${CE}-${PE}+26200`
 
-function server(expiries: string[], chain: unknown[], strike = 26200) {
-  return vi.fn(async (path: string) =>
-    path === 'expiry' ? { data: expiries } : { chain, atm_strike: strike }
-  ) as unknown as Parameters<typeof syntheticFormula>[1]
-}
-const row = (strike: number) => ({
-  strike,
-  ce: { symbol: `NIFTY05JAN29${strike}CE` },
-  pe: { symbol: `NIFTY05JAN29${strike}PE` },
-})
-
-describe('syntheticFormula', () => {
-  it('is call minus put plus strike at the money of the nearest expiry', async () => {
-    const api = server(['05-JAN-29', '12-JAN-29'], [row(26150), row(26200), row(26250)])
-    expect(await syntheticFormula('NIFTY', api)).toBe(FORMULA)
-    expect(api).toHaveBeenLastCalledWith('optionchain', {
-      underlying: 'NIFTY',
-      exchange: 'NSE_INDEX',
-      expiry_date: '05JAN29',
-      strike_count: 1,
-    })
+describe('syntheticUnderlying', () => {
+  it('knows a synthetic future by its name', () => {
+    expect(syntheticUnderlying('NIFTY SYNTHETIC')).toBe('NIFTY')
+    expect(syntheticUnderlying('SENSEX SYNTHETIC')).toBe('SENSEX')
   })
-  it('passes over an expiry that is over', async () => {
-    const api = server(['06-JAN-26', '05-JAN-29'], [row(26200)])
-    expect(await syntheticFormula('NIFTY', api)).toBe(FORMULA)
-  })
-  it('refuses when no expiry is listed', async () => {
-    await expect(syntheticFormula('NIFTY', server([], []))).rejects.toThrow('Log in to your broker')
-  })
-  it('refuses a strike with only one side rather than charting another strike', async () => {
-    const api = server(['05-JAN-29'], [row(26150), { ...row(26200), pe: null }])
-    await expect(syntheticFormula('NIFTY', api)).rejects.toThrow('no call and put')
+  it('takes nothing else for one', () => {
+    for (const symbol of ['NIFTY', 'SYNTHETIC', 'RELIANCE SYNTHETIC', 'toString SYNTHETIC', '']) {
+      expect(syntheticUnderlying(symbol)).toBeNull()
+    }
   })
 })
 
@@ -50,27 +27,30 @@ describe('syntheticRows', () => {
     expect(names('SENSEX')).toEqual(['SENSEX SYNTHETIC'])
   })
   it('lists all of them for the word alone, where the broker trades the options', () => {
-    expect(names('synth')).toHaveLength(6)
-    expect(names('synth', ['BFO'])).toEqual(['SENSEX SYNTHETIC', 'BANKEX SYNTHETIC'])
+    expect(names('synth')).toHaveLength(4)
+    expect(names('synth', ['BFO'])).toEqual(['SENSEX SYNTHETIC'])
   })
   it('offers nothing for other symbols', () => {
     expect(names('NIFTY05JAN')).toEqual([])
+    // Their calls and puts hardly ever trade in the same minute.
+    expect(names('FINNIFTY')).toEqual([])
+    expect(names('BANKEX')).toEqual([])
     expect(names('RELIANCE')).toEqual([])
     expect(names('')).toEqual([])
     expect(names('NIFTY', ['CRYPTO'])).toEqual([])
   })
 })
 
-describe('isSyntheticFuture', () => {
+describe('isSyntheticFormula', () => {
   it('needs one contract and its own strike', () => {
-    expect(isSyntheticFuture(FORMULA)).toBe(true)
-    expect(isSyntheticFuture(`${CE}-${PE}+26250`)).toBe(false)
-    expect(isSyntheticFuture(`${CE}-NFO:NIFTY05JAN2926250PE+26200`)).toBe(false)
-    expect(isSyntheticFuture(`${CE}-${PE}`)).toBe(false)
+    expect(isSyntheticFormula(FORMULA)).toBe(true)
+    expect(isSyntheticFormula(`${CE}-${PE}+26250`)).toBe(false)
+    expect(isSyntheticFormula(`${CE}-NFO:NIFTY05JAN2926250PE+26200`)).toBe(false)
+    expect(isSyntheticFormula(`${CE}-${PE}`)).toBe(false)
   })
 })
 
-describe('the candles of a synthetic future', () => {
+describe('the candles of a typed call minus put plus strike', () => {
   const bar = (time: number, open: number, high: number, low: number, close: number): Bar => ({
     time,
     open,

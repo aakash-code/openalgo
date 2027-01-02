@@ -563,7 +563,7 @@ describe('an instrument whose name contains an operator character', () => {
       await userEvent.type(await focusedBox(), 'NIFTY')
       await waitFor(() => expect(listed().slice(0, 2)).toEqual(['NIFTY', 'NIFTY SYNTHETIC']))
       await userEvent.click(screen.getByText('NIFTY SYNTHETIC'))
-      expect(picked).toMatchObject([{ syntheticOf: 'NIFTY' }])
+      expect(picked).toMatchObject([{ symbol: 'NIFTY SYNTHETIC', exchange: 'NFO' }])
     })
 
     it('leave Enter on the index that was typed', async () => {

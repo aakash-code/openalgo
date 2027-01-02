@@ -6,7 +6,7 @@ import { useSupportedExchanges } from '@/hooks/useSupportedExchanges'
 import { MICRO, RULE_LINE as RULE } from '@/lib/classes'
 import { ChromeIcon } from '@/lib/trading/glyphs'
 import { SEARCH_INPUT_ATTR } from '@/lib/trading/quickEntry'
-import { syntheticRows } from '@/lib/trading/syntheticFuture'
+import { syntheticRows, syntheticUnderlying } from '@/lib/trading/syntheticFuture'
 import type { SearchRow } from '@/lib/trading/terminal'
 import { cn } from '@/lib/utils'
 import { CloseButton } from './dialogs/DialogParts'
@@ -347,7 +347,7 @@ export function SymbolSearchDialog({
     const offered = syntheticRows(
       query,
       allExchanges.map((e) => e.value)
-    ).filter((r) => r.syntheticOf !== whole || rows.some(isNamed))
+    ).filter((r) => syntheticUnderlying(r.symbol) !== whole || rows.some(isNamed))
     const top = isNamed(ranked[0]) ? 1 : 0
     return [...ranked.slice(0, top), ...offered, ...ranked.slice(top)]
   }, [rows, chip, leg, query, offerSynthetic, allExchanges])

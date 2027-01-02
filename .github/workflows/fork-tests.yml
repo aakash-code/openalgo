@@ -90,6 +90,7 @@ jobs:
             test/test_stockmojo_premium_decay.py \
             test/test_stockmojo_service.py \
             test/test_stockmojo_smart_oi.py \
+            test/test_synthetic_future_candles.py \
             test/test_tf_boost_rank_as_of.py \
             test/test_tf_boost_snapshot_notify.py \
             test/test_tf_boost_snapshot_window.py \

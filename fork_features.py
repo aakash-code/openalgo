@@ -29,6 +29,7 @@ PAGES = (
     ("blueprints.smartoi", "smartoi_bp"),
     ("blueprints.simulator", "simulator_bp"),
     ("blueprints.writer_flow", "writer_flow_bp"),
+    ("blueprints.synthetic_future_chart", "synthetic_future_chart_bp"),
     ("blueprints.tradefinder_proxy", "tradefinder_proxy_bp"),
     ("blueprints.fork_pages", "fork_pages_bp"),
 )

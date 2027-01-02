@@ -139,7 +139,7 @@ import {
   sessionCalendar,
   sessionCalendarRevision,
 } from './sessionHours'
-import { syntheticFormula } from './syntheticFuture'
+import { SYNTHETIC_INTERVALS, SyntheticFutureFeed, syntheticUnderlying } from './syntheticFuture'
 import { TerminalComparisons } from './terminalComparisons'
 import { createTradingTimeframes } from './timeframeFeed'
 import { chartTimeframePreferences } from './timeframePreferences'
@@ -398,8 +398,26 @@ export interface SymbolView {
    * refuses it by name rather than trusting that alias to hold.
    */
   synthetic?: boolean
+  /** What a computed chart is made of now, for the line under its name. */
+  madeOf?: string
   productOptions: string[]
   product: string
+}
+
+/**
+ * What every computed chart is. `quoteOnly` keeps the product picker and the depth
+ * ladder away; `synthetic` is what the order path refuses by name.
+ */
+const COMPUTED = {
+  lotsize: 1,
+  lots: false,
+  tick: 0,
+  freezeQty: 1,
+  quoteOnly: true,
+  synthetic: true,
+  hasOpenInterest: false,
+  productOptions: [] as string[],
+  product: '',
 }
 
 export interface SearchRow {
@@ -1271,7 +1289,7 @@ export class TradingTerminal {
   private readonly screenshotExcluded: { primitive: IPrimitive; paneIndex: number }[] = []
 
   private ws: InstanceType<typeof OpenAlgoWsFeed> | null = null
-  private rest: InstanceType<typeof OpenAlgoDataFeed> | null = null
+  private rest: SyntheticFutureFeed | null = null
   /**
    * The REST feed with warm-load caching in front of it. The data controller
    * asks this wrapper for a closed snapshot, then uses `noCache` for every
@@ -1980,6 +1998,9 @@ export class TradingTerminal {
     const inserted = this.shownCount - countBefore
     if (snapshot.reason === 'prepend' && before && inserted > 0 && chart && this.chart === chart) {
       chart.setVisibleLogicalRange({ from: before.from + inserted, to: before.to + inserted })
+    }
+    if (sym.synthetic && snapshot.reason === 'refresh' && this.syntheticMoved(sym)) {
+      this.followSynthetic(sym)
     }
   }
 
@@ -6762,6 +6783,8 @@ export class TradingTerminal {
     if (this.ltpPollTimer) return
     this.ltpPollTimer = setInterval(async () => {
       if (!this.sym) return
+      // Its contracts are not known yet, and its own name has no quote.
+      if (this.sym.synthetic && !this.expr) return
       if (this.sym.synthetic && this.expr) {
         // A combination polls each leg and folds, the same as the socket path.
         try {
@@ -6958,7 +6981,10 @@ export class TradingTerminal {
   }
 
   /* ── live data for a combination: one LTP stream per leg, folded per tick ── */
-  private connectExpressionLive(expr: SymbolExpression) {
+  private connectExpressionLive(
+    expr: SymbolExpression,
+    legBars: Record<string, readonly Bar[]> = this.exprFeed?.legBars ?? {}
+  ) {
     if (!this.ws) return
     const sec = intervalSeconds(this.interval)
     const sessionAnchorSec = this.rawBars[this.rawBars.length - 1]?.time ?? 0
@@ -6999,8 +7025,7 @@ export class TradingTerminal {
     // any one leg already has a price for the others to fold with.
     this.legLtp.clear()
     for (const leg of expr.symbols) {
-      const rows = this.exprFeed?.legBars[leg]
-      const last = rows?.[rows.length - 1]
+      const last = legBars[leg]?.at(-1)
       if (last) this.legLtp.set(leg, last.close)
     }
     this.depthActive = false
@@ -7027,14 +7052,36 @@ export class TradingTerminal {
   }
 
   /**
+   * Name the call and put a synthetic future is made of now, and follow their prices.
+   * It starts with neither price: one from history, minutes old, beside the other
+   * option's first tick would draw a spike that never happened.
+   */
+  private followSynthetic(sym: SymbolView): void {
+    const now = this.rest?.contracts(sym.symbol)
+    if (now) sym.madeOf = `Call - put + ${now.strike}, ${now.expiry}`
+    this.cb.onSymbolLoaded({ ...sym })
+    if (!now) return
+    for (const leg of this.legSubs) this.ws?.unsubscribe('LTP', leg.symbol, leg.exchange)
+    const { exchange, call, put, strike } = now
+    this.expr = parseExpression(`${exchange}:${call}-${exchange}:${put}+${strike}`)
+    this.connectExpressionLive(this.expr, {})
+  }
+
+  /** Whether a refresh brought other contracts: a new day's, on a chart left open overnight. */
+  private syntheticMoved(sym: SymbolView): boolean {
+    const now = this.rest?.contracts(sym.symbol)
+    return now !== undefined && !this.expr?.symbols.includes(`${now.exchange}:${now.call}`)
+  }
+
+  /**
    * The exchange whose hours the live candles follow. A combination has none of
    * its own, so it takes its first leg's: options trade after the cash market
    * closes, and NSE hours refused every tick of a spread from then on.
    */
   private hoursExchange(): string {
+    if (this.sym?.exchange) return this.sym.exchange
     const leg = this.sym?.synthetic ? this.expr?.symbols[0] : undefined
-    if (leg) return resolveLeg(leg, this.exprLegExchange).exchange
-    return this.sym?.exchange || this.exprLegExchange
+    return leg ? resolveLeg(leg, this.exprLegExchange).exchange : this.exprLegExchange
   }
 
   /** Which leg of the expression a tick belongs to, or null when it is not ours. */
@@ -7252,50 +7299,19 @@ export class TradingTerminal {
       return false
     }
 
-    // `quoteOnly` keeps the product picker and the depth ladder away; `synthetic`
-    // is what the order path refuses by name.
-    this.sym = {
-      symbol: source,
-      exchange: '',
-      name: 'Computed chart',
-      lotsize: 1,
-      lots: false,
-      tick: 0,
-      freezeQty: 1,
-      quoteOnly: true,
-      synthetic: true,
-      hasOpenInterest: false,
-      productOptions: [],
-      product: '',
-    }
+    this.sym = { symbol: source, exchange: '', name: 'Computed chart', ...COMPUTED }
     this.rawBars = [...bars]
     this.lastLtp = null
     this.liveBucket = null
     this.noMoreHistory = false // the feed pages every leg
     this.expr = expr
+    // Without its key the first refresh takes this for another symbol's chart and
+    // rebuilds it, which throws away where the trader had scrolled to.
+    this.chartDataKey = this.dataKey(request)
     this.unreported(opts, () => this.buildChart())
+    this.cb.onSymbolLoaded(this.sym)
     this.connectExpressionLive(expr)
     return true
-  }
-
-  /** Chart an index's synthetic future, choosing its contracts from the price now. */
-  private async loadSyntheticFuture(
-    underlying: string,
-    title: string,
-    ticket: number,
-    opts: LoadOptions
-  ): Promise<boolean> {
-    let formula: string
-    try {
-      formula = await syntheticFormula(underlying, (path, body) => this.api(path, body))
-    } catch (e) {
-      if (this.destroyed || ticket !== this.loadTicket) return false
-      this.rawBars = []
-      if (!opts.silent) this.loadOutcome = chartLoadFailed(title, this.interval, this.cleanError(e))
-      return false
-    }
-    if (this.destroyed || ticket !== this.loadTicket) return false
-    return await this.loadExpression(formula, ticket, opts)
   }
 
   loadSymbol(pick: SearchRow, opts: LoadOptions = {}): Promise<boolean> {
@@ -7389,9 +7405,6 @@ export class TradingTerminal {
         /* not subscribed */
       }
     }
-    if (typeof pick.syntheticOf === 'string') {
-      return await this.loadSyntheticFuture(pick.syntheticOf, pick.symbol, ticket, opts)
-    }
     // An expression is not an instrument: there is no master record to look up,
     // no lot size, no tick and nothing to subscribe to. It takes its own path
     // and never reaches the order machinery below.
@@ -7411,22 +7424,28 @@ export class TradingTerminal {
     if (pick.expression === true || (!pick.exchange && isChartExpression(pick.symbol))) {
       return await this.loadExpression(pick.symbol, ticket, opts)
     }
+    const synthetic = syntheticUnderlying(pick.symbol) !== null
     // authoritative metadata (lotsize / tick_size / freeze_qty)
     let info: Record<string, unknown> = { ...pick }
-    try {
-      const j = await this.api<{ data?: Record<string, unknown> }>('symbol', {
-        symbol: pick.symbol,
-        exchange: pick.exchange,
-      })
-      if (
-        opts.strict &&
-        (!j.data || j.data.symbol !== pick.symbol || j.data.exchange !== pick.exchange)
-      )
-        throw new Error(`Workspace symbol metadata is unavailable: ${pick.exchange}:${pick.symbol}`)
-      info = { ...pick, ...(j.data || {}) }
-    } catch (error) {
-      if (opts.strict) throw error
-      /* search row already carries the essentials */
+    // A synthetic future is worked out, so there is no contract to look up.
+    if (!synthetic) {
+      try {
+        const j = await this.api<{ data?: Record<string, unknown> }>('symbol', {
+          symbol: pick.symbol,
+          exchange: pick.exchange,
+        })
+        if (
+          opts.strict &&
+          (!j.data || j.data.symbol !== pick.symbol || j.data.exchange !== pick.exchange)
+        )
+          throw new Error(
+            `Workspace symbol metadata is unavailable: ${pick.exchange}:${pick.symbol}`
+          )
+        info = { ...pick, ...(j.data || {}) }
+      } catch (error) {
+        if (opts.strict) throw error
+        /* search row already carries the essentials */
+      }
     }
     // A newer load claimed the pane while this one was waiting.
     if (this.destroyed || ticket !== this.loadTicket) return false
@@ -7455,6 +7474,7 @@ export class TradingTerminal {
       hasOpenInterest: openInterestCapability(exchange, info),
       productOptions,
       product: this.product,
+      ...(synthetic ? COMPUTED : {}),
     }
     this.qty = 1
     const symbol = JSON.stringify({ symbol: this.sym.symbol, exchange: this.sym.exchange })
@@ -7514,10 +7534,12 @@ export class TradingTerminal {
       this.installComparisons()
     }
     this.cb.onLtp(this.lastLtp)
-    this.cb.onSymbolLoaded(this.sym)
-
     // live subscription (swap the previous symbol's stream)
-    this.connectLive()
+    if (synthetic) this.followSynthetic(this.sym)
+    else {
+      this.cb.onSymbolLoaded(this.sym)
+      this.connectLive()
+    }
     this.pollBook()
     return true
   }
@@ -8219,16 +8241,18 @@ export class TradingTerminal {
       if (this.initialWorkspacePane) throw new Error('Workspace preparation was cancelled')
       return
     }
-    this.rest = new OpenAlgoDataFeed({
-      baseUrl: '',
-      apiKey: this.apiKey,
-      hasOpenInterest: (request) => {
-        const sym = this.sym
-        return sym?.symbol === request.symbol && sym.exchange === request.exchange
-          ? (sym.hasOpenInterest ?? openInterestCapability(sym.exchange))
-          : openInterestCapability(request.exchange ?? '')
-      },
-    })
+    this.rest = new SyntheticFutureFeed(
+      new OpenAlgoDataFeed({
+        baseUrl: '',
+        apiKey: this.apiKey,
+        hasOpenInterest: (request) => {
+          const sym = this.sym
+          return sym?.symbol === request.symbol && sym.exchange === request.exchange
+            ? (sym.hasOpenInterest ?? openInterestCapability(sym.exchange))
+            : openInterestCapability(request.exchange ?? '')
+        },
+      })
+    )
     this.cachedBars = withBarCache(this.rest, { ttlMs: 10 * 60_000 })
     this.books = pageBooks(this.apiKey, STRATEGY)
     this.trade = this.books.trade
@@ -8256,7 +8280,8 @@ export class TradingTerminal {
     if (this.destroyed) return
     this.timeframes = createTradingTimeframes(this.cachedBars, {
       providerId: 'openalgo',
-      nativeIntervals: this.availableIntervals,
+      nativeIntervals: (request) =>
+        syntheticUnderlying(request.symbol) ? SYNTHETIC_INTERVALS : this.availableIntervals,
       calendar: (request) => (capabilitiesKnown ? sessionCalendar(request) : null),
       calendarRevision: sessionCalendarRevision,
       prepare: (request) => prepareSessionHours(this.apiKey, request),
@@ -8379,7 +8404,7 @@ export class TradingTerminal {
       const pane = this.initialWorkspacePane
       const rows = isChartExpression(pane.symbol)
         ? [{ symbol: pane.symbol, exchange: pane.exchange, expression: true }]
-        : await this.search(pane.symbol, pane.exchange)
+        : await this.savedRows(pane.symbol, pane.exchange)
       this.assertWorkspacePreparation()
       const row = rows.find(
         (value) => value.symbol === pane.symbol && value.exchange === pane.exchange
@@ -8402,6 +8427,13 @@ export class TradingTerminal {
     await this.loadRememberedInstrument()
   }
 
+  /** The search rows of a remembered symbol; a synthetic future is in no contract list. */
+  private async savedRows(symbol: string, exchange = ''): Promise<SearchRow[]> {
+    return syntheticUnderlying(symbol)
+      ? [{ symbol, exchange }]
+      : await this.search(symbol, exchange)
+  }
+
   /** Restore the last symbol; fall back to BHEL/NSE if it's gone or has no data. */
   private async loadRememberedInstrument(): Promise<void> {
     let loaded = false
@@ -8411,7 +8443,7 @@ export class TradingTerminal {
         exchange?: string
       } | null
       if (saved?.symbol) {
-        const rows = await this.search(saved.symbol, saved.exchange)
+        const rows = await this.savedRows(saved.symbol, saved.exchange)
         const row = rows.find((r) => r.symbol === saved.symbol && r.exchange === saved.exchange)
         if (row) loaded = await this.loadSymbol(row, { silent: true, background: true })
       }

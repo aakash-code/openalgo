@@ -148,7 +148,13 @@ export function buildChartLegend(input: LegendInput): LegendRun[] {
 
 /** The second legend line: what one lot of quantity actually buys. */
 export function lotInfoText(
-  v: { lots: boolean; lotsize: number; freezeQty: number; quoteOnly: boolean } | null,
+  v: {
+    lots: boolean
+    lotsize: number
+    freezeQty: number
+    quoteOnly: boolean
+    madeOf?: string
+  } | null,
   qty: number
 ): string {
   if (!v) return ''
@@ -158,6 +164,7 @@ export function lotInfoText(
     if (v.freezeQty > 1 && lots * v.lotsize > v.freezeQty) t += ` ⚠ freeze ${v.freezeQty}`
     return t
   }
+  if (v.madeOf) return `${v.madeOf} (no trading)`
   return v.quoteOnly ? 'quote-only (no trading)' : ''
 }
 

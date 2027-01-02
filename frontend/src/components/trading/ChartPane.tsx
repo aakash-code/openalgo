@@ -149,6 +149,10 @@ import {
   ToolbarDivider,
 } from './toolbarStyles'
 
+/** How a charted symbol is named outside its toolbar; a typed formula has no exchange. */
+const nameOf = (view: SymbolView) =>
+  view.exchange ? `${view.exchange}:${view.symbol}` : view.symbol
+
 // OI Profile earns a toolbar control of its own rather than living only behind
 // Indicators: it is a whole view of the option chain, toggled far more often
 // than any single study, and every terminal that offers one puts it here.
@@ -628,7 +632,7 @@ export function ChartPane({
         if (!current) return
         setSym(view)
         setQty(1)
-        symbolCbRef.current?.(paneId, `${view.exchange}:${view.symbol}`)
+        symbolCbRef.current?.(paneId, nameOf(view))
         if (preparedRef.current) workspaceCbRef.current?.()
       },
       onBrandingChange: (link) => current && setBranding(link),
@@ -1302,7 +1306,7 @@ export function ChartPane({
               </span>
               {/* The exchange code as a neutral tag on the band's ground: the
                 surface with a hairline, as controls on the band are. */}
-              {sym && (
+              {sym?.exchange && (
                 <span className="rounded-sm border border-line bg-surface px-1.5 py-px font-mono text-xs font-medium text-text-2">
                   {sym.exchange}
                 </span>
@@ -1883,7 +1887,7 @@ export function ChartPane({
         {dataExport && (
           <Suspense fallback={null}>
             <ChartDataDialog
-              source={`${sym ? `${sym.exchange}:${sym.symbol}` : 'This chart'}, ${interval}`}
+              source={`${sym ? nameOf(sym) : 'This chart'}, ${interval}`}
               studies={dataExport.studies}
               comparisons={dataExport.comparisons}
               onDownload={downloadCsv}
