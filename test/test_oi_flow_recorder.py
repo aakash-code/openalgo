@@ -995,3 +995,34 @@ def test_a_fill_landing_between_the_count_and_its_keeping_is_seen_next_time(on_f
     db.available_sessions()
     assert not late
     assert _held() == [(FRIDAY, 1), (THURSDAY, 5)]
+
+
+def test_the_levels_past_days_are_prepared_after_midnight_and_after_a_start(monkeypatch):
+    """Nobody opened SENSEX's levels for weeks, so its first chart had 20 days to wait for."""
+    import services.oi_levels_service as levels
+
+    jobs = {}
+
+    class Scheduler:
+        def __init__(self, **_kw): ...
+        def start(self): ...
+        def add_job(self, fn, trigger, id, **_kw):
+            jobs[id] = (fn, str(trigger))
+
+    for name, value in {
+        "_scheduler": None,
+        "claim_writer": lambda: True,
+        "init_oi_flow_database": lambda: None,
+        "BackgroundScheduler": Scheduler,
+    }.items():
+        monkeypatch.setattr(rec, name, value)
+    monkeypatch.setenv("OI_FLOW_UNDERLYINGS", "NIFTY:NSE_INDEX,CRUDEOIL:MCX")
+    rec.init_oi_flow_recorder()
+    nightly, start = jobs[rec.LEVELS_JOB_ID], jobs[rec.LEVELS_START_JOB_ID]
+    assert nightly[1] == "cron[hour='0', minute='20']"  # MCX's last minutes are filled at 23:58
+    assert start[1].startswith("date[")
+    asked = []
+    monkeypatch.setattr(levels, "prepare_past_days", asked.append)
+    nightly[0]()
+    start[0]()
+    assert asked == [["NIFTY", "CRUDEOIL"]] * 2
