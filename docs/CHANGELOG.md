@@ -8,6 +8,14 @@ each fix, live in [docs/releases](releases/).
 
 ## Fork changes since 2.0.4.4
 
+- **Option Levels open at once for every recorded market.** The first chart of an
+  underlying worked out every recorded day of the month in one go. Writer Flow waits
+  for the same work, so when it took over 30 seconds both showed an error, as NIFTY and
+  BANKNIFTY did on 1-Jan-2027. OpenAlgo now prepares the finished days by itself, at
+  00:20 and soon after a start, one day at a time so that Writer Flow is never kept
+  waiting for more than one. What the levels show is unchanged. Right after the first
+  start the preparation can take a few minutes, and an underlying opened meanwhile can
+  take up to half a minute.
 - **Synthetic future charts on `/charts`.** Type `NIFTY` in the symbol search and
   choose NIFTY SYNTHETIC to chart call minus put plus strike, as live candles. Also
   for BANKNIFTY, MIDCPNIFTY and SENSEX. Each past day is drawn from that day's own

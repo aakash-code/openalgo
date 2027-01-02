@@ -3,11 +3,14 @@
 Reads the recorded day and hands it to the pure core in services/oi_levels/.
 Built on the Writer Flow builder thread and kept until the recorder writes the
 underlying again, the same way the Writer Flow view is: a chart asking every
-minute costs one build a minute, not one per chart. Earlier days' touches,
-which never change, are worked out once each and kept for the hold rates.
+minute costs one build a minute, not one per chart. Earlier days never change:
+each is worked out once and kept, after midnight (prepare_past_days) or for the
+first chart that needs it.
 
 The builder is a real OS thread under eventlet, so everything here stays on
 DuckDB reads and pure computation: no scoped sessions, no broker or HTTP call.
+Writer Flow waits for the same thread, so a job on it never works out more than
+one past day.
 """
 
 from __future__ import annotations
@@ -15,8 +18,10 @@ from __future__ import annotations
 import gzip
 import json
 import os
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date, datetime
+from functools import cache
 
 import pytz
 
@@ -24,6 +29,7 @@ from database.oi_flow_db import available_sessions, generation, load_day
 from services.oi_flow_analysis import expiry_close
 from services.oi_levels.core import LevelInputs, build_levels
 from services.writer_flow_service import Built, _on_builder, _pause, recorder_enabled
+from utils import stream_registry
 from utils.keyed_locks import KeyedLocks
 from utils.logging import get_logger
 from utils.thread_safe_cache import LockedTTLCache
@@ -61,9 +67,7 @@ def _epoch(t: datetime) -> int:
 
 
 # Finished days' results, kept on disk so a restart does not work out twenty
-# past days again. On 1-Dec-2026 that first build took 16.8 s on the server,
-# and charts asking meanwhile queued behind it on the one builder thread and
-# timed out for three minutes after every deploy. The file name carries the
+# past days again. The file name carries the
 # day's row count, so a day filled or rebuilt later is worked out afresh;
 # bump PAST_CACHE_VERSION when the calculation changes.
 PAST_CACHE_VERSION = 1
@@ -107,30 +111,90 @@ def _disk_write(path: str, value) -> None:
         logger.exception(f"Option levels: could not keep {path}")
 
 
+def _day_rows(underlying: str, expiry: str, day: date) -> Callable[[], list[dict]]:
+    """Reads a day's samples when first asked, and once: two results are made from them."""
+    return cache(lambda: load_day(underlying, expiry, day, pause=_pause))
+
+
 def _past_touches(underlying: str, today: date, sessions: list[dict]) -> list[dict]:
     """Touches on earlier recorded days, each worked out once (and kept on disk)."""
     out: list[dict] = []
-    for s in sessions:
-        if s["underlying"] != underlying or s["trade_date"] >= today:
-            continue
-        key = (underlying, s["trade_date"], s["expiry"])
-        touches = _past.get(key)
-        if touches is None:
-            path = _past_file("touches", underlying, s["trade_date"], s["expiry"])
-            kept = _disk_read(path)
-            if kept is not None:
-                touches = [{**t, "time": datetime.fromisoformat(t["time"])} for t in kept]
-            else:
-                rows = load_day(underlying, s["expiry"], s["trade_date"], pause=_pause)
-                read = build_levels(LevelInputs(underlying, rows))
-                touches = read["touches"] if read else []
-                _disk_write(path, touches)
-            _past[key] = touches
-        out.extend(touches)
+    for s in _before(underlying, today, sessions):
+        expiry, day = s["expiry"], s["trade_date"]
+        out.extend(_day_touches(underlying, expiry, day, _day_rows(underlying, expiry, day)))
     return out
 
 
-def _day_strikes(underlying: str, expiry: str, day: date) -> dict[float, tuple[float, float]]:
+def _day_touches(
+    underlying: str, expiry: str, day: date, rows: Callable[[], list[dict]]
+) -> list[dict]:
+    """How price met the levels on one finished day."""
+    key = (underlying, day, expiry)
+    touches = _past.get(key)
+    if touches is None:
+        path = _past_file("touches", underlying, day, expiry)
+        kept = _disk_read(path)
+        if kept is not None:
+            touches = [{**t, "time": datetime.fromisoformat(t["time"])} for t in kept]
+        else:
+            read = build_levels(LevelInputs(underlying, rows()))
+            touches = read["touches"] if read else []
+            _disk_write(path, touches)
+        _past[key] = touches
+    return touches
+
+
+def _before(underlying: str, day: date, sessions: list[dict]) -> list[dict]:
+    """The underlying's recorded days before `day`."""
+    return [s for s in sessions if s["underlying"] == underlying and s["trade_date"] < day]
+
+
+def _work_out_day(underlying: str, expiry: str, day: date) -> None:
+    """Both results of one finished day, from one read of it. Runs on the builder."""
+    rows = _day_rows(underlying, expiry, day)
+    _day_touches(underlying, expiry, day, rows)
+    _day_strikes(underlying, expiry, day, rows)
+
+
+def _not_held(underlying: str, before: date, sessions: list[dict]) -> list[tuple[str, date]]:
+    """(expiry, day) of the finished days not in memory, newest first."""
+    out = []
+    for s in _before(underlying, before, sessions):
+        key = (underlying, s["trade_date"], s["expiry"])
+        if _past.get(key) is None or _day_oi.get(key) is None:
+            out.append((s["expiry"], s["trade_date"]))
+    return out
+
+
+def prepare_past_days(underlyings: list[str]) -> int:
+    """Work out the finished days of each underlying ahead of the first chart. Never raises.
+
+    Returns how many days were not in memory and now are.
+    """
+    done = 0
+    try:
+        sessions = _on_builder(available_sessions, CYCLE_DAYS + 1)
+    except Exception:
+        logger.exception("Option levels: the recorded days could not be listed")
+        return 0
+    today = datetime.now(IST).date()
+    for underlying in underlyings:
+        for expiry, day in _not_held(underlying, today, sessions):
+            if stream_registry.should_stop():
+                return done
+            try:
+                _on_builder(_work_out_day, underlying, expiry, day)
+                done += 1
+            except Exception:
+                logger.exception(f"Option levels: {underlying} {day} could not be prepared")
+    if done:
+        logger.info(f"Option levels: {done} past days ready for {', '.join(underlyings)}")
+    return done
+
+
+def _day_strikes(
+    underlying: str, expiry: str, day: date, rows: Callable[[], list[dict]] | None = None
+) -> dict[float, tuple[float, float]]:
     """Each strike's final-minute put and call open interest for one recorded day.
     Cached: a finished day never changes, so it is read from DuckDB once."""
     from services.market_read.core import _book
@@ -146,8 +210,7 @@ def _day_strikes(underlying: str, expiry: str, day: date) -> dict[float, tuple[f
         out = {float(k): (float(p), float(c)) for k, p, c in kept}
         _day_oi[key] = out
         return out
-    rows = load_day(underlying, expiry, day, pause=_pause)
-    book = _book(rows)
+    book = _book((rows or _day_rows(underlying, expiry, day))())
     out: dict[float, tuple[float, float]] = {}
     if book is not None:
         legs = book.legs[book.times[-1]]
@@ -182,11 +245,9 @@ def _cycle_strength(
         acc[k][0] += p
         acc[k][1] += c
     # Earlier recorded days, across every expiry, fading with age.
-    for s in sessions:
-        if s["underlying"] != underlying:
-            continue
+    for s in _before(underlying, today, sessions):
         age = (today - s["trade_date"]).days
-        if age <= 0 or age > CYCLE_DAYS:
+        if age > CYCLE_DAYS:
             continue
         weight = 0.5 ** (age / HALF_LIFE_DAYS)
         for k, (p, c) in _normalise(_day_strikes(underlying, s["expiry"], s["trade_date"])).items():
@@ -250,17 +311,25 @@ def _beyond_legs(
     return out
 
 
-def levels_payload(view: LevelsView) -> dict:
+def _held(view: LevelsView, sessions: list[dict]) -> list[dict]:
+    """The recorded days the view can be drawn from, the one it shows first."""
+    return [
+        s
+        for s in sessions
+        if s["underlying"] == view.underlying
+        and (not view.day or s["trade_date"] == view.day)
+        and (not view.expiry or s["expiry"] == view.expiry)
+    ]
+
+
+def levels_payload(view: LevelsView, sessions: list[dict] | None = None) -> dict:
     """The zones for the chart. Raises on a read failure."""
     from services.option_greeks_service import calculate_chain_greeks
     from services.strike_profile_service import find_gamma_flip
 
-    sessions = available_sessions(limit_days=CYCLE_DAYS + 1)
-    held = [s for s in sessions if s["underlying"] == view.underlying]
-    if view.day:
-        held = [s for s in held if s["trade_date"] == view.day]
-    if view.expiry:
-        held = [s for s in held if s["expiry"] == view.expiry]
+    if sessions is None:
+        sessions = available_sessions(CYCLE_DAYS + 1)
+    held = _held(view, sessions)
     if not held:
         reason = (
             "Nothing recorded for this yet. Turn Writer Flow on for this chart to start recording it."
@@ -351,8 +420,8 @@ def levels_payload(view: LevelsView) -> dict:
     }
 
 
-def _build(view: LevelsView, gen: int) -> Built:
-    payload = levels_payload(view)
+def _build(view: LevelsView, gen: int, sessions: list[dict]) -> Built:
+    payload = levels_payload(view, sessions)
     body = json.dumps(payload, separators=(",", ":")).encode()
     return Built(
         generation=gen,
@@ -378,7 +447,13 @@ def _answer(view: LevelsView) -> Built:
         held = _views.get(view)
         if held is not None and held.generation == gen:
             return held
-        built = _on_builder(_build, view, gen)
+        sessions = _on_builder(available_sessions, CYCLE_DAYS + 1)
+        # A job for each past day not kept yet, so a Writer Flow build waits for
+        # one day and not for a month of them: on 1-Jan-2027 both gave up.
+        for shown in _held(view, sessions)[:1]:
+            for expiry, day in _not_held(view.underlying, shown["trade_date"], sessions):
+                _on_builder(_work_out_day, view.underlying, expiry, day)
+        built = _on_builder(_build, view, gen, sessions)
         _views[view] = built
         return built
 

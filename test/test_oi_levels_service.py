@@ -151,9 +151,9 @@ def test_one_build_per_recorded_minute_and_on_the_builder_thread(recorded, monke
     builds = []
     real = svc.levels_payload
 
-    def counted(view):
+    def counted(*args):
         builds.append(threading.current_thread().name)
-        return real(view)
+        return real(*args)
 
     monkeypatch.setattr(svc, "levels_payload", counted)
     view = svc.LevelsView("NIFTY", DAY)
@@ -189,3 +189,70 @@ def test_the_recorder_rebuilds_only_what_a_chart_asked_for(recorded, monkeypatch
     assert svc.rebuild_watched({"NIFTY"}) == 0
     svc.levels_answer(svc.LevelsView("NIFTY", DAY))
     assert svc.rebuild_watched({"NIFTY"}) == 1 and svc.rebuild_watched({"SENSEX"}) == 0
+
+
+PAST = [DAY - timedelta(days=n) for n in (1, 2, 5)]
+
+
+@pytest.fixture
+def four_days(recorded, monkeypatch):
+    """Today and three finished days on the record, and every read of a day noted by its thread's job."""
+    _store([row for day in PAST[1:] for row in _rows(day)])
+    svc.forget_views()
+    reads: list[date] = []
+    real = svc.load_day
+
+    def noted(underlying, expiry, day, pause=None):
+        reads.append(day)
+        return real(underlying, expiry, day, pause=pause)
+
+    monkeypatch.setattr(svc, "load_day", noted)
+    return reads
+
+
+def test_no_job_on_the_shared_thread_works_out_more_than_one_past_day(four_days, monkeypatch):
+    """On 1-Jan-2027 one request worked out every past day in one job. Writer Flow waits for the
+    same thread, and both gave up after 30 seconds."""
+    jobs: list[list[date]] = []
+    run = svc._on_builder
+
+    def one_job(fn, *args):
+        before = len(four_days)
+        try:
+            return run(fn, *args)
+        finally:
+            jobs.append(four_days[before:])
+
+    monkeypatch.setattr(svc, "_on_builder", one_job)
+    body = json.loads(svc.levels_answer(svc.LevelsView("NIFTY", DAY)).body)
+    assert body["stats"]["days"] == 4
+    assert sorted(day for job in jobs for day in job) == sorted([DAY, *PAST])  # each read once
+    assert max(len(job) for job in jobs) == 1
+
+
+def test_days_prepared_in_the_evening_are_not_worked_out_for_a_chart(four_days):
+    assert svc.prepare_past_days(["NIFTY", "SENSEX"]) == 4  # DAY itself is long finished
+    assert sorted(four_days) == sorted([DAY, *PAST])
+    assert svc.prepare_past_days(["NIFTY"]) == 0  # nothing left to do
+    four_days.clear()
+    svc.forget_views()  # a restart: memory gone, disk kept
+    svc.levels_answer(svc.LevelsView("NIFTY", DAY))
+    assert four_days == [DAY]
+
+
+def test_a_past_day_that_cannot_be_read_does_not_stop_the_others(four_days, monkeypatch):
+    noted = svc.load_day
+
+    def one_unreadable(underlying, expiry, day, pause=None):
+        if day == PAST[0]:
+            raise OSError("the record could not be read")
+        return noted(underlying, expiry, day, pause=pause)
+
+    monkeypatch.setattr(svc, "load_day", one_unreadable)
+    assert svc.prepare_past_days(["NIFTY"]) == 3
+
+
+def test_preparing_stops_when_openalgo_is_shutting_down(four_days, monkeypatch):
+    monkeypatch.setattr(svc.stream_registry, "should_stop", lambda: True)
+    assert svc.prepare_past_days(["NIFTY"]) == 0
+    assert four_days == []

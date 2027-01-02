@@ -72,6 +72,8 @@ TICK_JOB_ID = "oi_flow_tick"
 BACKFILL_JOB_ID = "oi_flow_backfill"
 GAP_JOB_ID = "oi_flow_gaps"
 GAP_CLOSE_JOB_ID = "oi_flow_gaps_close"
+LEVELS_JOB_ID = "oi_levels_past_days"
+LEVELS_START_JOB_ID = "oi_levels_past_days_start"
 # The newest minutes still belong to the live beat (it samples at second 5 and
 # can run late), so a gap is only a gap once it is this old.
 GAP_SETTLE_MINUTES = 2
@@ -1281,6 +1283,13 @@ def backfill_today(now_ist: datetime | None = None) -> int:
     return fill_gaps(now_ist)
 
 
+def _prepare_levels() -> None:
+    """Have the option levels' past days ready before a chart asks. Never raises."""
+    from services.oi_levels_service import prepare_past_days
+
+    prepare_past_days([underlying for underlying, _ in configured_underlyings()])
+
+
 def init_oi_flow_recorder() -> None:
     """Idempotent start: database, minute beat, and one backfill shortly after."""
     global _scheduler
@@ -1331,6 +1340,21 @@ def init_oi_flow_recorder() -> None:
                 max_instances=1,
                 coalesce=True,
                 misfire_grace_time=240,
+            )
+        # The chart's option levels count every recorded day of the month, and a
+        # day is finished at midnight. Also soon after a start, for a day that
+        # ended while OpenAlgo was stopped.
+        for job_id, trigger in (
+            (LEVELS_JOB_ID, CronTrigger(hour=0, minute=20, timezone=IST)),
+            (LEVELS_START_JOB_ID, DateTrigger(datetime.now(IST) + timedelta(seconds=90))),
+        ):
+            _scheduler.add_job(
+                _prepare_levels,
+                trigger=trigger,
+                id=job_id,
+                max_instances=1,
+                coalesce=True,
+                misfire_grace_time=3600,
             )
         _scheduler.start()
         logger.info(
