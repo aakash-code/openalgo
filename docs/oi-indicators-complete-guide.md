@@ -473,6 +473,8 @@ This mode uses tick capture and is turned on with `WRITER_FLOW_READ_TRADES=true`
 - **What counts as a buy or a sell:** a trade at or above the offer is a buyer
   in a hurry. A trade at or below the bid is a seller. Trades inside the
   spread are not guessed.
+- **How much traded:** each finished minute adds up to the exchange's own volume.
+  What no tick shows counts as volume without a side.
 - **Readings:**
   - OI up with sellers leaning means writing.
   - OI down with buyers leaning means covering.
@@ -1061,6 +1063,8 @@ every number on it comes from the server endpoint `/vegaanalysis/api/data`.
   - After the close the day becomes one file,
     `db/candles_1m/date=<day>/day.parquet`, about 30 MB. The recorded indices
     and commodities are not in it: the OI Flow record and Historify have them.
+    The exception is the contracts tick capture can reach, when it is on too:
+    their candles make the volume read from ticks the exchange's own.
   - Settings: `MINUTE_CANDLES_OTM` (18), `MINUTE_CANDLES_ITM` (5),
     `MINUTE_CANDLES_KEEP_DAYS` (1000), `CANDLE_LAKE_DIR`. Needs a broker with
     `broker/<name>/api/minute_candles.py`; today that is Upstox.

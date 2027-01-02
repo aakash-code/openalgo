@@ -293,3 +293,76 @@ def test_no_futures_prices_is_an_error_so_the_next_minute_tries_again(monkeypatc
     monkeypatch.setattr("services.quotes_service.get_multiquotes", lambda *a, **k: (False, {}, 500))
     with pytest.raises(ConnectionError):
         mc.contracts(DAY, "k")
+
+
+@pytest.fixture
+def recorder(monkeypatch):
+    """The tick recorder on for NIFTY (NFO) and SENSEX (BFO), with one stock collected beside it."""
+    from services import oi_flow_recorder_service, option_symbol_service, tick_capture_service
+
+    monkeypatch.setenv("TICKS_RECORDER_ENABLED", "true")
+    monkeypatch.setenv("TICKS_UNDERLYINGS", "NIFTY:NSE_INDEX,SENSEX:BSE_INDEX")
+    monkeypatch.setenv("MINUTE_CANDLES_OTM", "1")
+    monkeypatch.setenv("MINUTE_CANDLES_ITM", "0")
+    monkeypatch.setattr(mc, "_futures_of_the_expiry", lambda day: {"PNB": ("29DEC26", "PNBFUT")})
+    monkeypatch.setattr(mc, "without_unlisted", list)
+    monkeypatch.setattr(tick_capture_service, "strikes_around_atm", lambda: 1)
+    monkeypatch.setattr(mc, "TICK_STRIKES_BEYOND", 1)
+    monkeypatch.setattr(oi_flow_recorder_service, "nearest_expiry", lambda *_: "22DEC26")
+    monkeypatch.setattr(
+        option_symbol_service,
+        "near_month_futures",
+        lambda name, _e, count: [{"symbol": f"{name}FUT{n}"} for n in range(1, count + 1)],
+    )
+    strikes = {"PNB": [135.0, 140.0], "NIFTY": [25000.0 + 50 * n for n in range(9)]}
+    monkeypatch.setattr(option_symbol_service, "get_available_strikes", lambda n, *_: strikes[n])
+    prices = {"PNBFUT": 141, "NIFTYFUT1": 25210}
+
+    def quotes(wanted, api_key):
+        found = [{"symbol": w["symbol"], "data": {"ltp": prices.get(w["symbol"])}} for w in wanted]
+        return True, {"results": found}, 200
+
+    monkeypatch.setattr("services.quotes_service.get_multiquotes", quotes)
+    return prices
+
+
+STOCK = ["PNBFUT", "PNB29DEC26140CE", "PNB29DEC26135PE", "PNB29DEC26140PE"]
+
+
+def test_every_contract_the_tick_recorder_can_reach_is_collected_first(recorder):
+    near = [25100, 25150, 25200, 25250, 25300]
+    options = [f"NIFTY22DEC26{k}{side}" for side in ("CE", "PE") for k in near]
+    assert mc.contracts(DAY, "k") == ["NIFTYFUT1", "NIFTYFUT2", *options, *STOCK]
+
+
+def test_nothing_is_added_while_the_tick_recorder_is_off(recorder, monkeypatch):
+    monkeypatch.setenv("TICKS_RECORDER_ENABLED", "false")
+    assert mc.contracts(DAY, "k") == STOCK
+
+
+def test_a_recorded_index_that_cannot_be_listed_does_not_stop_the_stocks(recorder, monkeypatch):
+    from services import oi_flow_recorder_service
+
+    def unreadable(*_):
+        raise RuntimeError("the symbol table could not be read")
+
+    monkeypatch.setattr(oi_flow_recorder_service, "nearest_expiry", unreadable)
+    assert mc.contracts(DAY, "k") == STOCK
+    monkeypatch.setattr(oi_flow_recorder_service, "nearest_expiry", lambda *_: "22DEC26")
+    recorder["NIFTYFUT1"] = None  # no price to centre the strikes on
+    assert mc.contracts(DAY, "k") == STOCK
+
+
+def test_a_missed_minute_is_named_and_the_others_are_served(board, monkeypatch):
+    for m in (0, 2, 3):
+        board.record({A: [candle(m, 5.0 + m)], B: []}, m)
+    monkeypatch.setattr(mc, "_board", board)
+    missed, candles = mc.collected_today(A, at(4, 30))
+    assert missed == [int(at(1, 0).timestamp())]
+    assert list(candles["close"]) == [5.0, 7.0, 8.0]
+    assert mc.collected_today(B, at(4, 30)) == (missed, None)
+    assert board.session(A, at(4, 30)) == (False, None)
+    # Minute 2 has only just ended at 3:30: it may still be on its way, and is not missed.
+    assert mc.collected_today(A, at(3, 30))[0] == missed
+    assert mc.collected_today("PNB29DEC26999CE", at(4, 30)) is None
+    assert mc.collected_today(A, at(4, 30) + timedelta(days=1)) is None

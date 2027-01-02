@@ -374,12 +374,13 @@ def get_history_from_ticks(
 
     Same shape as ``get_history_from_db`` -- bars are derived from raw ticks in
     DuckDB SQL, so the ``[{timestamp,open,high,low,close,volume,oi}]`` response
-    is identical and existing consumers work unchanged.
+    is identical and existing consumers work unchanged. The volume is the
+    exchange's own where its candles are kept (``services/exchange_volume``).
     """
     try:
         from datetime import date, datetime
 
-        from database.ticks_store import get_ohlcv
+        from services.exchange_volume import tick_bars
 
         if isinstance(start_date, date):
             start_dt = datetime.combine(start_date, datetime.min.time())
@@ -391,7 +392,7 @@ def get_history_from_ticks(
             end_dt = datetime.strptime(end_date, "%Y-%m-%d")
         end_dt = end_dt.replace(hour=23, minute=59, second=59)
 
-        df = get_ohlcv(
+        df = tick_bars(
             symbol,
             exchange,
             interval,
@@ -453,7 +454,8 @@ def _fill_from_ticks(result, symbol, exchange, interval, start_date, end_date):
             or os.getenv("TICKS_RECORDER_ENABLED", "false").strip().lower() != "true"
         ):
             return result
-        from database.ticks_store import data_dir, get_ohlcv
+        from database.ticks_store import data_dir
+        from services.exchange_volume import tick_bars
 
         start, end = str(start_date)[:10], str(end_date)[:10]
         root = data_dir()
@@ -469,7 +471,7 @@ def _fill_from_ticks(result, symbol, exchange, interval, start_date, end_date):
         added = []
         for day in todo:
             begin = _IST.localize(datetime.strptime(day, "%Y-%m-%d"))
-            df = get_ohlcv(
+            df = tick_bars(
                 symbol,
                 exchange,
                 interval,

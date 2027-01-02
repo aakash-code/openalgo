@@ -4,8 +4,10 @@
 forming now (``live_ohlc``) and the one before it (``prev_ohlc``). Seen on
 22-Dec-2026: a contract with no trade in the current minute still carries its
 last traded minute as the live candle, so the last finished minute can be in
-either. Those candles equal the history API's, price and volume; open interest
-is not given.
+either. Those candles equal the history API's, price and volume, but for a
+contract's first one of the day: about half lack its first trades, and with them
+the open price (23-Dec-2026 to 1-Jan-2027; services/exchange_volume.py). Open
+interest is not given.
 """
 
 from __future__ import annotations

@@ -140,7 +140,7 @@ def _closes_before(symbols: list[str], day: date, today: date, key: str) -> dict
         except vega_basis.PricesRefused as refused:
             raise Incomplete(str(refused)) from refused
         return {symbol: found.get(symbol) for symbol in symbols}
-    earlier = minute_collector.day_candles(symbols, prev_trading_day(day))
+    earlier = minute_collector.finished_day_candles(symbols, prev_trading_day(day))
     return {s: None if c is None else float(c["close"].iloc[-1]) for s, c in earlier.items()}
 
 
@@ -154,7 +154,7 @@ def _add_stock(
         strikes = listed_strikes.of_expiry(name, "NFO", expiry, day)
         if strikes is None:
             raise Incomplete("The exchange's list of strikes is not available for this day.")
-        now = minute_collector.day_candles(symbols, day)
+        now = minute_collector.finished_day_candles(symbols, day)
         future = f"{name}{expiry:%d%b%y}FUT".upper()
         closes = _closes_before(untraded_at_open(now, future), day, today, api_key)
         lines, note = day_lines(stock_prices(name, day, expiry, strikes, now, closes))

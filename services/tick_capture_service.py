@@ -23,8 +23,9 @@ boundary"):
     call and the websocket subscribe, exactly as ``oi_flow_recorder_service``
     does. It never raises (a raising scheduler job stops the beat for the day).
 
-The active symbol set is recomputed every minute, so it follows spot and rolls
-at expiry for free -- the same selection path as the OI-flow recorder.
+The window is worked out again every minute, so it follows spot and rolls at
+expiry for free -- the same selection path as the OI-flow recorder. A contract
+that was in it once is recorded until the session ends.
 """
 
 from __future__ import annotations
@@ -347,12 +348,15 @@ class TickCapture:
             for underlying, quote_exchange in configured_underlyings():
                 if not within_session(now, quote_exchange):
                     continue
-                if api_key and self._collect_symbols(
-                    underlying, quote_exchange, api_key, new_active, new_under
-                ):
-                    continue
-                # Not known this minute is not the same as nothing to capture:
-                # dropping the window here lost a minute of every contract.
+                if api_key:
+                    self._collect_symbols(
+                        underlying, quote_exchange, api_key, new_active, new_under
+                    )
+                # A contract stays until the session ends. Dropped when the price
+                # moved away and taken again when it came back, it had no record
+                # of what traded in between: 3% to 4% of all volume on 31-Dec-2026
+                # and 1-Jan-2027. A day adds 10 to 20 contracts to an underlying's
+                # window, and a minute the chain cannot be read loses none.
                 for key, name in old_under.items():
                     if name == underlying:
                         new_active.add(key)
@@ -393,15 +397,15 @@ class TickCapture:
         api_key: str,
         out_active: set[str],
         out_under: dict[str, str],
-    ) -> bool:
-        """Add one underlying's window to both. False when it could not be read."""
+    ) -> None:
+        """Add one underlying's window to both; nothing when it cannot be read this minute."""
         from services.option_chain_service import get_option_chain
 
         today = datetime.now(IST).date()
         expiry = nearest_expiry(underlying, quote_exchange, api_key, today)
         if not expiry:
             logger.warning("tick_capture: no expiry for %s this minute", underlying)
-            return False
+            return
         chain = None
         try:
             # The live option book answers the window from the symbol master
@@ -431,7 +435,7 @@ class TickCapture:
             ok = True
         if not ok or not isinstance(chain, dict):
             logger.warning("tick_capture: option chain for %s unavailable this minute", underlying)
-            return False
+            return
         opt_exchange = options_exchange(quote_exchange)
         for row in chain.get("chain") or []:
             for side in ("ce", "pe"):
@@ -456,7 +460,6 @@ class TickCapture:
                     key = f"{opt_exchange}:{sym}"
                     out_active.add(key)
                     out_under[key] = underlying
-        return True
 
     @staticmethod
     def _split(key: str) -> tuple[str, str]:

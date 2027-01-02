@@ -296,7 +296,7 @@ def collected(monkeypatch):
     monkeypatch.setattr(candle_lake, "minutes_of", lambda day: dict.fromkeys(followed, MINUTES))
     monkeypatch.setattr(
         minute_collector,
-        "day_candles",
+        "finished_day_candles",
         lambda symbols, day: {s: now[s] for s in symbols if s in now} if day == DAY else {},
     )
     monkeypatch.setattr(listed_strikes, "of_expiry", lambda *_: STRIKES)
@@ -374,7 +374,7 @@ def test_days_later_the_close_before_comes_from_the_candles_alone(collected, mon
     now = dict(collected)
     monkeypatch.setattr(
         minute_collector,
-        "day_candles",
+        "finished_day_candles",
         lambda symbols, day: {s: now[s] if day == DAY else past for s in symbols if s in now},
     )
     assert builder.add_stocks(DAY, later, "key") == (1, 0)
@@ -455,7 +455,7 @@ def test_todays_finished_candles_are_read_the_same_evening(monkeypatch):
     rows["volume"] = 1
     monkeypatch.setattr(candle_lake, "load_contracts", lambda *_: rows)
     monkeypatch.setattr(minute_collector, "session_minutes", lambda _: 3)
-    found = minute_collector.day_candles(["X", "GAP"], today)
+    found = minute_collector.finished_day_candles(["X", "GAP"], today)
     assert list(found) == ["X"]
     whole = found["X"]
     assert whole is not None

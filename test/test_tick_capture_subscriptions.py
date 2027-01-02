@@ -86,6 +86,24 @@ def test_a_minute_without_an_option_chain_keeps_the_window(capture):
     assert capture._active == WINDOW
 
 
+def test_a_contract_stays_recorded_when_the_price_moves_away_from_it(capture, monkeypatch):
+    """Dropped and taken again an hour later, it had no record of what traded in between."""
+    capture._refresh_symbols()
+    moved = {"NFO:NIFTY05JAN2725000CE", "NSE_INDEX:NIFTY"}
+
+    def collect(underlying, _q, _k, active, under):
+        active.update(moved)
+        under.update(dict.fromkeys(moved, underlying))
+        return True
+
+    monkeypatch.setattr(capture, "_collect_symbols", collect)
+    capture._refresh_symbols()
+    assert capture.feed.unsubscribed == []
+    assert capture._active == WINDOW | moved
+    assert capture._underlying_of == dict.fromkeys(WINDOW | moved, "NIFTY")
+    assert capture.feed.subscribed == [WINDOW, moved - WINDOW]
+
+
 def test_the_window_is_dropped_after_the_session(capture, monkeypatch):
     capture._refresh_symbols()
     monkeypatch.setattr(tcs, "within_session", lambda *_: False)

@@ -54,7 +54,7 @@ not the same measurement, so neither can stand in for the other.
 | `db/oi_flow.duckdb` | Open interest, premium and volume of recorded markets' options by the minute | `oi_flow_recorder_service` | See `database/oi_flow_db.py` |
 | `db/historify.duckdb` | One-minute and daily candles: downloads, index options every night, expired contracts | `options_store_service`, `expired_fno_service`, Historify | The options store's own limits |
 | `db/ticks` | Every tick with five-level depth, one folder a day | `tick_capture_service` | For good: move old days off the disk yourself |
-| Candle lake | One-minute candles of stock options and futures | `minute_collector`, `minute_gaps`, `evening_prices` | `MINUTE_CANDLES_KEEP_DAYS` |
+| Candle lake | One-minute candles of stock options and futures, and of the index contracts the tick recorder can reach | `minute_collector`, `minute_gaps`, `evening_prices` | `MINUTE_CANDLES_KEEP_DAYS` |
 | Stock OI lake | Open interest of stock options through the day | `stock_oi` | `MINUTE_CANDLES_KEEP_DAYS` |
 | `db/oi_expiries` | Open interest of NIFTY's and SENSEX's five later expiries | `oi_expiries` | `MINUTE_CANDLES_KEEP_DAYS` |
 | `db/tf_boost_snapshots.duckdb` | TradeFinder's ranked lists every 30 seconds | `tf_boost_snapshot_service` | For good |
@@ -104,6 +104,8 @@ minute and the second the exchange's finished candles, so both stay.
 | 34 | One failed refresh replaced the Writer Flow page with an error | The day vanished from the screen | seen in the code |
 | 35 | The Simulator's buy and sell buttons showed only under a mouse pointer, and its settings ran off a phone's screen | No trade could be placed from the chain on a phone | seen in a browser |
 | 36 | Too many wrong Owner Lock tries were answered with a web page | The screen could not say to wait | `test_owner_lock.py`, `api.test.ts` |
+| 37 | Tick capture let go of a contract when the price moved away from its strike | 3% to 4% of all volume was in no tick | `test_tick_capture_subscriptions.py` |
+| 38 | Volume from ticks was not the exchange's: trades at the turn of a minute counted in the next one | Second candles and Writer Flow's traded side held 93% to 99% of it | `test_exchange_volume.py`, `test_writer_flow_cache.py` |
 
 Contracts already stored under a wrong name (row 11) are not renamed by the fix.
 Download those expiries again.
@@ -121,6 +123,11 @@ Download those expiries again.
   its results can read better than they were.
 - The signal summary and the TradeFinder recorder end at 15:30, while stock
   options trade to 15:45.
+- The collector's first candle of a stock contract's day lacks its first trades, as
+  the broker's live candles do: 5% to 10% of the 09:15 volume, and the open price can
+  be a later trade's. Contracts tick capture records are corrected, stocks are not.
+- About one option contract-day in 600 opens with the day before's running total.
+  Its minutes are right, but its second candles show each minute's volume in one bar.
 
 ## Checks run on this work
 
@@ -141,6 +148,11 @@ recorded ticks. Nothing on the server was changed.
   150 option contracts a day: the old code read 52% to 99% of it. The first version of
   fix 25 found every trade but put volume missed in a recording break (row 26) in one
   bar. Waiting time between arrivals tells the two apart; time between trades does not.
+- Volume after fix 38, with the collector's candles made from history and the first
+  one of the day cut short as the broker's are: 46,011 of 46,020 minutes of 118
+  contracts on 1-Jan-2027 equal the exchange's, none has more, and 99.9999% of the
+  volume is there. The ticks alone held 97% of NIFTY's and 93% of BANKNIFTY's. Writer
+  Flow lets the trades decide 7,157 steps instead of 7,181.
 - Prices from ticks agree with the exchange's closes.
 - The recorder's open interest on 1-Jan-2027, 478,622 readings of seven underlyings: a
   median 0.00% to 0.28% from the exchange's candles, no reading stored twice.

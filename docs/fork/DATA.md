@@ -16,6 +16,8 @@ before building one: most of what a feature needs has been fetched already.
 | Every minute of a recorded market's options | `database.oi_flow_db.load_day(...)` |
 | Index, two futures and India VIX by the minute | `database.oi_flow_db.load_market_quotes(...)` |
 | One-minute candles of a stock's options and future | `minute_collector.session_candles(...)` |
+| Bars made from ticks, with the exchange's volume | `exchange_volume.tick_bars(...)` |
+| Who bought and who sold, by the minute, adding up to the exchange's volume | `exchange_volume.settle_trades(...)` on `tick_trade_flow.minute_trades(...)` |
 | Open interest of a stock's options through the day | `stock_oi.session(...)` |
 | A finished day of any contract the evening save kept | `options_store_service.day_rows(...)` |
 | Synthetic future of an index, any day | `synthetic_future_candles.candles(...)` |
@@ -38,7 +40,7 @@ unknown, never as zero.
 | `services/evening_prices.py` | After the close, contracts no collector finished |
 | `services/live_option_book.py` | Contracts the feed has not told yet |
 | `services/market_read_service.py` | Its quotes when the recorder had none; one history fill |
-| `services/minute_collector.py` | COLLECTOR: stock option and future candles |
+| `services/minute_collector.py` | COLLECTOR: candles of stock options and futures, and of the index contracts tick capture can reach |
 | `services/minute_gaps.py` | In the evening, the minutes the candle collector missed |
 | `services/oi_expiries.py` | COLLECTOR: open interest of NIFTY's and SENSEX's five expiries after the nearest |
 | `services/oi_flow_bulk.py` | COLLECTOR: recorded markets' options the feed did not tell |
@@ -52,9 +54,8 @@ unknown, never as zero.
 | `services/tf_future_liquidity_service.py` | Quotes of the listed shares' futures |
 | `services/tf_today_candles.py` | Once a day, a share's 5-minute candles of the days before; a day the share pool does not hold whole |
 | `services/tick_capture_service.py` | The strikes to record, at the start |
-| `services/vega_analysis_service.py` | Candles no collector holds, for the name opened |
+| `services/vega_analysis_service.py` | Candles no collector holds, for the name opened, and in the evening for NIFTY's and SENSEX's finished day |
 | `services/vega_basis.py` | Previous closes and days no collector holds |
-| `services/vega_history_builder.py` | In the evening, the finished day's Vega of NIFTY and SENSEX and the closes before it |
 | `services/vega_volume.py` | Today's minutes of an index's nearest future |
 
 Where each store lives and who writes it: [AUDIT.md](AUDIT.md).

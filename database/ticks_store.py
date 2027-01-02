@@ -445,9 +445,9 @@ def get_ohlcv(
     """Resample stored ticks for one symbol to OHLCV bars, in DuckDB SQL.
 
     ``start_ts`` / ``end_ts`` are epoch SECONDS (like Historify). Returns a
-    pandas DataFrame ``[timestamp, open, high, low, close, volume, oi]`` where
-    ``timestamp`` is the bar-start epoch seconds — the same shape Historify's
-    ``get_ohlcv`` returns, so ``source="db"`` consumers work unchanged.
+    pandas DataFrame ``[timestamp, open, high, low, close, volume, oi, total]``
+    where ``timestamp`` is the bar-start epoch seconds — the shape Historify's
+    ``get_ohlcv`` returns, and ``total``, the day's volume so far at the bar's end.
     Bars are UTC-interval aligned (1-minute bars coincide with Historify's).
 
     A bar's volume is what each of its ticks added to the day's volume so far,
@@ -457,7 +457,9 @@ def get_ohlcv(
     """
     import pandas as pd
 
-    empty = pd.DataFrame(columns=["timestamp", "open", "high", "low", "close", "volume", "oi"])
+    empty = pd.DataFrame(
+        columns=["timestamp", "open", "high", "low", "close", "volume", "oi", "total"]
+    )
     if not symbol or not _has_data():
         return empty
 
@@ -488,7 +490,7 @@ def get_ohlcv(
 
     sql = f"""
         WITH t AS (
-            SELECT ts_exch, ltp, oi,
+            SELECT ts_exch, ltp, oi, volume,
                    to_timestamp(ts_exch / 1000.0) AS tsutc,
                    CASE WHEN ts_recv - lag(ts_recv) OVER (ORDER BY ts_recv, volume)
                              > {RECORDING_BREAK_MS} THEN 0
@@ -507,7 +509,8 @@ def get_ohlcv(
             min(ltp) AS low,
             arg_max(ltp, ts_exch) AS close,
             COALESCE(sum(added), 0) AS volume,
-            COALESCE(arg_max(oi, ts_exch), 0) AS oi
+            COALESCE(arg_max(oi, ts_exch), 0) AS oi,
+            COALESCE(max(volume), 0) AS total
         FROM t
         GROUP BY 1
         ORDER BY 1
@@ -518,6 +521,7 @@ def get_ohlcv(
         return empty
     df["volume"] = df["volume"].clip(lower=0).astype("int64")
     df["oi"] = df["oi"].fillna(0).astype("int64")
+    df["total"] = df["total"].astype("int64")
     return df
 
 

@@ -7,8 +7,9 @@ collector looked at in which the contract had not traded has empty prices, so
 
     SELECT * FROM read_parquet('db/candles_1m/*/day.parquet', hive_partitioning=true)
 
-The seven recorded indices and commodities are not here: their minutes are in
-the OI Flow record and Historify already. One writer, the collector
+The seven recorded indices and commodities are not here, their minutes being in
+the OI Flow record and Historify already, but for the contracts the tick recorder
+can reach (services/exchange_volume.py). One writer, the collector
 (services/minute_collector.py).
 """
 

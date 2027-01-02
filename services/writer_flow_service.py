@@ -41,8 +41,10 @@ from datetime import date, datetime
 import pytz
 
 from database.oi_flow_db import available_sessions, generation, load_day
+from services.exchange_volume import known_minutes, settle_trades
+from services.fno_calendar import quote_exchange
 from services.oi_flow_analysis import FlowSettings, analyse, bias, expiry_close
-from services.tick_trade_flow import minute_trades
+from services.tick_trade_flow import Minutes, minute_trades, running_totals
 from utils import real_threading
 from utils.keyed_locks import KeyedLocks
 from utils.logging import get_logger
@@ -216,13 +218,44 @@ def _pause() -> None:
     real_threading.sleep(PAUSE_SECONDS)
 
 
-def flow_payload(view: FlowView) -> dict:
-    """The day read strike by strike, as the page and the chart draw it. Raises on a read failure."""
-    held = [s for s in available_sessions() if s["underlying"] == view.underlying]
-    if view.day:
-        held = [s for s in held if s["trade_date"] == view.day]
-    if view.expiry:
-        held = [s for s in held if s["expiry"] == view.expiry]
+def _sessions_of(view: FlowView) -> list[dict]:
+    """The recorded days the view can be drawn from, the one it shows first."""
+    return [
+        s
+        for s in available_sessions()
+        if s["underlying"] == view.underlying
+        and (not view.day or s["trade_date"] == view.day)
+        and (not view.expiry or s["expiry"] == view.expiry)
+    ]
+
+
+def _trades_of(view: FlowView) -> dict[str, Minutes] | None:
+    """Who traded in the day the view shows, each minute adding up to the exchange's volume.
+
+    Not called on the builder: the collector's lock and the market calendar
+    belong to the caller's thread. Reading the ticks and the sums run on it.
+    """
+    from services.oi_flow_recorder_service import options_exchange
+
+    shown = _on_builder(_sessions_of, view)
+    if not shown:
+        return None
+    day = shown[0]["trade_date"]
+    trades = _on_builder(minute_trades, view.underlying, day)
+    if not trades:
+        return None
+    exchange = options_exchange(quote_exchange(view.underlying))
+    known = known_minutes(list(trades), exchange, day)
+    totals = _on_builder(running_totals, view.underlying, day)
+    return _on_builder(settle_trades, trades, known, totals)
+
+
+def flow_payload(view: FlowView, trades: dict[str, Minutes] | None = None) -> dict:
+    """The day read strike by strike, as the page and the chart draw it. Raises on a read failure.
+
+    `trades` is who traded (_trades_of), for a view that reads trades.
+    """
+    held = _sessions_of(view)
     if not held:
         reason = (
             "Nothing recorded for this yet. Open its chart with Writer Flow on to start recording it, or list it in OI_FLOW_UNDERLYINGS."
@@ -231,7 +264,6 @@ def flow_payload(view: FlowView) -> dict:
         )
         return {"status": "empty", "message": reason, "recorder_enabled": recorder_enabled()}
     chosen = held[0]
-    trades = minute_trades(view.underlying, chosen["trade_date"]) if view.trades else None
     samples = load_day(view.underlying, chosen["expiry"], chosen["trade_date"], pause=_pause)
     expiry_at = expiry_close(
         chosen["expiry"], samples[0].get("exchange") if samples else "NFO", view.underlying
@@ -351,8 +383,8 @@ def flow_payload(view: FlowView) -> dict:
     return payload
 
 
-def _build(view: FlowView, gen: int) -> Built:
-    payload = flow_payload(view)
+def _build(view: FlowView, gen: int, trades: dict[str, Minutes] | None = None) -> Built:
+    payload = flow_payload(view, trades)
     body = json.dumps(payload, separators=(",", ":")).encode()
     return Built(
         generation=gen,
@@ -383,7 +415,8 @@ def _answer(view: FlowView) -> Built:
         held = _views.get(view)
         if held is not None and held.generation == gen:
             return held
-        built = _on_builder(_build, view, gen)
+        trades = (_trades_of(view),) if view.trades else ()
+        built = _on_builder(_build, view, gen, *trades)
         _views[view] = built
         return built
 

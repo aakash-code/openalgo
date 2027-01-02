@@ -33,6 +33,7 @@ jobs:
             test/test_delta_spread_pick.py \
             test/test_eod_data_check.py \
             test/test_evening_prices.py \
+            test/test_exchange_volume.py \
             test/test_exit_after_cleanup.py \
             test/test_expired_fno_symbols.py \
             test/test_sandbox_option_underlying.py \

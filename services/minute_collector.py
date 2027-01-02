@@ -9,7 +9,9 @@ cover every stock, and the candles are the broker's own.
 * Which contracts: each stock's nearest expiry, the future of that expiry, and
   the calls and puts around it, more of them out of the money than in. The
   recorded indices and commodities are left out: the OI Flow record and
-  Historify hold their minutes already.
+  Historify hold their minutes already. The contracts the tick recorder can
+  reach are the exception: their candles make the ticks' volume exact
+  (services/exchange_volume.py).
 * A contract's day is served from here only when no minute of it is missing.
   One history request fills what was missed, once for the rest of the day, and
   in the evening services/minute_gaps.py fills what nobody asked for.
@@ -49,6 +51,9 @@ EXCHANGE = "NFO"
 SWEEP_SECOND = 12
 FLUSH_MINUTES = 15
 NOT_ASKED, NO_TRADE, TRADED = 0, 1, 2
+# The tick recorder's window follows the price, and the list here is made once in
+# the morning: it reaches this many strikes further, 5% for NIFTY and 4% for BANKNIFTY.
+TICK_STRIKES_BEYOND = 25
 _PRICES = ("open", "high", "low", "close")
 
 # answer(symbols) -> {symbol: [candle, ...]}, one request's worth
@@ -108,24 +113,33 @@ class Board:
         return [self.symbols[i] for i in rows]
 
     def session(self, symbol: str, now: datetime) -> tuple[bool, pd.DataFrame | None]:
-        """(whole, candles): whole is False when any finished minute was not collected.
+        """(whole, candles): whole is False when any finished minute was not collected."""
+        collected = self.collected(symbol, now)
+        if collected is None or collected[0]:
+            return False, None
+        return True, collected[1]
 
-        The last finished minute may still be on its way, so it is not required.
+    def collected(self, symbol: str, now: datetime) -> tuple[list[int], pd.DataFrame | None] | None:
+        """(the epoch seconds of finished minutes not collected, candles), or None: not followed.
+
+        The last finished minute may still be on its way, so it is not missed yet.
         """
         row = self._row.get(symbol)
-        if row is None:
-            return False, None
         due = min(self.minutes, self.minute_of(now) - 1)
+        if row is None or due < 1:
+            return None
         with self._lock:
             state = self._state[row].copy()
-            if due < 1 or (state[:due] == NOT_ASKED).any():
-                return False, None
             traded = np.flatnonzero(state == TRADED)
             prices = self._paise[row, traded] / 100.0
             volume = self._volume[row, traded]
-        return True, _frame(
-            [self.opens + timedelta(minutes=int(m)) for m in traded], prices, volume
-        )
+        first = int(self.opens.timestamp())
+        missed = [first + 60 * int(m) for m in np.flatnonzero(state[:due] == NOT_ASKED)]
+        return missed, _frame(self._times(traded), prices, volume)
+
+    def _times(self, minutes: np.ndarray) -> pd.DatetimeIndex:
+        """When these session minutes started. At once: one by one took 1 ms a contract."""
+        return pd.Timestamp(self.opens).as_unit("ns") + pd.to_timedelta(minutes, unit="m")
 
     def heal(self, symbol: str, candles: pd.DataFrame | None, through: int) -> None:
         """Fill the minutes up to `through` that were not collected, from the broker's history.
@@ -273,6 +287,52 @@ def _futures_of_the_expiry(day: date) -> dict[str, tuple[str, str]]:
     return out
 
 
+def _tick_contracts(
+    day: date, api_key: str, futures: dict[str, list[str]], prices: dict[str, float]
+) -> list[str]:
+    """Every contract the tick recorder can reach today, {underlying: its futures} given."""
+    from services.fno_calendar import quote_exchange
+    from services.oi_flow_recorder_service import nearest_expiry
+    from services.option_symbol_service import construct_option_symbol, get_available_strikes
+    from services.tick_capture_service import strikes_around_atm
+
+    reach = strikes_around_atm() + TICK_STRIKES_BEYOND
+    out: list[str] = []
+    for name, listed in futures.items():
+        centre = prices.get(listed[0])
+        expiry = nearest_expiry(name, quote_exchange(name), api_key, day)
+        if centre is None or expiry is None:
+            logger.warning(f"minute candles: {name} has no price or expiry; left out today")
+            continue
+        strikes = get_available_strikes(name, expiry, "CE", EXCHANGE) or []
+        out += listed
+        out += [
+            construct_option_symbol(name, expiry, strike, side)
+            for strike, side in band(strikes, centre, reach, reach)
+        ]
+    return out
+
+
+def _tick_futures() -> dict[str, list[str]]:
+    """{underlying: the futures the tick recorder follows}, for those with options on NFO."""
+    from services.oi_flow_recorder_service import options_exchange
+    from services.option_symbol_service import near_month_futures
+    from services.tick_capture_service import (
+        configured_underlyings,
+        futures_months,
+        recorder_enabled,
+    )
+
+    if not recorder_enabled():
+        return {}
+    found = {
+        name: [f["symbol"] for f in near_month_futures(name, EXCHANGE, count=futures_months() or 1)]
+        for name, quoted in configured_underlyings()
+        if options_exchange(quoted) == EXCHANGE
+    }
+    return {name: listed for name, listed in found.items() if listed}
+
+
 def contracts(day: date, api_key: str) -> list[str]:
     """Every contract to follow today, centred on each future's price now."""
     from services.option_symbol_service import construct_option_symbol, get_available_strikes
@@ -281,7 +341,9 @@ def contracts(day: date, api_key: str) -> list[str]:
     otm = _count("MINUTE_CANDLES_OTM", 18, 1, 60)
     itm = _count("MINUTE_CANDLES_ITM", 5, 0, 60)
     futures = futures_of_the_expiry(day)
-    wanted = [{"symbol": f, "exchange": EXCHANGE} for _, f in futures.values()]
+    ticked = _tick_futures()
+    names = [f for _, f in futures.values()] + [listed[0] for listed in ticked.values()]
+    wanted = [{"symbol": f, "exchange": EXCHANGE} for f in names]
     ok, answer, _ = get_multiquotes(wanted, api_key=api_key) if wanted else (False, {}, 0)
     if not ok:
         raise ConnectionError("The futures' prices were not answered")
@@ -292,6 +354,11 @@ def contracts(day: date, api_key: str) -> list[str]:
         if price:
             prices[result.get("symbol")] = float(price)
     out: list[str] = []
+    try:
+        # First, so they are asked for while the broker's allowance lasts.
+        out = _tick_contracts(day, api_key, ticked, prices)
+    except Exception:
+        logger.exception("minute candles: the tick recorder's contracts are left out today")
     for name, (expiry, future) in sorted(futures.items()):
         centre = prices.get(future)
         if centre is None:
@@ -475,6 +542,14 @@ def session_candles(
     return True, _traded(rows)
 
 
+def collected_today(symbol: str, now: datetime) -> tuple[list[int], pd.DataFrame | None] | None:
+    """Board.collected for one contract's day so far; None when it is not followed today."""
+    board = _board
+    if board is None or board.day != now.date():
+        return None
+    return board.collected(symbol, now)
+
+
 def session_minutes(day: date) -> int | None:
     """How many minutes the session of a day has, or None when its close is not known."""
     from services.option_greeks_service import session_close
@@ -498,10 +573,10 @@ def past_day_candles(symbols: Sequence[str], day: date) -> dict[str, pd.DataFram
 
     A contract with a minute missing is left out: ask the broker for that one.
     """
-    return day_candles(symbols, day) if day < datetime.now(IST).date() else {}
+    return finished_day_candles(symbols, day) if day < datetime.now(IST).date() else {}
 
 
-def day_candles(symbols: Sequence[str], day: date) -> dict[str, pd.DataFrame | None]:
+def finished_day_candles(symbols: Sequence[str], day: date) -> dict[str, pd.DataFrame | None]:
     """past_day_candles, for today as well once its session is over and on disk."""
     minutes = session_minutes(day)
     if not minutes:

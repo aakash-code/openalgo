@@ -200,3 +200,33 @@ def test_volume_missed_while_a_contract_was_not_recorded_is_no_trade(lake):
 
 def test_no_ticks_for_the_day_is_none(lake):
     assert tick_trade_flow.minute_trades("NIFTY", date(2026, 1, 1)) is None
+
+
+def test_the_days_volume_so_far_is_kept_by_the_exchanges_minute(lake):
+    """A trade of one minute whose tick arrives in the next says nothing of either's end."""
+    m1, m5 = T0 + timedelta(minutes=1), T0 + timedelta(minutes=5)
+    late = _tick(m1 - timedelta(milliseconds=50), 100.0, 1400) | {"ts_recv": _ms(m1) + 80}
+    rows = [_tick(T0 + timedelta(seconds=s), 100.0, v) for s, v in [(1, 1000), (30, 1300)]]
+    rows += [
+        late,
+        *(_tick(m1 + timedelta(seconds=s), 100.0, v) for s, v in [(20, 1600), (50, 1900)]),
+    ]
+    _write(rows[:3])
+    tick_trade_flow.minute_trades("NIFTY", T0.date())
+    first = {_ms(T0) // 1000: 1300}
+    assert tick_trade_flow.running_totals("NIFTY", T0.date()) == {SYM: first}
+    _write(rows[3:])
+    tick_trade_flow.minute_trades("NIFTY", T0.date())
+    assert tick_trade_flow.running_totals("NIFTY", T0.date()) == {
+        SYM: first | {_ms(m1) // 1000: 1900}
+    }
+    assert tick_trade_flow.running_totals("BANKNIFTY", T0.date()) == {}
+    # Two more reads later the first minutes are no longer read again, and are still there.
+    for seconds, volume in [(0, 2000), (30, 2200), (59, 2300)]:
+        _write([_tick(m5 + timedelta(seconds=seconds), 100.0, volume)])
+        tick_trade_flow.minute_trades("NIFTY", T0.date())
+    assert tick_trade_flow.running_totals("NIFTY", T0.date())[SYM] == {
+        _ms(T0) // 1000: 1300,
+        _ms(m1) // 1000: 1900,
+        _ms(m5) // 1000: 2300,
+    }

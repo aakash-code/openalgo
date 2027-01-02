@@ -16,7 +16,9 @@ option-chain row it stores the raw feed, tick by tick.
 - **Contracts:** the ATM ± `TICKS_STRIKES_AROUND_ATM` strike window (default 15,
   i.e. ~60 options/underlying) of the **nearest expiry**, recomputed every
   minute so the set follows spot and rolls at expiry automatically, plus the
-  `TICKS_FUTURES_MONTHS` nearest futures (default 2 = current + next month).
+  `TICKS_FUTURES_MONTHS` nearest futures (default 2 = current + next month). A
+  contract that was in the window once is recorded until the session ends, which
+  adds 10 to 20 contracts an underlying over a day.
 - **Per tick (Depth mode):** last price, day OHLC, cumulative volume, OI,
   total buy/sell quantity, average price, and the **5-level bid/ask book**
   (`price`, `quantity`; order counts where the broker sends them). Both the
@@ -98,6 +100,14 @@ ok, resp, status = get_history(
 )
 # resp["data"] -> [{timestamp, open, high, low, close, volume, oi}, ...]
 ```
+
+Each finished minute's **volume is the exchange's own**, from the one-minute
+candles OpenAlgo keeps: the minute collector's (`MINUTE_CANDLES_ENABLED`, which then
+also follows these contracts), else the options store's. The ticks only decide how
+it is split over the minute's seconds, and a minute without a tick is drawn from
+the exchange's candle in bars of a minute and longer. The running minute, and days
+whose candles were never kept, show the volume the ticks carry, which was 93% to
+99% of the exchange's when measured (`services/exchange_volume.py`).
 
 **Raw ticks** for tick-level backtests:
 

@@ -198,3 +198,39 @@ def test_only_a_chart_still_open_is_rebuilt_after_a_write(reads, monkeypatch):
     assert svc.WATCHED_SECONDS <= 180
     assert rebuilt == 1
     assert glanced not in svc._asked and open_chart in svc._asked
+
+
+def test_the_trades_a_view_reads_are_made_exact_off_the_shared_thread(reads, monkeypatch):
+    """The exchange's minutes come from the collector, whose lock and calendar belong to the
+    caller's thread; only reading the ticks and the sums run on the builder."""
+    day, name = date(2026, 10, 16), "NIFTY19OCT2623000CE"
+    seen = []
+
+    def noted(what, answer):
+        def call(*args):
+            seen.append((what, args, threading.current_thread().name == "writer-flow-builder"))
+            return answer
+
+        return call
+
+    raw, exact = {name: {T0: (1, 2, 3)}}, {name: {T0: (1, 2, 30)}}
+    monkeypatch.setattr(svc, "minute_trades", noted("read", raw))
+    monkeypatch.setattr(svc, "known_minutes", noted("exchange", {"known": 1}))
+    monkeypatch.setattr(svc, "running_totals", noted("totals", {"so far": 1}))
+    monkeypatch.setattr(svc, "settle_trades", noted("settle", exact))
+    analysed = []
+    real = svc.analyse
+    monkeypatch.setattr(
+        svc, "analyse", lambda *a, **k: analysed.append(k["trades"]) or real(*a, **k)
+    )
+    svc.flow_answer(svc.FlowView(underlying="NIFTY", trades=True))
+    assert seen == [
+        ("read", ("NIFTY", day), True),
+        ("exchange", ([name], "NFO", day), False),
+        ("totals", ("NIFTY", day), True),
+        ("settle", (raw, {"known": 1}, {"so far": 1}), True),
+    ]
+    assert analysed == [exact]
+    seen.clear()
+    svc.flow_answer(svc.FlowView(underlying="NIFTY"))
+    assert seen == [] and analysed[-1] is None

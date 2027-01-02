@@ -11,7 +11,8 @@ kept apart, as unplaced, and never guessed.
 
 The result is each contract's (bought, sold, unplaced) volume per minute,
 keyed by symbol and the minute's start in IST wall clock, the clock the OI
-Flow samples use. services.oi_flow_analysis.analyse reads it.
+Flow samples use. services.oi_flow_analysis.analyse reads it, once
+services.exchange_volume has made each finished minute's volume the exchange's.
 
 Cost. A whole NIFTY day is about 2.7 million ticks and takes about 4 s of
 DuckDB on the server's 2 cores. A finished minute never changes, so each
@@ -79,6 +80,7 @@ def _sql(path_glob: str, from_ms: int) -> str:
     return f"""
     WITH t AS (
         SELECT symbol, ts_recv, ltp,
+            CASE WHEN ts_exch // {MINUTE_MS} = ts_recv // {MINUTE_MS} THEN volume END AS so_far,
             CASE WHEN ts_recv - lag(ts_recv) OVER w1 <= {RECORDING_BREAK_MS}
                  THEN volume - lag(volume) OVER w1 END AS dv,
             last_value(nullif(bid_px_1, 0) IGNORE NULLS) OVER w0 AS b,
@@ -93,6 +95,7 @@ def _sql(path_glob: str, from_ms: int) -> str:
         sum(CASE WHEN a > b AND ltp >= a THEN dv ELSE 0 END) AS bought,
         sum(CASE WHEN a > b AND ltp <= b THEN dv ELSE 0 END) AS sold,
         sum(dv) AS traded,
+        max(so_far) AS total,
         max(ts_recv) AS last_ms
     FROM t
     WHERE dv > 0 AND ts_recv >= {int(from_ms)}
@@ -100,18 +103,32 @@ def _sql(path_glob: str, from_ms: int) -> str:
     """
 
 
-def _read(path_glob: str, from_ms: int) -> tuple[dict[str, Minutes], int | None]:
+def _read(
+    path_glob: str, from_ms: int
+) -> tuple[dict[str, Minutes], dict[str, dict[int, int]], int | None]:
+    """(sides by minute, day's volume so far by minute, newest arrival) from `from_ms` on."""
     with _duck() as conn:
         conn.execute("SET threads=1")
         conn.execute("SET enable_progress_bar=false")
         rows = conn.execute(_sql(path_glob, from_ms)).fetchall()
     out: dict[str, Minutes] = {}
+    totals: dict[str, dict[int, int]] = {}
     newest: int | None = None
-    for symbol, m, bought, sold, traded, last_ms in rows:
+    for symbol, m, bought, sold, traded, total, last_ms in rows:
         bought, sold, traded = int(bought or 0), int(sold or 0), int(traded or 0)
         out.setdefault(symbol, {})[_minute(int(m))] = (bought, sold, max(traded - bought - sold, 0))
+        if total is not None:
+            totals.setdefault(symbol, {})[int(m) // 1000] = int(total)
         newest = max(newest or 0, int(last_ms))
-    return out, newest
+    return out, totals, newest
+
+
+def _joined(held: dict[str, dict], fresh: dict[str, dict], cut: datetime | int) -> dict[str, dict]:
+    """Each contract's minutes held from before `cut`, and the ones read now from it on."""
+    out = {sym: {m: v for m, v in series.items() if m < cut} for sym, series in held.items()}
+    for sym, series in fresh.items():
+        out.setdefault(sym, {}).update(series)
+    return out
 
 
 def minute_trades(underlying: str, day: date) -> dict[str, Minutes] | None:
@@ -125,26 +142,29 @@ def minute_trades(underlying: str, day: date) -> dict[str, Minutes] | None:
         return None
     key = (underlying, day)
     with _lock:
-        held = _days.get(key) or {"from_ms": 0, "minutes": {}}
+        held = _days.get(key) or {"from_ms": 0, "minutes": {}, "totals": {}}
+        cut = held["from_ms"]
         try:
-            fresh, newest = _read(path_glob, held["from_ms"])
+            fresh, fresh_totals, newest = _read(path_glob, cut)
         except Exception:
             logger.exception("Writer Flow: reading trades for %s %s failed", underlying, day)
             return held["minutes"] or None
-        cut = _minute(held["from_ms"]) if held["from_ms"] else None
-        minutes = {
-            sym: {m: v for m, v in series.items() if cut is None or m < cut}
-            for sym, series in held["minutes"].items()
-        }
-        for sym, series in fresh.items():
-            minutes.setdefault(sym, {}).update(series)
+        minutes = _joined(held["minutes"], fresh, _minute(cut))
+        totals = _joined(held["totals"], fresh_totals, cut // 1000)
         if newest is not None:
-            from_ms = (newest // MINUTE_MS - REREAD_MINUTES + 1) * MINUTE_MS
-            held = {"from_ms": max(from_ms, held["from_ms"]), "minutes": minutes}
-        else:
-            held = {"from_ms": held["from_ms"], "minutes": minutes}
-        _days[key] = held
-        return held["minutes"] or None
+            cut = max(cut, (newest // MINUTE_MS - REREAD_MINUTES + 1) * MINUTE_MS)
+        _days[key] = {"from_ms": cut, "minutes": minutes, "totals": totals}
+        return minutes or None
+
+
+def running_totals(underlying: str, day: date) -> dict[str, dict[int, int]]:
+    """{symbol: {minute's epoch second: the day's volume so far}}, as minute_trades last read it.
+
+    Only from ticks that arrived in the minute they traded in, so a minute's
+    total never holds a trade of the next one.
+    """
+    with _lock:
+        return (_days.get((underlying, day)) or {}).get("totals", {})
 
 
 def forget() -> None:

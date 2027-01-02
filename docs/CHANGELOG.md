@@ -8,6 +8,24 @@ each fix, live in [docs/releases](releases/).
 
 ## Fork changes since 2.0.4.4
 
+- **Volume read from ticks equals the exchange's.** It held 93% to 99% of it: what
+  traded while a contract was outside the recorded strikes was lost, and trades at the
+  turn of a minute counted in the next one. Now a contract once recorded is followed
+  until the session ends, and every finished minute takes its volume from the exchange's
+  own one-minute candle. It applies to second candles, `source="ticks"` history and
+  Writer Flow's traded side, where volume no tick explains is counted but given to
+  neither buyers nor sellers.
+  - With `MINUTE_CANDLES_ENABLED` and `TICKS_RECORDER_ENABLED` both on, the collector also
+    follows the recorded indices' contracts, about one more broker request a minute, and
+    today is exact as well, up to the last finished minute.
+  - The broker's live candles leave out the first trades of a contract's day. They are
+    added back from the exchange's running total: within 1% after a minute, and to the
+    last unit by the close for 1,151 of 1,164 option contract-days checked.
+  - A future's volume now leaves out its spread trades (one month against the next), as
+    the exchange's own candles do. In expiry week they can be nearly as many again.
+  - Not covered: the minute still running; a minute the collector missed, until the
+    evening fills it; and past days of contracts whose one-minute candles were never
+    kept. Those stay as the ticks have them.
 - **Check of our own features.** The list of features, their data and every fault
   found is in `docs/fork/AUDIT.md`. What a trader notices:
   - The options store deletes only its oldest days when it passes
