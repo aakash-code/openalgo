@@ -8,6 +8,25 @@ each fix, live in [docs/releases](releases/).
 
 ## Fork changes since 2.0.4.4
 
+- **Check of our own features.** The list of features, their data and every fault
+  found is in `docs/fork/AUDIT.md`. What a trader notices:
+  - The options store deletes only its oldest days when it passes
+    `OPTIONS_STORE_MAX_MB`. It could delete every day it held.
+  - TradeFinder's badges read one shared pool of one-minute candles, so they come
+    within a minute or two of a candle's close instead of up to 25 minutes, and
+    nothing is asked of the broker after the close. Momentum signals come from
+    finished candles only, so a badge no longer appears and vanishes.
+  - Delta Spreads no longer pairs a short with a long held under another product,
+    and a flip whose other side is too large to open is refused before anything is
+    closed. Exit first, then place the other side.
+  - Expired F&O keeps SENSEX50 and BAJAJ-AUTO under their own names, and marks
+    weekly expiries by the month's list. Contracts already stored under a wrong
+    name are not renamed: download those expiries again.
+  - The Sandbox works out the margin of an index option sale from the index's
+    price, not the strike, so the margin it blocks changes a little.
+  - The Simulator says why it cannot answer and offers Try again; Smart OI's lower
+    charts are readable on a phone; NSE results and ex-dates missed in the morning
+    are asked for again.
 - **Synthetic future charts on `/charts`.** Type `NIFTY` in the symbol search and
   choose NIFTY SYNTHETIC to chart call minus put plus strike, as live candles. Also
   for BANKNIFTY, MIDCPNIFTY and SENSEX. Each past day is drawn from that day's own

@@ -637,3 +637,18 @@ def test_a_live_job_still_downloading_reads_running_whatever_its_label(monkeypat
     assert h.download_status("h:abc")["state"] == "running"
     monkeypatch.delitem(historify._running_jobs, "abc")
     assert h.download_status("h:abc")["state"] == "failed"
+
+
+@pytest.mark.parametrize(
+    ("expiry", "close"),
+    [
+        (date(2026, 7, 28), (15, 30)),
+        (date(2026, 8, 4), (15, 40)),
+        (date(2026, 12, 1), (15, 40)),
+        (EXPIRY, (15, 30)),
+    ],
+)
+def test_time_to_expiry_ends_at_that_days_own_close(expiry, close):
+    at = datetime(expiry.year, expiry.month, expiry.day, 14, 0)
+    minutes = h.years_between(at, expiry) * 365 * 24 * 60
+    assert minutes == pytest.approx((close[0] - 14) * 60 + close[1])

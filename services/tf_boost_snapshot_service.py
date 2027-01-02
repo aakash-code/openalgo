@@ -38,6 +38,7 @@ from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.cron import CronTrigger
 
 from database.tf_boost_db import get_connection, init_tf_boost_database, record_heartbeat
+from services import share_minutes
 from services.tradefinder_service import fetch_market_pulse, fetch_sector_scope
 from utils.logging import get_logger
 
@@ -306,6 +307,12 @@ def _run_snapshot_tick():
     )
 
 
+@_only_when_on
+def _read_share_minutes():
+    """The minute just finished of every F&O share, for all the checks at once."""
+    share_minutes.sweep()
+
+
 def init_tf_boost_snapshot():
     """Idempotent init: creates the isolated DB, starts a dedicated in-memory
     BackgroundScheduler. Safe to call once at app startup; opt-in only."""
@@ -335,6 +342,20 @@ def init_tf_boost_snapshot():
             max_instances=2,
             coalesce=True,
             misfire_grace_time=60,
+        )
+        _scheduler.add_job(
+            _read_share_minutes,
+            trigger=CronTrigger(
+                day_of_week="mon-fri",
+                hour="9-15",
+                minute="*",
+                second=share_minutes.SWEEP_SECOND,
+                timezone=IST,
+            ),
+            id="tf_share_minutes",
+            max_instances=1,
+            coalesce=True,
+            misfire_grace_time=20,
         )
         _scheduler.start()
         logger.info(

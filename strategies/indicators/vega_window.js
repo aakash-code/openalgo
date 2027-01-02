@@ -141,7 +141,7 @@ export default function ({ registerIndicator, withAlpha, onServerEvent }) {
   // NIFTY01DEC2625600CE all give NIFTY.
   function rootOf(symbol) {
     const sym = String(symbol || '').trim().toUpperCase()
-    const m = /^([A-Z&-]+?)\d{2}[A-Z]{3}\d{2}/.exec(sym)
+    const m = /^([A-Z0-9&-]+?)\d{2}(?:JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)\d{2}/.exec(sym)
     return m ? m[1] : sym
   }
 

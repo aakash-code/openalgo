@@ -1230,14 +1230,19 @@ class FundManager:
         """
         try:
             from sandbox.execution_engine import ExecutionEngine
+            from services import fno_calendar
+            from services.nse_oi_bhavcopy import underlying_of
 
-            underlying_name = getattr(symbol_obj, "name", None)
+            # From the option's own symbol: the contract list's name is the company's for a
+            # share. And an index is quoted on its index exchange only: asked for as a share
+            # it gave nothing, and the strike stood in for its price.
+            underlying_name = underlying_of(option_symbol)
             if not underlying_name:
                 return None
 
             engine = ExecutionEngine()
-            # Most Indian F&O underlyings trade on NSE; try NSE first
-            for ex in ("NSE", "BSE"):
+            quoted_on = fno_calendar.quote_exchange(underlying_name)
+            for ex in ("NSE", "BSE") if quoted_on == "NSE" else (quoted_on,):
                 quote = engine._fetch_quote(underlying_name, ex)
                 if quote and float(quote.get("ltp", 0)) > 0:
                     return Decimal(str(quote["ltp"]))

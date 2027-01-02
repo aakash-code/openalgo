@@ -201,7 +201,14 @@ export default function Simulator() {
   }, [sim.legs.length, sim.totals.net])
 
   if (sim.error && !block) {
-    return <div className="p-6 text-sm text-muted-foreground">{sim.error}</div>
+    return (
+      <div className="flex flex-col items-start gap-3 p-6 text-sm">
+        <p role="alert">{sim.error}</p>
+        <Button variant="outline" size="sm" onClick={sim.retry}>
+          Try again
+        </Button>
+      </div>
+    )
   }
 
   const open = block ? block.spot[0] : 0

@@ -19,12 +19,15 @@ as "unknown", never as "wide", by callers).
 from __future__ import annotations
 
 import threading
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, datetime, timedelta
 
 from cachetools import TTLCache
 
 from services.history_service import get_history
+from services.tf_session import today_ist
+from services.tf_symbol_alias import tradable_symbol
 from utils.logging import get_logger
+from utils.thread_safe_cache import LockedTTLCache
 
 logger = get_logger(__name__)
 
@@ -32,6 +35,8 @@ logger = get_logger(__name__)
 # services/tf_momentum_setup_service.py's _cache comment for the reasoning.
 _cache: TTLCache = TTLCache(maxsize=2000, ttl=86400)
 _pending: set[str] = set()
+# Shares that gave no answer, left alone for a while: the panel asks every 30 seconds.
+_failed: LockedTTLCache = LockedTTLCache(maxsize=2000, ttl=300)
 _lock = threading.Lock()
 
 
@@ -52,11 +57,11 @@ def _compute_cpr_data(
 ) -> tuple[float, float, float] | None:
     """Returns (width_pct, top, bottom) for today's CPR (Pivot/TC/BC from the
     previous day's H/L/C), or None if it can't be computed."""
-    end = date.today()
+    end = today_ist()
     start = end - timedelta(days=7)  # buffer for weekends/holidays
     try:
         success, data, _status = get_history(
-            symbol=symbol,
+            symbol=tradable_symbol(symbol),
             exchange=exchange,
             interval="D",
             start_date=start.strftime("%Y-%m-%d"),
@@ -96,7 +101,7 @@ def _compute_cpr_data(
 
 
 def _background_fill(symbols: list[str], exchange: str, auth_token: str, broker: str) -> None:
-    today_str = date.today().strftime("%Y-%m-%d")
+    today_str = today_ist().isoformat()
     try:
         for symbol in symbols:
             cpr = _compute_cpr_data(symbol, exchange, auth_token, broker)
@@ -104,6 +109,8 @@ def _background_fill(symbols: list[str], exchange: str, auth_token: str, broker:
                 if cpr is not None:
                     width, top, bottom = cpr
                     _cache[symbol] = (today_str, width, top, bottom)
+                else:
+                    _failed[symbol] = True
                 _pending.discard(symbol)
     except Exception as e:
         logger.warning(f"tf_cpr_service: background fill error: {e}")
@@ -119,12 +126,14 @@ def ensure_cpr_cache(
     today's CPR width. Safe to call on every /tfmarketpulse poll — symbols
     already cached today or already in flight are skipped, so a steady
     watchlist only triggers work once per day."""
-    today_str = date.today().strftime("%Y-%m-%d")
+    today_str = today_ist().isoformat()
     with _lock:
         todo = [
             s
             for s in symbols
-            if s not in _pending and (s not in _cache or _cache[s][0] != today_str)
+            if s not in _pending
+            and s not in _failed
+            and (s not in _cache or _cache[s][0] != today_str)
         ]
         _pending.update(todo)
     if todo:
@@ -148,7 +157,7 @@ def attach_cpr(items: list[dict]) -> list[dict]:
     wide-but-broken-out stock and a narrow-but-inside-the-zone stock are both
     still distinguishable from the full breakout setup.
     """
-    today_str = date.today().strftime("%Y-%m-%d")
+    today_str = today_ist().isoformat()
     with _lock:
         for item in items:
             cached = _cache.get(item.get("symbol", ""))

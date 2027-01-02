@@ -20,7 +20,9 @@ before building one: most of what a feature needs has been fetched already.
 | A finished day of any contract the evening save kept | `options_store_service.day_rows(...)` |
 | Synthetic future of an index, any day | `synthetic_future_candles.candles(...)` |
 | Vega lines and premium decay | `vega_analysis_service`, `premium_decay_service` |
-| Today's 5-minute candles of a share | `tf_today_candles.today_candles(...)` |
+| Today's one-minute candles of an F&O share or its future | `share_minutes.today(...)` |
+| Today's 5-minute candles of a share or future, whoever holds them | `tf_today_candles.today_candles(...)` |
+| The last days' finished 5-minute candles of one | `tf_today_candles.finished_candles(...)` |
 
 A store answers "not held" apart from "held and empty". Treat the first as
 unknown, never as zero.
@@ -42,15 +44,17 @@ unknown, never as zero.
 | `services/oi_flow_bulk.py` | COLLECTOR: recorded markets' options the feed did not tell |
 | `services/oi_flow_recorder_service.py` | Minutes missed while OpenAlgo was down |
 | `services/options_store_service.py` | COLLECTOR: a finished day of index options |
+| `services/share_minutes.py` | COLLECTOR: today's minutes of every F&O share, and of their futures while the minute candle collector is off |
 | `services/stock_oi.py` | COLLECTOR: stock options' open interest |
 | `services/synthetic_future_candles.py` | Today's minutes of an index and of its at-the-money call and put; a day of the last week the evening save missed |
 | `services/tf_boost_backfill_service.py` | Past days for the boost list |
 | `services/tf_cpr_service.py` | Daily candles, once a day a share |
 | `services/tf_future_liquidity_service.py` | Quotes of the listed shares' futures |
-| `services/tf_momentum_setup_service.py` | 5-minute candles over several days |
-| `services/tf_today_candles.py` | COLLECTOR: today's 5-minute candles of a share |
+| `services/tf_today_candles.py` | Once a day, a share's 5-minute candles of the days before; a day the share pool does not hold whole |
 | `services/tick_capture_service.py` | The strikes to record, at the start |
 | `services/vega_analysis_service.py` | Candles no collector holds, for the name opened |
 | `services/vega_basis.py` | Previous closes and days no collector holds |
 | `services/vega_history_builder.py` | In the evening, the finished day's Vega of NIFTY and SENSEX and the closes before it |
 | `services/vega_volume.py` | Today's minutes of an index's nearest future |
+
+Where each store lives and who writes it: [AUDIT.md](AUDIT.md).

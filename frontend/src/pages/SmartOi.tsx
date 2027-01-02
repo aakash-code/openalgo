@@ -363,7 +363,7 @@ export default function SmartOi() {
   return (
     <div
       data-page-flush
-      className="flex h-[calc(100dvh-var(--frame-h))] min-h-[560px] min-w-0 flex-col gap-1.5 px-2 py-1.5"
+      className="flex h-[calc(100dvh-var(--frame-h))] min-h-[560px] min-w-0 flex-col max-lg:h-auto gap-1.5 px-2 py-1.5"
     >
       <h1 className="sr-only">{TITLE}</h1>
       <p className="sr-only">{DESCRIPTION}</p>
@@ -603,7 +603,7 @@ export default function SmartOi() {
         </div>
       )}
 
-      <div className="grid min-h-0 flex-1 grid-rows-[minmax(0,3fr)_minmax(0,2fr)] gap-1.5 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)] lg:grid-rows-1">
+      <div className="grid min-h-0 flex-1 grid-rows-[22rem_32rem] gap-1.5 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)] lg:grid-rows-1">
         <section aria-label="Smart OI" className="min-h-0 rounded border border-border/60">
           <SmartOiChart
             underlying={data?.underlying ?? underlying}

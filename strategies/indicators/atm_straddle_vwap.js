@@ -12,7 +12,7 @@
  * The option bars come from the terminal's own feed (the same broker session
  * the chart uses). Expiry left blank means the nearest listed expiry on or
  * after each day; on an earlier day, whose contracts are no longer listed, the
- * nearest Tuesday, NIFTY's weekly expiry.
+ * underlying's own expiry weekday (see ruleExpiry).
  */
 // ------------------------------------------------------------------ expiries
 // Dates as day numbers (days since 1970 in India). The expiries listed now, by exchange and
@@ -31,6 +31,21 @@ export function expiryOf(day, today, rule, listed) {
   const next = listed.find((e) => e >= day)
   if (next == null) return rule
   return next <= rule || rule > today || day === today ? next : rule
+}
+
+/**
+ * The date an expiry falls on by the exchange's rule, on or after `day`: Tuesday on NSE and
+ * Thursday on BSE, weekly for NIFTY and SENSEX and the month's last one for every other name.
+ * True since September 2025; a holiday moves one earlier, which only the listed dates know.
+ */
+export function ruleExpiry(day, exchange, root) {
+  // Day 0 is Thursday 1-Jan-1970, and Sunday is weekday 0.
+  const weekday = exchange === 'BFO' ? 4 : 2
+  let at = day + ((weekday - ((day + 4) % 7) + 7) % 7)
+  if (root === 'NIFTY' || root === 'SENSEX') return at
+  const month = (d) => new Date(d * 864e5).getUTCMonth()
+  while (month(at + 7) === month(at)) at += 7
+  return at
 }
 
 const listedFor = (exchange, root) => LISTED.get(`${exchange}|${root}`)?.days ?? []
@@ -88,10 +103,8 @@ export default function ({ registerIndicator, utcSecondsToZonedParts, zonedDayIn
   function expiryFor(dayIdx, settings) {
     const typed = String(settings.expiry ?? '').trim().toUpperCase()
     if (/^\d{2}[A-Z]{3}\d{2}$/.test(typed)) return typed
-    // Day index counts from Thursday 1970-01-01; Tuesday is weekday 2 (Sun = 0).
-    const wd = (dayIdx + 4) % 7
     const { exchange, root } = contractsOf(settings)
-    const d = new Date(expiryOf(dayIdx, dayOf(Date.now() / 1000), dayIdx + ((2 - wd + 7) % 7), listedFor(exchange, root)) * 864e5)
+    const d = new Date(expiryOf(dayIdx, dayOf(Date.now() / 1000), ruleExpiry(dayIdx, exchange, root), listedFor(exchange, root)) * 864e5)
     return String(d.getUTCDate()).padStart(2, '0') + MONTH[d.getUTCMonth()] + String(d.getUTCFullYear()).slice(2)
   }
 

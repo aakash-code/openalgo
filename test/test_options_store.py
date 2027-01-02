@@ -208,14 +208,10 @@ def test_over_the_size_cap_the_oldest_stored_days_go_first(monkeypatch):
     for d in days:
         _put("BHEL", "NSE", d)
     store._mark_owned([("BHEL", "NSE")], days)
-    # Pretend each stored day weighs 100 MB, against a 150 MB cap.
+    # 100 MB a day against a 150 MB cap, in a file that does not shrink as rows are
+    # deleted: measured again after each delete, the limit went on to erase every day.
     monkeypatch.setenv("OPTIONS_STORE_MAX_MB", "150")
-
-    def mb():
-        with hdb.get_connection() as conn:
-            return 100.0 * conn.execute("SELECT count(DISTINCT day) FROM options_store_days").fetchone()[0]
-
-    monkeypatch.setattr(store, "_store_mb", mb)
+    monkeypatch.setattr(store.os.path, "getsize", lambda path: 300_000_000)
     store.prune(today=date(2026, 11, 30))
     assert [_rows("BHEL", "NSE", d) for d in days] == [0, 0, 3]
 

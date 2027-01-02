@@ -755,7 +755,7 @@ def stop_delta_spread_scheduler() -> None:
 #
 # Open spreads are read from the position book, not from a record of what was
 # placed, so they survive a restart, a re-pick, and spreads placed by hand. In
-# each underlying-expiry-type group every short is paired with the long that
+# each underlying-expiry-type-product group every short is paired with the long that
 # sits further out of the money (the nearest one), for the smaller quantity.
 #
 # Exit is the entry reversed: BUY back the short first and confirm the fill,
@@ -782,7 +782,7 @@ def _positions(api_key: str) -> list[dict]:
 
 def pair_positions(rows: list[dict], underlying: str) -> list[dict]:
     """Credit spreads of one underlying found in position-book rows."""
-    groups: dict[tuple[str, str, str], dict[str, list]] = {}
+    groups: dict[tuple[str, str, str, str], dict[str, list]] = {}
     for r in rows:
         m = _OPT.match(str(r.get("symbol") or ""))
         try:
@@ -791,8 +791,12 @@ def pair_positions(rows: list[dict], underlying: str) -> list[dict]:
             continue
         if not m or m.group(1) != underlying or qty == 0:
             continue
+        # A long held under another product is no hedge the exit can sell: sent with the
+        # short's product, its sale would open a new short and leave the long held.
+        product = str(r.get("product") or "NRML")
         g = groups.setdefault(
-            (m.group(2), m.group(4), str(r.get("exchange") or "")), {"short": [], "long": []}
+            (m.group(2), m.group(4), str(r.get("exchange") or ""), product),
+            {"short": [], "long": []},
         )
         leg = {
             "symbol": r["symbol"],
@@ -801,11 +805,11 @@ def pair_positions(rows: list[dict], underlying: str) -> list[dict]:
             "avg": float(r.get("average_price") or 0),
             "ltp": float(r.get("ltp") or 0),
             "pnl": float(r.get("pnl") or 0),
-            "product": r.get("product") or "NRML",
+            "product": product,
         }
         g["short" if qty < 0 else "long"].append(leg)
     out = []
-    for (expiry, side, exchange), g in groups.items():
+    for (expiry, side, exchange, _product), g in groups.items():
         longs = sorted(g["long"], key=lambda x: x["strike"], reverse=side == "PE")
         for s in sorted(g["short"], key=lambda x: x["strike"]):
             beyond = [
@@ -910,6 +914,21 @@ def exit_side(api_key: str, underlying: str, side: str) -> dict:
         lock.release()
 
 
+def _refuse_unopenable(qty: int, lot: int, freeze: int | None) -> None:
+    """Stop a flip whose other side could not be opened, before anything is closed."""
+    if lot <= 0 or qty % lot:
+        raise DeltaSpreadError(
+            f"The open spread is {qty} qty, not a whole number of lots of the other side. "
+            "Nothing was closed."
+        )
+    most = MAX_LOTS * lot if not freeze else min(MAX_LOTS * lot, freeze)
+    if qty > most:
+        raise DeltaSpreadError(
+            f"The open spread is {qty} qty and at most {most} can be opened in one order, "
+            "so it was not flipped. Nothing was closed: use Exit, then place the other side."
+        )
+
+
 def flip_side(api_key: str, underlying: str, side: str) -> dict:
     """Exit the open spread on side, then open the other side for the same lots."""
     underlying = normalise_underlying(underlying)
@@ -924,6 +943,8 @@ def flip_side(api_key: str, underlying: str, side: str) -> dict:
             "The other side has no ready spread to flip into. Re-pick first; nothing was closed."
         )
     lot = int(target["lotsize"] or 0)
+    held = sum(s["qty"] for s in open_spreads(api_key, underlying) if s["side"] == side)
+    _refuse_unopenable(held, lot, _freeze_limit(target["short"]["symbol"], cur["exchange"]))
     closed = exit_side(api_key, underlying, side)["closed_qty"]
     if lot <= 0 or closed % lot:
         raise DeltaSpreadError(

@@ -40,10 +40,11 @@ import statistics
 import threading
 import time
 from collections import deque
-from datetime import date, datetime
+from datetime import datetime
 
 from database.symbol import SymToken, db_session
 from services.quotes_service import get_multiquotes_with_auth
+from services.tf_session import today_ist
 from services.tf_symbol_alias import tradable_symbol
 from utils.logging import get_logger
 
@@ -126,7 +127,8 @@ def _load_current_month_futures() -> dict[str, str]:
         .all()
     )
 
-    today = datetime.now()
+    # Midnight: a contract still trades on its expiry day.
+    today = datetime.combine(today_ist(), datetime.min.time())
     best: dict[str, tuple[datetime, str]] = {}
     for symbol, expiry in rows:
         matched = _FUT_RE.match(symbol or "")
@@ -144,7 +146,7 @@ def _load_current_month_futures() -> dict[str, str]:
 def _current_month_futures() -> dict[str, str]:
     """Cached per day. The master is refreshed daily, so is this."""
     global _futures, _futures_day
-    today_str = date.today().strftime("%Y-%m-%d")
+    today_str = today_ist().isoformat()
     with _futures_lock:
         if _futures_day == today_str and _futures:
             return _futures
@@ -198,7 +200,7 @@ def spread_tier(spread_pct: float | None) -> str | None:
 
 
 def _background_fill(symbols: list[str], auth_token: str, broker: str) -> None:
-    today_str = date.today().strftime("%Y-%m-%d")
+    today_str = today_ist().isoformat()
     try:
         wanted = {s: future_for(s) for s in symbols}
         request = [{"symbol": fut, "exchange": "NFO"} for fut in wanted.values() if fut]
@@ -262,7 +264,7 @@ def ensure_future_liquidity_cache(
     fresh or in-flight symbols are skipped, and the whole batch is one broker
     call. `exchange` is accepted for signature parity with the sibling
     enrichers; futures are always looked up on NFO."""
-    today_str = date.today().strftime("%Y-%m-%d")
+    today_str = today_ist().isoformat()
     now = time.monotonic()
     with _lock:
         todo = []
@@ -286,7 +288,7 @@ def attach_future_liquidity(items: list[dict]) -> list[dict]:
     """Adds 'fut_symbol', 'fut_spread_pct', 'fut_spread_rs', 'fut_turnover_cr'
     and 'fut_tier' to each item in place, from cache. Anything not cached gets
     None across the board rather than a zero."""
-    today_str = date.today().strftime("%Y-%m-%d")
+    today_str = today_ist().isoformat()
     with _lock:
         for item in items:
             cached = _cache.get(item.get("symbol", ""))

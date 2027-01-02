@@ -12,11 +12,11 @@ and the distinct-signal-per-day count.
 import time
 from datetime import datetime, timedelta
 
+import pytest
+
 import services.tf_momentum_setup_service as svc
 from services.tf_momentum_setup_math import IST
 from services.tf_momentum_setup_service import (
-    CANDLE_INTERVAL_SEC,
-    GRACE_SEC,
     _is_due,
     _latest_signal_in_window,
     _window_start_index,
@@ -28,6 +28,7 @@ from services.tf_momentum_setup_service import (
 def _reset() -> None:
     svc._cache.clear()
     svc._pending.clear()
+    svc._failed.clear()
     svc._signals_today.clear()
     svc._signals_today_date = ""
 
@@ -62,7 +63,7 @@ def test_a_fired_signal_is_cached_and_attached(monkeypatch):
     _reset()
     _no_future(monkeypatch)
     bars = _bars()
-    monkeypatch.setattr(svc, "get_history", lambda **k: (True, {"data": bars}, 200))
+    monkeypatch.setattr(svc, "finished_candles", lambda *a: bars)
     monkeypatch.setattr(
         svc,
         "momentum_setup_signals",
@@ -87,7 +88,7 @@ def test_no_trigger_anywhere_in_the_window_is_none(monkeypatch):
     _reset()
     _no_future(monkeypatch)
     bars = _bars()
-    monkeypatch.setattr(svc, "get_history", lambda **k: (True, {"data": bars}, 200))
+    monkeypatch.setattr(svc, "finished_candles", lambda *a: bars)
     monkeypatch.setattr(
         svc,
         "momentum_setup_signals",
@@ -111,7 +112,7 @@ def test_an_earlier_fire_in_the_window_still_wins_over_a_quiet_last_bar(monkeypa
     _reset()
     _no_future(monkeypatch)
     bars = _bars()
-    monkeypatch.setattr(svc, "get_history", lambda **k: (True, {"data": bars}, 200))
+    monkeypatch.setattr(svc, "finished_candles", lambda *a: bars)
     fire_idx = len(bars) - 5
     monkeypatch.setattr(
         svc,
@@ -138,12 +139,11 @@ def test_the_future_is_scanned_instead_of_the_equity_when_one_is_listed(monkeypa
     bars = _bars()
     seen = {}
 
-    def fake_get_history(**k):
-        seen["symbol"] = k["symbol"]
-        seen["exchange"] = k["exchange"]
-        return True, {"data": bars}, 200
+    def fake_candles(symbol, exchange, *_):
+        seen["symbol"], seen["exchange"] = symbol, exchange
+        return bars
 
-    monkeypatch.setattr(svc, "get_history", fake_get_history)
+    monkeypatch.setattr(svc, "finished_candles", fake_candles)
     monkeypatch.setattr(svc, "future_for", lambda s: "RELIANCE29SEP26FUT")
     monkeypatch.setattr(
         svc,
@@ -162,12 +162,11 @@ def test_no_listed_future_falls_back_to_the_equity(monkeypatch):
     bars = _bars()
     seen = {}
 
-    def fake_get_history(**k):
-        seen["symbol"] = k["symbol"]
-        seen["exchange"] = k["exchange"]
-        return True, {"data": bars}, 200
+    def fake_candles(symbol, exchange, *_):
+        seen["symbol"], seen["exchange"] = symbol, exchange
+        return bars
 
-    monkeypatch.setattr(svc, "get_history", fake_get_history)
+    monkeypatch.setattr(svc, "finished_candles", fake_candles)
     monkeypatch.setattr(svc, "future_for", lambda s: None)
     monkeypatch.setattr(
         svc,
@@ -194,7 +193,7 @@ def test_cache_miss_is_none_never_a_fabricated_default():
 def test_broker_failure_clears_pending_without_caching(monkeypatch):
     _reset()
     _no_future(monkeypatch)
-    monkeypatch.setattr(svc, "get_history", lambda **k: (False, {"message": "rate limited"}, 429))
+    monkeypatch.setattr(svc, "finished_candles", lambda *a: None)
 
     svc._pending.add("RELIANCE")
     svc._background_fill(["RELIANCE"], "NSE", "token", "upstox")
@@ -212,7 +211,7 @@ def test_too_few_bars_is_not_computed(monkeypatch):
     _reset()
     _no_future(monkeypatch)
     short_bars = _bars(n=5)
-    monkeypatch.setattr(svc, "get_history", lambda **k: (True, {"data": short_bars}, 200))
+    monkeypatch.setattr(svc, "finished_candles", lambda *a: short_bars)
     called = []
     monkeypatch.setattr(
         svc,
@@ -225,18 +224,19 @@ def test_too_few_bars_is_not_computed(monkeypatch):
     assert "RELIANCE" not in svc._cache
 
 
-def test_staleness_is_candle_close_aligned_not_wall_clock_ttl():
-    now = 1_800_000_000.0
-    assert _is_due(None, now) is True
-
-    fresh = ("2026-09-23", now - 60, "buy", 100.0, "x", 1)
-    assert _is_due(fresh, now) is False
-
-    just_closed = ("2026-09-23", now - (CANDLE_INTERVAL_SEC + GRACE_SEC - 1), "buy", 100.0, "x", 1)
-    assert _is_due(just_closed, now) is False
-
-    due = ("2026-09-23", now - (CANDLE_INTERVAL_SEC + GRACE_SEC + 1), "buy", 100.0, "x", 1)
-    assert _is_due(due, now) is True
+@pytest.mark.parametrize(
+    ("day", "closed", "due"),
+    [
+        ("2026-09-23", 1000.0, False),  # nothing newer, as all evening after the close
+        ("2026-09-23", None, False),  # before the first candle of a day already worked out
+        ("2026-09-23", 1300.0, True),
+        ("2026-09-24", None, True),  # a new morning, before the open
+    ],
+)
+def test_a_symbol_is_worked_out_once_for_each_finished_candle(day, closed, due):
+    worked_out = ("2026-09-23", 1000.0, "buy", 100.0, "x", 1)
+    assert _is_due(worked_out, day, closed) is due
+    assert _is_due(None, day, closed) is True
 
 
 def test_repeated_fires_on_one_symbol_do_not_inflate_the_daily_count(monkeypatch):
@@ -245,7 +245,7 @@ def test_repeated_fires_on_one_symbol_do_not_inflate_the_daily_count(monkeypatch
     _reset()
     _no_future(monkeypatch)
     bars = _bars()
-    monkeypatch.setattr(svc, "get_history", lambda **k: (True, {"data": bars}, 200))
+    monkeypatch.setattr(svc, "finished_candles", lambda *a: bars)
     monkeypatch.setattr(
         svc,
         "momentum_setup_signals",

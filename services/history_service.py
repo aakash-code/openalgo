@@ -308,7 +308,7 @@ def get_history_from_db(
         return False, {"status": "error", "message": str(e)}, 500
 
 
-_FNO_EXPIRY = re.compile(r"^[A-Z&-]+?(\d{2}[A-Z]{3}\d{2})(?:\d+(?:\.\d+)?(?:CE|PE)|FUT)$")
+_FNO_EXPIRY = re.compile(r"^[A-Z0-9&-]+?(\d{2}[A-Z]{3}\d{2})(?:\d+(?:\.\d+)?(?:CE|PE)|FUT)$")
 
 
 def _past_expiry(symbol: str) -> bool:

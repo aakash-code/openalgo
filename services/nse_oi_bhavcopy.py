@@ -98,7 +98,8 @@ _sessions: dict[tuple[str, date, bool], date] = {}
 
 # The leading name of an OpenAlgo option symbol: everything before its DDMMMYY
 # expiry. `NIFTY22SEP2623200PE` -> `NIFTY`, `TVSMOTOR29SEP263850CE` -> `TVSMOTOR`.
-_UNDERLYING_RE = re.compile(r"^(.+?)\d{2}[A-Z]{3}\d{2}")
+# The month is a real one: any three letters read `360ONE29DEC26FUT` as the name `3`.
+_UNDERLYING_RE = re.compile(r"^(.+?)\d{2}(?:JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)\d{2}")
 
 
 class Bhavcopy(NamedTuple):

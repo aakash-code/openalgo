@@ -34,6 +34,8 @@ jobs:
             test/test_eod_data_check.py \
             test/test_evening_prices.py \
             test/test_exit_after_cleanup.py \
+            test/test_expired_fno_symbols.py \
+            test/test_sandbox_option_underlying.py \
             test/test_expiry_close_after_august_2026.py \
             test/test_fork_check.py \
             test/test_fork_features.py \
@@ -99,6 +101,7 @@ jobs:
             test/test_tf_momentum_setup.py \
             test/test_tf_rank_movement.py \
             test/test_tf_settings.py \
+            test/test_tf_shared_candles.py \
             test/test_tf_today_candles.py \
             test/test_tick_trade_flow.py \
             test/test_ticks_store.py \

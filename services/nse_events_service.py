@@ -9,7 +9,10 @@ also means one fetch serves every client instead of each tab hammering NSE.
 
 Cached for the trading day. Results dates and board meetings are announced days
 ahead and do not change intraday, so a single morning fetch is enough; the cache
-key is the IST date, so the first request after midnight refetches.
+key is the IST date, so the first request after midnight refetches. When NSE
+answers only one of its two lists, what came is used and the other is asked for
+again every ten minutes: kept as the day's answer, a morning refusal left every
+results date off the badges until midnight.
 """
 
 from __future__ import annotations
@@ -42,13 +45,14 @@ _HEADERS = {
     "Referer": f"{NSE_BASE}/companies-listing/corporate-filings-event-calendar",
 }
 _TIMEOUT = 15
-#: Seconds to wait before asking NSE again after a fetch that returned nothing.
+#: Seconds to wait before asking NSE again after a fetch that missed a list.
 RETRY_AFTER_EMPTY_S = 600
 
 _IST = timezone(timedelta(hours=5, minutes=30))
 
 _lock = threading.Lock()
-_cache: dict[str, Any] = {"date": None, "events": {}}
+# "lists" holds each list that has answered for "date"; "events" is them put together.
+_cache: dict[str, Any] = {"date": None, "events": {}, "lists": {}}
 
 
 def _today_ist() -> str:
@@ -120,21 +124,21 @@ def fetch_events(force: bool = False) -> dict[str, list[dict[str, str]]]:
     """
     today = _today_ist()
     with _lock:
-        if not force and _cache["date"] == today and _cache["events"]:
+        complete = len(_cache["lists"]) == len(_ENDPOINTS)
+        if not force and _cache["date"] == today and complete and _cache["events"]:
             return _cache["events"]
         # NSE often refuses automated calls. Without a pause after a fetch that
         # came back empty, every scanner request would go to NSE again.
         if not force and time.monotonic() - _cache.get("failed_at", -1e9) < RETRY_AFTER_EMPTY_S:
             return _cache["events"] if _cache["date"] == today else {}
 
-    events: dict[str, list[dict[str, str]]] = {}
+    answered: dict[str, list[dict[str, str]]] = {}
     session = None
     try:
         session = _new_session()
         for kind, path in _ENDPOINTS.items():
             try:
-                for row in _collect(session, kind, path):
-                    events.setdefault(row["symbol"], []).append(row)
+                answered[kind] = _collect(session, kind, path)
             except Exception as err:  # one endpoint failing must not lose the other
                 logger.warning("NSE %s fetch failed: %s", kind, err)
     except Exception as err:
@@ -143,16 +147,19 @@ def fetch_events(force: bool = False) -> dict[str, list[dict[str, str]]]:
         if session is not None:
             session.close()  # each session holds its own connection pool
 
-    if not events:
-        with _lock:
+    with _lock:
+        held = _cache["lists"] if _cache["date"] == today else {}
+        lists = {**held, **{kind: rows for kind, rows in answered.items() if rows}}
+        if len(lists) < len(_ENDPOINTS):
             _cache["failed_at"] = time.monotonic()
-        return _cache["events"] if _cache["date"] == today else {}
-
-    if events:
-        with _lock:
-            _cache["date"] = today
-            _cache["events"] = events
-        logger.info("NSE events cached for %s: %d symbols", today, len(events))
+        if not lists:
+            return {}
+        events: dict[str, list[dict[str, str]]] = {}
+        for rows in lists.values():
+            for row in rows:
+                events.setdefault(row["symbol"], []).append(row)
+        _cache.update(date=today, lists=lists, events=events)
+    logger.info("NSE events cached for %s: %d symbols", today, len(events))
     return events
 
 

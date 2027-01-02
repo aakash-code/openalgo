@@ -316,31 +316,42 @@ def _delete_owned_days(cutoff: date | None = None, oldest: int | None = None) ->
     return write()
 
 
-def _store_mb() -> float:
-    """Megabytes the store's own rows take, by their share of the Historify file."""
+def _rows_held() -> tuple[int, int]:
+    """(rows the store added, all rows) in Historify's candles."""
     from database import historify_db as hdb
 
-    try:
-        size = os.path.getsize(hdb.get_db_path())
-        with hdb.get_connection() as conn:
-            _owned_table(conn)
-            total = conn.execute("SELECT count(*) FROM market_data").fetchone()[0] or 0
-            owned = (
-                conn.execute(
-                    """
-                SELECT count(*) FROM market_data m
-                JOIN options_store_days o
-                  ON m.symbol = o.symbol AND m.exchange = o.exchange
-                 AND CAST(to_timestamp(m.timestamp) AS DATE) = o.day
-                WHERE m.interval = '1m'
+    with hdb.get_connection() as conn:
+        _owned_table(conn)
+        total = conn.execute("SELECT count(*) FROM market_data").fetchone()[0] or 0
+        owned = (
+            conn.execute(
                 """
-                ).fetchone()[0]
-                or 0
-            )
-        return size / 1e6 * (owned / total) if total else 0.0
-    except Exception:
-        logger.exception("options store: measuring its size failed")
-        return 0.0
+            SELECT count(*) FROM market_data m
+            JOIN options_store_days o
+              ON m.symbol = o.symbol AND m.exchange = o.exchange
+             AND CAST(to_timestamp(m.timestamp) AS DATE) = o.day
+            WHERE m.interval = '1m'
+            """
+            ).fetchone()[0]
+            or 0
+        )
+    return owned, total
+
+
+def _rows_allowed(megabytes: int) -> tuple[int, float]:
+    """(rows the store may keep, megabytes its rows take now).
+
+    A row's size is read once, before anything is deleted: the file does not
+    shrink as rows go, so measured again after a delete the store still looked
+    too big, and the limit went on to delete every day it held.
+    """
+    from database import historify_db as hdb
+
+    owned, total = _rows_held()
+    if not total:
+        return 0, 0.0
+    row = os.path.getsize(hdb.get_db_path()) / total
+    return int(megabytes * 1e6 / row), owned * row / 1e6
 
 
 def prune(today: date | None = None) -> dict:
@@ -354,15 +365,17 @@ def prune(today: date | None = None) -> dict:
         out["expired_rows"] = _delete_owned_days(cutoff=today - timedelta(days=keep))
         _forget_empty_days(today - timedelta(days=keep))
         cap = _int_env("OPTIONS_STORE_MAX_MB", 5000, 50, 500000)
+        allowed, out["mb"] = _rows_allowed(cap)
+        owned = before = _rows_held()[0]
         for _ in range(400):  # one oldest day at a time, bounded
-            mb = _store_mb()
-            out["mb"] = round(mb, 1)
-            if mb <= cap:
+            if owned <= allowed:
                 break
             removed = _delete_owned_days(oldest=1)
             out["size_rows"] += removed
+            owned -= removed
             if not removed:
                 break
+        out["mb"] = round(out["mb"] * owned / before, 1) if before else 0.0
         logger.info(f"options store: limits applied {out}")
     except Exception:
         logger.exception("options store: applying its limits failed")

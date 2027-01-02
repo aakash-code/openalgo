@@ -479,3 +479,27 @@ def test_bad_delta_targets_refused_and_old_kept(short, hedge, monkeypatch, tmp_p
         svc.set_delta_targets(short, hedge)
     t = svc.delta_targets()
     assert (t["short"], t["hedge"]) == (0.55, 0.20)
+
+
+def test_a_long_held_under_another_product_is_not_the_hedge():
+    """The exit would sell it with the short's product: a new short, and the long still held."""
+    other = [{**r, "product": "MIS"} if int(r["quantity"]) > 0 else r for r in BOOK]
+    assert svc.pair_positions(BOOK, "NIFTY")
+    assert svc.pair_positions(other, "NIFTY") == []
+
+
+@pytest.mark.parametrize(
+    ("qty", "lot", "freeze", "refused"),
+    [
+        (65, 65, 1800, False),
+        (100, 65, 1800, True),
+        (1885, 65, 1800, True),
+        (51 * 65, 65, None, True),
+    ],
+)
+def test_a_flip_that_could_not_open_closes_nothing(qty, lot, freeze, refused):
+    if not refused:
+        svc._refuse_unopenable(qty, lot, freeze)
+        return
+    with pytest.raises(svc.DeltaSpreadError, match="Nothing was closed"):
+        svc._refuse_unopenable(qty, lot, freeze)

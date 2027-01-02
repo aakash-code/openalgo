@@ -403,6 +403,23 @@ def test_readings_come_back_from_disk_with_utc_times(tmp_path, monkeypatch):
     assert later.readings("BANKNIFTY", DAY).empty
 
 
+def test_the_later_expiries_days_past_the_limit_are_dropped(tmp_path, monkeypatch):
+    """The other lakes of the collector dropped theirs; this one grew for good."""
+    for name in later.UNDERLYINGS:
+        monkeypatch.setitem(later.LAKES, name, mc_lake(tmp_path / name))
+        for day in ("2026-12-23", "2026-12-24", "2026-12-25"):
+            folder = tmp_path / name / f"date={day}"
+            folder.mkdir(parents=True)
+            (folder / "day.parquet").write_bytes(b"")
+    monkeypatch.setattr(later, "_boards", {})
+    monkeypatch.setenv("MINUTE_CANDLES_KEEP_DAYS", "2")
+    kept_before = {n: later.LAKES[n].days_kept() for n in later.UNDERLYINGS}
+    assert all(len(d) == 3 for d in kept_before.values())
+    later.finish_later_expiries()
+    for name in later.UNDERLYINGS:
+        assert later.LAKES[name].days_kept() == [date(2026, 12, 24), date(2026, 12, 25)]
+
+
 # ---- the address
 
 

@@ -65,22 +65,6 @@ _cancelled_jobs: set[str] = set()
 # OpenAlgo Symbol Generator (ported from ExpiryTrack)
 # =============================================================================
 
-_SYMBOL_MAPPING: dict[str, str] = {
-    "NIFTY 50": "NIFTY",
-    "NIFTY BANK": "BANKNIFTY",
-    "NIFTY FINANCIAL SERVICES": "FINNIFTY",
-    "NIFTY NEXT 50": "NIFTYNXT50",
-    "NIFTY MIDCAP SELECT": "MIDCPNIFTY",
-    "NIFTY MID SELECT": "MIDCPNIFTY",
-    "SENSEX": "SENSEX",
-    "BANKEX": "BANKEX",
-    "SENSEX50": "SENSEX50",
-    "Nifty 50": "NIFTY",
-    "Nifty Bank": "BANKNIFTY",
-    "Bank Nifty": "BANKNIFTY",
-}
-
-
 def _format_expiry_date(expiry_date: str) -> str:
     """Convert YYYY-MM-DD expiry date to DDMMMYY format (e.g., 28MAR24)."""
     try:
@@ -90,36 +74,30 @@ def _format_expiry_date(expiry_date: str) -> str:
         return expiry_date
 
 
-def _extract_base_symbol(trading_symbol: str) -> str:
-    """Extract base underlying symbol from an Upstox trading symbol string."""
-    pattern = r"(\d{2}[A-Z]{3}\d{2,4}|\d{5,}CE|\d{5,}PE|FUT$)"
-    base = re.sub(pattern, "", trading_symbol).strip()
-    for upstox_sym, oa_sym in _SYMBOL_MAPPING.items():
-        if upstox_sym.upper() in base.upper() or base.upper() in upstox_sym.upper():
-            return oa_sym
-    return re.sub(r"[\s\-_]", "", base).upper()
-
-
-def _generate_future_symbol(trading_symbol: str, expiry_date: str) -> str:
-    """Generate OpenAlgo future symbol: e.g., BANKNIFTY28MAR24FUT."""
-    base = _extract_base_symbol(trading_symbol)
-    date_str = _format_expiry_date(expiry_date)
-    return f"{base}{date_str}FUT"
+def _generate_future_symbol(underlying: str, expiry_date: str) -> str:
+    """The future's OpenAlgo symbol, BANKNIFTY28MAR24FUT, from the OpenAlgo underlying."""
+    return f"{underlying.upper()}{_format_expiry_date(expiry_date)}FUT"
 
 
 def _generate_option_symbol(
-    trading_symbol: str, expiry_date: str, strike_price: float, option_type: str
+    underlying: str, expiry_date: str, strike_price: float, option_type: str
 ) -> str:
-    """Generate OpenAlgo option symbol: e.g., NIFTY28MAR2420800CE."""
-    base = _extract_base_symbol(trading_symbol)
-    date_str = _format_expiry_date(expiry_date)
-    strike_str = (
-        str(int(strike_price)) if strike_price == int(strike_price) else str(strike_price)
-    )
-    option_type = option_type.upper()
-    if option_type not in ("CE", "PE"):
-        option_type = "CE" if "CE" in trading_symbol.upper() else "PE"
-    return f"{base}{date_str}{strike_str}{option_type}"
+    """The option's OpenAlgo symbol, NIFTY28MAR2420800CE, from the OpenAlgo underlying.
+
+    The underlying is used as it is: its name was once worked out again from the
+    broker's wording, which stored SENSEX50 as SENSEX and BAJAJ-AUTO as BAJAJAUTO.
+    """
+    strike = int(strike_price) if strike_price == int(strike_price) else strike_price
+    return f"{underlying.upper()}{_format_expiry_date(expiry_date)}{strike}{option_type.upper()}"
+
+
+_PLACEHOLDER = re.compile(r"^(.+)-(?:WEEK|MONTH)\d+-")
+
+
+def _placeholder_underlying(placeholder: str) -> str:
+    """The underlying in a Dhan placeholder name; the underlying may hold a hyphen itself."""
+    found = _PLACEHOLDER.match(placeholder)
+    return found.group(1) if found else placeholder.split("-")[0]
 
 
 def _candles_to_df(candles: list[list]) -> pd.DataFrame:
@@ -405,7 +383,7 @@ def _dhan_download_one(
     exchange = contract["exchange"]
     anchor_expiry = str(contract["expiry_date"])[:10]
     option_type = contract["contract_type"]  # CE / PE
-    underlying = placeholder.split("-")[0]
+    underlying = _placeholder_underlying(placeholder)
 
     params = dhan_expired.decode_contract_key(expired_key)
     if params is None:
@@ -787,13 +765,14 @@ def fetch_expiries(
                 422,
             )
 
+        weekly = _weekly_expiries(expiries)
         rows = [
             {
                 "upstox_key": upstox_key,
                 "openalgo_symbol": underlying,
                 "exchange": exchange,
                 "expiry_date": e,
-                "is_weekly": _is_weekly_expiry(e),
+                "is_weekly": e in weekly,
             }
             for e in expiries
         ]
@@ -1444,13 +1423,20 @@ def get_stats() -> tuple[bool, dict[str, Any], int]:
 # =============================================================================
 
 
-def _is_weekly_expiry(expiry_date: str) -> bool:
-    """Heuristic: weekly expiries are typically on Thursdays (weekday 3)."""
-    try:
-        dt = datetime.strptime(expiry_date, "%Y-%m-%d")
-        return dt.weekday() == 3  # Thursday
-    except Exception:
-        return False
+def _weekly_expiries(expiries: list[str]) -> set[str]:
+    """The expiries (YYYY-MM-DD) that are not the last one listed of their month.
+
+    Not told by the weekday, which the exchanges have moved: NIFTY's went from
+    Thursday to Tuesday in September 2025. In the newest month the last one listed
+    may still be followed by another, so it is a monthly one only from the 24th on.
+    """
+    last: dict[str, str] = {}
+    for day in expiries:
+        last[day[:7]] = max(last.get(day[:7], ""), day)
+    newest = max(last, default="")
+    if newest and int(last[newest][8:10]) < 24:
+        last.pop(newest)
+    return set(expiries) - set(last.values())
 
 
 def _infer_option_type(contract: dict[str, Any]) -> str:

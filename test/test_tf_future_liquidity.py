@@ -176,3 +176,21 @@ def test_turnover_is_rupees_not_raw_volume():
     and prices; rupees traded is."""
     _, _, cr = compute_liquidity(100.0, 100.1, 100.0, 1_000_000)
     assert cr == 10.0  # 1e6 * 100 / 1e7
+
+
+def test_a_future_still_trades_on_its_expiry_day(monkeypatch):
+    """From midnight of that day the list moved on to next month's contract."""
+    from datetime import date
+
+    class Rows:
+        def filter(self, *_):
+            return self
+
+        def all(self):
+            return [("PNB29DEC26FUT", "29-DEC-26"), ("PNB25JAN27FUT", "25-JAN-27")]
+
+    monkeypatch.setattr(svc.db_session, "query", lambda *_: Rows(), raising=False)
+    monkeypatch.setattr(svc, "today_ist", lambda: date(2026, 12, 29))
+    assert svc._load_current_month_futures() == {"PNB": "PNB29DEC26FUT"}
+    monkeypatch.setattr(svc, "today_ist", lambda: date(2026, 12, 30))
+    assert svc._load_current_month_futures() == {"PNB": "PNB25JAN27FUT"}

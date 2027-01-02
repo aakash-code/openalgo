@@ -58,12 +58,30 @@ interface Reply<T> {
   data?: T
 }
 
-async function call<T>(body: Record<string, unknown>): Promise<T> {
-  const res = await webClient.post<Reply<T>>('/simulator/api', body)
-  if (res.data.status !== 'success' || res.data.data === undefined) {
-    throw new Error(res.data.message || 'The simulator could not answer.')
+const NO_ANSWER =
+  'The simulator could not be reached. Check that OpenAlgo is running, then try again.'
+
+/**
+ * Posts to the simulator. Every refusal it sends carries a sentence written for
+ * the trader, with an error status: read from there, or the page showed the
+ * request library's own "status code 404" instead of what to do.
+ */
+async function ask<T>(body: Record<string, unknown>): Promise<Reply<T>> {
+  let reply: Reply<T>
+  try {
+    reply = (await webClient.post<Reply<T>>('/simulator/api', body)).data
+  } catch (error) {
+    const refused = (error as { response?: { data?: Partial<Reply<T>> } }).response?.data
+    throw new Error(refused?.message || NO_ANSWER)
   }
-  return res.data.data
+  if (reply.status !== 'success') throw new Error(reply.message || NO_ANSWER)
+  return reply
+}
+
+async function call<T>(body: Record<string, unknown>): Promise<T> {
+  const { data } = await ask<T>(body)
+  if (data === undefined) throw new Error(NO_ANSWER)
+  return data
 }
 
 export const simulatorApi = {
@@ -78,7 +96,6 @@ export const simulatorApi = {
     call<{ id: string; name: string }>({ action: 'save', ...body }),
   load: <L>(id: string) => call<SavedSession<L>>({ action: 'load', id }),
   remove: async (id: string) => {
-    const res = await webClient.post<Reply<unknown>>('/simulator/api', { action: 'delete', id })
-    if (res.data.status !== 'success') throw new Error(res.data.message || 'Not deleted.')
+    await ask<unknown>({ action: 'delete', id })
   },
 }

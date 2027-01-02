@@ -311,3 +311,9 @@ def test_a_caller_that_waited_on_a_failed_download_does_not_repeat_it(monkeypatc
     assert bhav.previous_session_oi("NFO", session=date(2026, 12, 9)) is None
     assert bhav.previous_session_oi("NFO", session=date(2026, 12, 9)) is None
     assert downloads == [date(2026, 12, 9)]
+
+
+def test_a_share_whose_name_holds_digits_is_read_whole():
+    """360ONE was read as 3, so its open interest was asked of the broker leg by leg."""
+    assert bhav.underlying_of("360ONE29DEC261100CE") == "360ONE"
+    assert bhav.underlying_of("NIFTYNXT5026JAN2770000CE") == "NIFTYNXT50"

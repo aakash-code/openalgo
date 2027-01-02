@@ -152,7 +152,7 @@ def read_later_expiries() -> None:
 
 @releases_scoped_sessions
 def finish_later_expiries() -> None:
-    """After the close: write the last minutes and join the day's file."""
+    """After the close: write the last minutes, join the day's file, drop what is too old."""
     for name in UNDERLYINGS:
         try:
             with _lock:
@@ -162,6 +162,7 @@ def finish_later_expiries() -> None:
             today = datetime.now(IST).date()
             for day in [*LAKES[name].unfinished_days(today), today]:
                 LAKES[name].finish_day(day)
+            LAKES[name].prune(minutes.keep_days())
         except Exception:
             logger.exception(f"later expiries: {name}'s day could not be finished")
 

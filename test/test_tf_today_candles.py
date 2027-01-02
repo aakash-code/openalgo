@@ -23,6 +23,7 @@ ROWS = [
 @pytest.fixture
 def broker(monkeypatch):
     shared._answers.clear()
+    monkeypatch.setattr(shared.share_minutes, "_boards", {})
     calls: dict[str, Any] = {"asked": [], "ok": True}
 
     def history(**asked):

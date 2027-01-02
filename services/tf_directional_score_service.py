@@ -16,8 +16,8 @@ Same rate-limit shape as tf_cpr_service.py/tf_first_candle_service.py
 (computing this inline on every poll would mean one broker history call per
 symbol per request), but unlike those two -- which are static once-per-day
 values -- "steadiness since open" changes as the day's price path grows, so
-entries go stale after REFRESH_INTERVAL_SEC and are recomputed rather than
-cached for the whole day. attach_directional_score() serves whatever is
+an entry is worked out again when a newer five-minute candle has closed,
+and not at all once the session is over. attach_directional_score() serves whatever is
 cached so far -- a symbol not yet computed (including "market hasn't opened
 yet" / fewer than 2 candles so far) gets directional_score=None, never
 treated as "choppy."
@@ -26,23 +26,25 @@ treated as "choppy."
 from __future__ import annotations
 
 import threading
-import time
-from datetime import UTC, date, datetime
+from datetime import UTC, datetime
 
 from cachetools import TTLCache
 
+from services.tf_session import newest_close, now_ist, today_ist
+from services.tf_symbol_alias import tradable_symbol
 from services.tf_today_candles import today_candles
 from utils.logging import get_logger
+from utils.thread_safe_cache import LockedTTLCache
 
 logger = get_logger(__name__)
 
-REFRESH_INTERVAL_SEC = 300  # recompute at most once every 5 minutes per symbol
-
-# symbol -> (date_str, computed_at_monotonic, score, direction, reversals)
+# symbol -> (date_str, candle_closed_at, score, direction, reversals)
 # Bounded: see services/tf_momentum_setup_service.py's _cache comment -- same
 # reasoning, same sibling-service pattern.
 _cache: TTLCache = TTLCache(maxsize=2000, ttl=86400)
 _pending: set[str] = set()
+# Shares that gave no answer, left alone for a while: the panel asks every 30 seconds.
+_failed: LockedTTLCache = LockedTTLCache(maxsize=2000, ttl=300)
 _lock = threading.Lock()
 
 
@@ -88,9 +90,9 @@ def _compute_directional_score(
     """Returns (score, direction, reversals) for today's price path since the
     open, or None if it can't be computed yet (market not open, fewer than 2
     candles so far, or the fetch failed)."""
-    today_str = date.today().strftime("%Y-%m-%d")
+    today_str = today_ist().isoformat()
     try:
-        rows = today_candles(symbol, exchange, auth_token, broker)
+        rows = today_candles(tradable_symbol(symbol), exchange, auth_token, broker)
     except Exception as e:
         logger.debug(f"tf_directional_score_service: history fetch failed for {symbol}: {e}")
         return None
@@ -112,14 +114,18 @@ def _compute_directional_score(
 
 
 def _background_fill(symbols: list[str], exchange: str, auth_token: str, broker: str) -> None:
-    today_str = date.today().strftime("%Y-%m-%d")
+    today_str = today_ist().isoformat()
     try:
         for symbol in symbols:
+            # Read before the candles are, so a candle closing meanwhile is not missed.
+            closed = newest_close(now_ist())
             result = _compute_directional_score(symbol, exchange, auth_token, broker)
             with _lock:
                 if result is not None:
                     score, direction, reversals = result
-                    _cache[symbol] = (today_str, time.monotonic(), score, direction, reversals)
+                    _cache[symbol] = (today_str, closed or 0.0, score, direction, reversals)
+                else:
+                    _failed[symbol] = True
                 _pending.discard(symbol)
     except Exception as e:
         logger.warning(f"tf_directional_score_service: background fill error: {e}")
@@ -132,18 +138,20 @@ def ensure_directional_score_cache(
     symbols: list[str], auth_token: str, broker: str, exchange: str = "NSE"
 ) -> None:
     """Non-blocking. Kicks a background thread to (re)fill symbols missing
-    today's score or whose cached score is older than REFRESH_INTERVAL_SEC.
+    today's score or whose score is from before the newest finished candle.
     Safe to call on every /tfmarketpulse poll — symbols already fresh or
     already in flight are skipped."""
-    today_str = date.today().strftime("%Y-%m-%d")
-    now = time.monotonic()
+    today_str = today_ist().isoformat()
+    closed = newest_close(now_ist())
+    if closed is None:
+        return
     with _lock:
         todo = []
         for s in symbols:
-            if s in _pending:
+            if s in _pending or s in _failed:
                 continue
             cached = _cache.get(s)
-            if cached is None or cached[0] != today_str or now - cached[1] > REFRESH_INTERVAL_SEC:
+            if cached is None or cached[0] != today_str or cached[1] < closed:
                 todo.append(s)
         _pending.update(todo)
     if todo:
@@ -158,7 +166,7 @@ def ensure_directional_score_cache(
 def attach_directional_score(items: list[dict]) -> list[dict]:
     """Adds 'directional_score', 'directional_direction' and
     'directional_reversals' to each item in place, from cache."""
-    today_str = date.today().strftime("%Y-%m-%d")
+    today_str = today_ist().isoformat()
     with _lock:
         for item in items:
             cached = _cache.get(item.get("symbol", ""))

@@ -57,6 +57,13 @@ export function useSimulator() {
     }
   }, [])
 
+  const [attempt, setAttempt] = useState(0)
+  const retry = useCallback(() => {
+    setError(null)
+    setAttempt((n) => n + 1)
+  }, [])
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a retry asks again
   useEffect(() => {
     let live = true
     simulatorApi
@@ -70,7 +77,7 @@ export function useSimulator() {
     return () => {
       live = false
     }
-  }, [loadDay])
+  }, [loadDay, attempt])
 
   const changeDate = useCallback(
     (d: string) => {
@@ -326,6 +333,7 @@ export function useSimulator() {
     margin,
     quoteOf,
     changeDate,
+    retry,
     trade,
     exit,
     exitAll,

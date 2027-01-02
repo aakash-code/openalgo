@@ -39,6 +39,7 @@ import duckdb
 import pytz
 
 from services import delta_spread_service as live
+from services.oi_flow_analysis import expiry_close
 from utils.keyed_locks import KeyedLocks, LockBusy
 from utils.logging import get_logger
 from utils.thread_safe_cache import LockedTTLCache
@@ -225,8 +226,14 @@ def parity_forward(quotes: list[Quote]) -> float | None:
 
 
 def years_between(at: datetime, expiry: date) -> float:
-    """Calendar years from a moment to the expiry close, never zero."""
-    close = datetime.combine(expiry, EXPIRY_CLOSE)
+    """Calendar years from a moment to the index expiry close of that day, never zero.
+
+    The close has moved (15:40 from August to early December 2026), and one that is ten
+    minutes off shows in the last hours' delta.
+    """
+    close = expiry_close(f"{expiry:%d%b%y}", "NFO")
+    if close is None:
+        raise ValueError(f"no close is known for the expiry {expiry}")
     return max((close - at).total_seconds() / (365.0 * 86400), 1e-4)
 
 

@@ -447,15 +447,17 @@ def heal(symbol: str, exchange: str, candles: pd.DataFrame | None, asked: dateti
     board.heal(symbol, candles, board.minute_of(asked) - 2)
 
 
-def session_candles(symbol: str, exchange: str, day: date) -> tuple[bool, pd.DataFrame | None]:
-    """(known, candles) of one contract on one day.
+def session_candles(
+    symbol: str, exchange: str, day: date, at: datetime | None = None
+) -> tuple[bool, pd.DataFrame | None]:
+    """(known, candles) of one contract on one day, today's as of `at` (now when omitted).
 
     known False: not collected whole, ask the broker. known True with None: it
     was followed all day and never traded.
     """
     if exchange.upper() != EXCHANGE:
         return False, None
-    now = datetime.now(IST)
+    now = at or datetime.now(IST)
     if day == now.date():
         board = _board
         if board is not None and board.day == day:

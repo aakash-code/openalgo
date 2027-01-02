@@ -17,12 +17,12 @@ what this signal actually is:
   state machine (which has no day-boundary concept at all, only bar order)
   carries that arming across midnight for free.
 - Staleness here is candle-close-aligned, not a wall-clock TTL: a symbol is
-  only re-fetched once its next 5-minute boundary has actually passed
-  (last_bar_ts + CANDLE_INTERVAL_SEC + GRACE_SEC), not N seconds since it was
-  last written. Doing this on a blind TTL would either recompute ~191
-  symbols against the shared ~3 req/sec history rate limit far more often
-  than a new candle can even exist, or lag behind by whatever the TTL is
-  regardless of whether a fresh candle actually closed.
+  worked out once for each finished five-minute candle of the session
+  (services/tf_session.newest_close), and once before the open from the days
+  before. It was judged by the age of its own last candle, so after the close,
+  and for a contract that had not just traded, every refresh asked again.
+- Only finished candles count. A trigger on a candle still forming could be
+  gone by its close, and was counted in the day's signals all the same.
 
 attach_momentum_setup() serves whatever is cached so far -- a symbol not yet
 computed gets momentum_signal=None, never a fabricated "no signal".
@@ -51,16 +51,18 @@ Two more things this module does beyond a bare "did the last bar trigger":
 from __future__ import annotations
 
 import threading
-import time
-from datetime import date, datetime, timedelta
+from datetime import datetime, timedelta
 from datetime import time as dtime
 
 from cachetools import TTLCache
 
-from services.history_service import get_history
 from services.tf_future_liquidity_service import future_for
 from services.tf_momentum_setup_math import IST, momentum_setup_signals
+from services.tf_session import newest_close, now_ist, today_ist
+from services.tf_symbol_alias import tradable_symbol
+from services.tf_today_candles import finished_candles
 from utils.logging import get_logger
+from utils.thread_safe_cache import LockedTTLCache
 
 logger = get_logger(__name__)
 
@@ -69,10 +71,8 @@ HISTORY_LOOKBACK_DAYS = 5  # enough trailing days that MACD/Stochastic/Supertren
 # 9-period EMA finite first -- both short against a ~75-bar trading day) has
 # settled before today, while always including all of yesterday.
 MIN_BARS = 20  # fewer than this and the state machine hasn't said anything yet
-CANDLE_INTERVAL_SEC = 300  # 5m bars
-GRACE_SEC = 15  # broker candle-close lag before a fresh bar is reliably available
 
-# symbol -> (date_str, last_bar_ts, signal, signal_price, signal_bar_iso, signal_count)
+# symbol -> (date_str, candle_closed_at, signal, signal_price, signal_bar_iso, signal_count)
 # Bounded: the boost list rotates through a different slice of the NSE F&O
 # universe every day, and a plain dict here would hold one entry per symbol
 # ever seen for as long as the process runs. maxsize comfortably exceeds that
@@ -80,6 +80,8 @@ GRACE_SEC = 15  # broker candle-close lag before a fresh bar is reliably availab
 # gated on date_str) but still guarantees eventual cleanup.
 _cache: TTLCache = TTLCache(maxsize=2000, ttl=86400)
 _pending: set[str] = set()
+# Shares that gave no answer, left alone for a while: the panel asks every 30 seconds.
+_failed: LockedTTLCache = LockedTTLCache(maxsize=2000, ttl=300)
 _lock = threading.Lock()
 
 _signals_today: set[str] = set()
@@ -148,43 +150,27 @@ def _latest_signal_in_window(
 
 def _compute_momentum_setup(
     symbol: str, exchange: str, auth_token: str, broker: str
-) -> tuple[float, str | None, float | None, str | None, int] | None:
-    """Returns (last_bar_ts, signal, signal_price, signal_bar_iso,
-    signal_count), or None if it can't be computed (fetch failed, or too
-    little history yet). last_bar_ts is always the latest fetched bar's own
-    time, regardless of the signal -- ensure_momentum_setup_cache's
-    candle-close staleness check depends on that, not on when a signal fired.
+) -> tuple[str | None, float | None, str | None, int] | None:
+    """Returns (signal, signal_price, signal_bar_iso, signal_count), or None if it
+    can't be computed (fetch failed, or too little history yet).
 
     Scans the current-month future's history instead of the equity's when
     one is listed for this symbol (services.tf_future_liquidity_service.
     future_for) -- options trade off the future, so that is the series a
     trader actually cares about the setup on."""
     fut_symbol = future_for(symbol)
-    fetch_symbol = fut_symbol or symbol
+    fetch_symbol = fut_symbol or tradable_symbol(symbol)
     fetch_exchange = "NFO" if fut_symbol else exchange
 
-    end = date.today()
-    start = end - timedelta(days=HISTORY_LOOKBACK_DAYS)
     try:
-        success, data, _status = get_history(
-            symbol=fetch_symbol,
-            exchange=fetch_exchange,
-            interval="5m",
-            start_date=start.isoformat(),
-            end_date=end.isoformat(),
-            auth_token=auth_token,
-            broker=broker,
-            source="api",
-            # A cache fill on its own thread: chart loads go first.
-            background=True,
+        rows = finished_candles(
+            fetch_symbol, fetch_exchange, HISTORY_LOOKBACK_DAYS, auth_token, broker, now_ist()
         )
-    except Exception as e:
-        logger.debug(f"tf_momentum_setup_service: history fetch failed for {fetch_symbol}: {e}")
+    except Exception:
+        logger.exception(f"TradeFinder momentum setup: no candles of {fetch_symbol}")
         return None
-    if not success:
+    if rows is None:
         return None
-
-    rows = data.get("data") or []
     if len(rows) < MIN_BARS:
         return None
 
@@ -205,18 +191,14 @@ def _compute_momentum_setup(
     bars.sort(key=lambda b: b["time"])
 
     out = momentum_setup_signals(bars)
-    last_bar_ts = bars[-1]["time"]
-    signal, signal_price, signal_bar_iso, signal_count = _latest_signal_in_window(
-        bars, out, _window_start_index(bars)
-    )
-    return last_bar_ts, signal, signal_price, signal_bar_iso, signal_count
+    return _latest_signal_in_window(bars, out, _window_start_index(bars))
 
 
 def _note_signal_today(symbol: str) -> None:
     """Call only while holding _lock. Rolls the distinct-signal set over at
     the first call after the IST date has changed."""
     global _signals_today_date
-    today_str = date.today().isoformat()
+    today_str = today_ist().isoformat()
     if _signals_today_date != today_str:
         _signals_today.clear()
         _signals_today_date = today_str
@@ -224,16 +206,18 @@ def _note_signal_today(symbol: str) -> None:
 
 
 def _background_fill(symbols: list[str], exchange: str, auth_token: str, broker: str) -> None:
-    today_str = date.today().isoformat()
+    today_str = today_ist().isoformat()
     try:
         for symbol in symbols:
+            # Read before the candles are, so a candle closing meanwhile is not missed.
+            closed = newest_close(now_ist())
             result = _compute_momentum_setup(symbol, exchange, auth_token, broker)
             with _lock:
                 if result is not None:
-                    last_bar_ts, signal, signal_price, signal_bar_iso, signal_count = result
+                    signal, signal_price, signal_bar_iso, signal_count = result
                     _cache[symbol] = (
                         today_str,
-                        last_bar_ts,
+                        closed or 0.0,
                         signal,
                         signal_price,
                         signal_bar_iso,
@@ -241,6 +225,8 @@ def _background_fill(symbols: list[str], exchange: str, auth_token: str, broker:
                     )
                     if signal is not None:
                         _note_signal_today(symbol)
+                else:
+                    _failed[symbol] = True
                 _pending.discard(symbol)
     except Exception as e:
         logger.warning(f"tf_momentum_setup_service: background fill error: {e}")
@@ -249,13 +235,11 @@ def _background_fill(symbols: list[str], exchange: str, auth_token: str, broker:
                 _pending.discard(symbol)
 
 
-def _is_due(cached: tuple | None, now: float) -> bool:
-    """A symbol is due for recomputation once its next 5-minute candle close
-    has actually passed (plus GRACE_SEC), not on a blind wall-clock TTL."""
-    if cached is None:
+def _is_due(cached: tuple | None, today_str: str, closed: float | None) -> bool:
+    """Whether a finished candle, or a new day, has come since a symbol was worked out."""
+    if cached is None or cached[0] != today_str:
         return True
-    _, last_bar_ts, *_ = cached
-    return now >= last_bar_ts + CANDLE_INTERVAL_SEC + GRACE_SEC
+    return closed is not None and cached[1] < closed
 
 
 def ensure_momentum_setup_cache(
@@ -265,9 +249,14 @@ def ensure_momentum_setup_cache(
     cached signal is missing or whose next 5m candle close has passed. Safe
     to call on every /tfmarketpulse poll -- symbols already current or
     already in flight are skipped."""
-    now = time.time()
+    today_str = today_ist().isoformat()
+    closed = newest_close(now_ist())
     with _lock:
-        todo = [s for s in symbols if s not in _pending and _is_due(_cache.get(s), now)]
+        todo = [
+            s
+            for s in symbols
+            if s not in _pending and s not in _failed and _is_due(_cache.get(s), today_str, closed)
+        ]
         _pending.update(todo)
     if todo:
         threading.Thread(
@@ -304,7 +293,7 @@ def momentum_signals_today() -> int:
     today so far, for the panel header. Same-session convenience -- the
     durable per-signal record lives in tf_boost_snapshots."""
     with _lock:
-        if _signals_today_date != date.today().isoformat():
+        if _signals_today_date != today_ist().isoformat():
             return 0
         return len(_signals_today)
 
@@ -312,13 +301,10 @@ def momentum_signals_today() -> int:
 def _demo() -> None:
     """Self-check for the pure/no-I/O parts -- staleness gating and the
     distinct-signal-per-day dedup. No broker call."""
-    now = time.time()
-
-    assert _is_due(None, now) is True
-    fresh = ("2026-09-23", now - 60, "buy", 100.0, "x", 1)
-    assert _is_due(fresh, now) is False
-    stale = ("2026-09-23", now - (CANDLE_INTERVAL_SEC + GRACE_SEC + 1), "buy", 100.0, "x", 1)
-    assert _is_due(stale, now) is True
+    assert _is_due(None, "2026-09-23", None) is True
+    worked_out = ("2026-09-23", 1000.0, "buy", 100.0, "x", 1)
+    assert _is_due(worked_out, "2026-09-23", 1000.0) is False
+    assert _is_due(worked_out, "2026-09-23", 1300.0) is True
 
     global _signals_today_date
     _signals_today.clear()

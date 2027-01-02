@@ -20,12 +20,15 @@ first_candle_range_pct=None, never treated as "not shocked".
 from __future__ import annotations
 
 import threading
-from datetime import UTC, date, datetime
+from datetime import UTC, datetime
 
 from cachetools import TTLCache
 
+from services.tf_session import newest_close, now_ist, today_ist
+from services.tf_symbol_alias import tradable_symbol
 from services.tf_today_candles import today_candles
 from utils.logging import get_logger
+from utils.thread_safe_cache import LockedTTLCache
 
 logger = get_logger(__name__)
 
@@ -33,6 +36,8 @@ logger = get_logger(__name__)
 # services/tf_momentum_setup_service.py's _cache comment for the reasoning.
 _cache: TTLCache = TTLCache(maxsize=2000, ttl=86400)
 _pending: set[str] = set()
+# Shares that gave no answer, left alone for a while: the panel asks every 30 seconds.
+_failed: LockedTTLCache = LockedTTLCache(maxsize=2000, ttl=300)
 _lock = threading.Lock()
 
 
@@ -54,9 +59,9 @@ def _compute_first_candle_range_pct(
     """Returns the day's first 5m candle's range as a % of its open
     ((high - low) / open * 100), or None if it can't be computed yet
     (market not open, candle not closed, or the fetch failed)."""
-    today_str = date.today().strftime("%Y-%m-%d")
+    today_str = today_ist().isoformat()
     try:
-        rows = today_candles(symbol, exchange, auth_token, broker)
+        rows = today_candles(tradable_symbol(symbol), exchange, auth_token, broker)
     except Exception as e:
         logger.debug(f"tf_first_candle_service: history fetch failed for {symbol}: {e}")
         return None
@@ -79,13 +84,15 @@ def _compute_first_candle_range_pct(
 
 
 def _background_fill(symbols: list[str], exchange: str, auth_token: str, broker: str) -> None:
-    today_str = date.today().strftime("%Y-%m-%d")
+    today_str = today_ist().isoformat()
     try:
         for symbol in symbols:
             pct = _compute_first_candle_range_pct(symbol, exchange, auth_token, broker)
             with _lock:
                 if pct is not None:
                     _cache[symbol] = (today_str, pct)
+                else:
+                    _failed[symbol] = True
                 _pending.discard(symbol)
     except Exception as e:
         logger.warning(f"tf_first_candle_service: background fill error: {e}")
@@ -99,16 +106,19 @@ def ensure_first_candle_cache(
 ) -> None:
     """Non-blocking. Kicks a background thread to fill in symbols missing
     today's first-candle range. Safe to call on every /tfmarketpulse poll —
-    symbols already cached today or already in flight are skipped. Symbols
-    queried before the first candle has closed (09:20) fail silently and are
-    NOT cached, so they're retried on the next poll instead of getting stuck
-    with a stale None for the rest of the day."""
-    today_str = date.today().strftime("%Y-%m-%d")
+    symbols already cached today or already in flight are skipped. Nothing is
+    read before the first candle has closed: its range so far would be kept as
+    the whole candle's for the rest of the day."""
+    if newest_close(now_ist()) is None:
+        return
+    today_str = today_ist().isoformat()
     with _lock:
         todo = [
             s
             for s in symbols
-            if s not in _pending and (s not in _cache or _cache[s][0] != today_str)
+            if s not in _pending
+            and s not in _failed
+            and (s not in _cache or _cache[s][0] != today_str)
         ]
         _pending.update(todo)
     if todo:
@@ -122,7 +132,7 @@ def ensure_first_candle_cache(
 
 def attach_first_candle(items: list[dict]) -> list[dict]:
     """Adds 'first_candle_range_pct' to each item in place, from cache."""
-    today_str = date.today().strftime("%Y-%m-%d")
+    today_str = today_ist().isoformat()
     with _lock:
         for item in items:
             cached = _cache.get(item.get("symbol", ""))
