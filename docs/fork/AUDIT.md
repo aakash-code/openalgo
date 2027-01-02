@@ -29,7 +29,7 @@ last section lists those checks.
 | Option Levels, Confluence Levels, OI Profile on chart | Exchange files, live book | Partly read |
 | OI Change | Exchange files, `oi_expiries`, `oi_flow.duckdb` | Read; symbol names fixed |
 | ATM Straddle VWAP | The chart's own candles | Fixed: past expiries |
-| RSI Divergence | The chart's own candles | To do |
+| RSI Divergence | The chart's own candles | Read |
 | Synthetic futures, indicator Timeframe, second candles | Stored and broker candles | Server side read; page code to do |
 | OI Flow recorder, live book, tick capture | Broker quotes and feed | Partly read |
 | Minute collector, stock OI, later expiries | Bulk one-minute candles | Fixed: old days dropped |
@@ -93,8 +93,19 @@ Download those expiries again.
 - The nightly fill marks a contract's day as the store's own even when the trader
   had already downloaded that day, so the store's limits can later delete it.
 - The Simulator's 75-lot start date for NIFTY needs the NSE circular.
+- RSI Divergence counts a candle that touches both the target and the stop as a
+  target hit, as the Pine study it came from does. Which came first is unknown, so
+  its results can read better than they were.
 - The signal summary and the TradeFinder recorder end at 15:30, while stock
   options trade to 15:45.
+
+## Checks run on this work
+
+The fork's tests, the frontend's tests and the gthread suite pass, except ten
+deployment tests that start the eventlet web server: they fail the same way without
+these changes, on a machine where that server does not start. The five pages were
+opened in a browser with made-up prices, in light and dark, at desktop and phone
+width. Analyzer colours and the `/trading` panels were not.
 
 ## To check on the live server
 
