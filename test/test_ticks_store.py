@@ -102,6 +102,8 @@ def test_resample_to_1m_bars(lake):
     assert first["low"] == pytest.approx(100.0)
     # Cumulative volume delta across the 60 ticks of the minute = 59*5 = 295.
     assert int(first["volume"]) == 295
+    # The next minute's first tick added 5 too, against the minute before it.
+    assert int(bars.iloc[1]["volume"]) == 300
     # OI is the last value in the bucket.
     assert int(first["oi"]) == 50059
 
@@ -324,3 +326,25 @@ def test_a_day_the_app_was_down_for_is_packed_by_the_next_run(lake):
     _four_parts(lake)
     TickCapture.__new__(TickCapture)._run_compaction()
     assert lake.data_stats()["files"] == 1
+
+
+def test_one_second_bars_carry_the_volume_of_a_single_tick(lake):
+    base = int(datetime(2026, 11, 18, 4, 0, tzinfo=UTC).timestamp() * 1000)
+    _write_minute(lake, "NIFTY18NOV2524000CE", base, 4)
+    bars = lake.get_ohlcv("NIFTY18NOV2524000CE", "NFO", "1s")
+    assert [int(v) for v in bars["volume"]] == [0, 5, 5, 5]
+
+
+def test_yesterdays_volume_repeated_before_the_open_hides_nothing(lake):
+    """Until a contract trades, the feed sends the last session's volume again."""
+    opening = int(datetime(2026, 11, 18, 4, 0, tzinfo=UTC).timestamp() * 1000)
+    ticks = [(opening - 86_400_000, 900_000), (opening, 50), (opening + 1000, 80)]
+    rows = [
+        lake.row_from_tick("X", "NFO", "NIFTY", _tick(at, 100.0, vol, 1), date(2026, 11, 18))
+        for at, vol in ticks
+    ]
+    lake.write_batch(rows)
+    bars = lake.get_ohlcv("X", "NFO", "1m", opening // 1000, opening // 1000 + 60)
+    assert [int(v) for v in bars["volume"]] == [30]
+    whole = lake.get_ohlcv("X", "NFO", "1m")
+    assert [int(v) for v in whole["volume"]] == [0, 30]

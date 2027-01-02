@@ -5,14 +5,8 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { showToast } from '@/utils/toast'
-import { ownerLockApi } from './api'
+import { ownerLockApi, ownerLockError } from './api'
 import { useOwnerLock } from './useOwnerLock'
-
-function errorText(err: unknown): string {
-  const r = (err as { response?: { status?: number; data?: { message?: string } } })?.response
-  if (r?.status === 429) return 'Too many tries. Wait 15 minutes and try again.'
-  return r?.data?.message || 'Could not save. Try again.'
-}
 
 export default function OwnerLockSettings({ embedded = false }: { embedded?: boolean } = {}) {
   const { data, refresh } = useOwnerLock()
@@ -45,7 +39,7 @@ export default function OwnerLockSettings({ embedded = false }: { embedded?: boo
       reset()
       await refresh()
     } catch (err) {
-      showToast.error(errorText(err))
+      showToast.error(ownerLockError(err, 'Could not save. Try again.'))
     } finally {
       setBusy(false)
     }
@@ -59,7 +53,7 @@ export default function OwnerLockSettings({ embedded = false }: { embedded?: boo
       reset()
       await refresh()
     } catch (err) {
-      showToast.error(errorText(err))
+      showToast.error(ownerLockError(err, 'Could not save. Try again.'))
     } finally {
       setBusy(false)
     }

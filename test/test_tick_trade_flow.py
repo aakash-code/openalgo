@@ -182,5 +182,26 @@ def test_incremental_read_matches_a_full_read(lake):
     assert len(full[SYM]) == 10
 
 
+def test_a_trade_after_a_quiet_spell_counts_in_a_later_read(lake):
+    """Its volume is compared with the contract's last tick, ten minutes before."""
+    _write([_tick(T0, 100.0, 1000, bid=99.5, ask=100.0)])
+    other = [
+        ticks_store.row_from_tick(
+            "NIFTY24NOV2625600PE",
+            "NFO",
+            "NIFTY",
+            {"ltp": 50.0, "volume": 100 + i, "timestamp": _ms(T0 + timedelta(minutes=i))},
+            T0.date(),
+        )
+        for i in range(10)
+    ]
+    _write(other)
+    tick_trade_flow.minute_trades("NIFTY", T0.date())
+    late = T0 + timedelta(minutes=10)
+    _write([_tick(late + timedelta(seconds=5), 100.0, 1300)])
+    got = tick_trade_flow.minute_trades("NIFTY", T0.date())
+    assert got[SYM][late] == (300, 0, 0)
+
+
 def test_no_ticks_for_the_day_is_none(lake):
     assert tick_trade_flow.minute_trades("NIFTY", date(2026, 1, 1)) is None

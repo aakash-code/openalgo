@@ -42,6 +42,7 @@ import time
 from datetime import date, datetime, timedelta
 
 from services import broker_allowance
+from services.feed_answers import accepted_keys
 from utils import broker_call_stats
 from utils.keyed_locks import KeyedLocks
 from utils.logging import get_logger
@@ -209,6 +210,11 @@ class LiveOptionBook:
         self._ticks: dict[str, dict] = {}
         # Swapped whole, so the callback's membership test needs no lock.
         self._wanted: frozenset[str] = frozenset()
+        # What the feed accepted. A wanted key that is not here is sent again at
+        # the next refresh: until then each read of it costs a broker call.
+        # Replaced whole on every change, as _wanted is.
+        self._taken: frozenset[str] = frozenset()
+        self._refused: frozenset[str] = frozenset()
         # key -> {"underlying", "quote_exchange", "kind", "strike", "side", "expiry", "lotsize"}
         self._info: dict[str, dict] = {}
         # underlying -> strikes a tool asked to keep live (Smart OI's window)
@@ -288,6 +294,7 @@ class LiveOptionBook:
             except Exception:
                 pass
         wanted, self._wanted = self._wanted, frozenset()
+        self._taken = frozenset()
         self._unsubscribe(list(wanted))
         with self._ws_lock:
             ws, self._ws = self._ws, None
@@ -371,6 +378,7 @@ class LiveOptionBook:
 
     def _on_auth(self, data: dict) -> None:
         if isinstance(data, dict) and data.get("status") == "success":
+            self._taken = frozenset()  # a new connection holds no subscription yet
             self._subscribe(list(self._wanted))
 
     def _client(self):
@@ -409,9 +417,20 @@ class LiveOptionBook:
         if client is None:
             return
         try:
-            client.subscribe(self._pairs(keys), mode=MODE)
+            answer = client.subscribe(self._pairs(keys), mode=MODE)
         except Exception:
             logger.exception(f"live option book: subscribing {len(keys)} instruments failed")
+            return
+        accepted = accepted_keys(answer, keys)
+        self._taken |= accepted
+        refused = frozenset(keys) - accepted
+        if refused and not refused <= self._refused:
+            # The feed refuses while it has no broker login; the next refresh asks again.
+            logger.warning(
+                f"live option book: the feed took {len(accepted)} of {len(keys)} instruments; "
+                "the rest are sent again next minute"
+            )
+        self._refused = refused
 
     def _unsubscribe(self, keys: list[str]) -> None:
         if not keys or self._ws is None:
@@ -482,6 +501,7 @@ class LiveOptionBook:
             opt_exch = options_exchange(quote_exchange)
             expiry = nearest_expiry(underlying, quote_exchange, api_key, today)
             if not expiry:
+                plan.append(self._window_held(underlying, info))
                 continue
             base: list[str] = []
             if quote_exchange == "MCX":
@@ -511,10 +531,14 @@ class LiveOptionBook:
             if price is None and price_key:
                 got = self.quotes([price_key], caller="oi_book_window")
                 price = (got.get(price_key) or {}).get("ltp")
+            if not price:
+                _, _, options = self._window_held(underlying, info)
+                plan.append((underlying, base, options))
+                continue
             strikes = sorted({v[0] for v in legs.values()})
-            near = window_by_index(strikes, price, book_strikes()) if price and strikes else []
+            near = window_by_index(strikes, price, book_strikes())
             wanted = set(near) | set(self._pinned.get(underlying, ()))
-            by_strike = sorted(wanted, key=lambda k: abs(k - price) if price else 0)
+            by_strike = sorted(wanted, key=lambda k: abs(k - price))
             order = {k: n for n, k in enumerate(by_strike)}
             opts = sorted(
                 (_key(sym, opt_exch) for sym, (k, _, _) in legs.items() if k in wanted),
@@ -534,14 +558,29 @@ class LiveOptionBook:
             plan.append((underlying, base, opts))
         keys = trim_to_budget(plan, max_symbols())
         wanted = frozenset(keys)
-        add = [k for k in keys if k not in self._wanted]
+        add = [k for k in keys if k not in self._taken]
         drop = [k for k in self._wanted if k not in wanted]
         self._info = {k: info[k] for k in keys}
         self._wanted = wanted
+        self._taken &= wanted
         self._subscribe(add)
         self._unsubscribe(drop)
         for k in drop:
             self._ticks.pop(k, None)
+
+    def _window_held(
+        self, underlying: str, info: dict[str, dict]
+    ) -> tuple[str, list[str], list[str]]:
+        """The underlying's plan as it stands, for a minute its expiry or price is not known.
+
+        Dropped instead, all its contracts were unsubscribed and taken again a
+        minute later, and every tool asked the broker for them meanwhile.
+        """
+        held = {k: m for k, m in self._info.items() if m["underlying"] == underlying}
+        for key, meta in held.items():
+            info.setdefault(key, meta)
+        options = [k for k, m in held.items() if m["kind"] == "option"]
+        return underlying, [k for k in held if k not in options], options
 
     def _price(self, key: str) -> float | None:
         row = self._ticks.get(key)

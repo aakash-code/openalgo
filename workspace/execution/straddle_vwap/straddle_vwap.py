@@ -183,6 +183,10 @@ def _adopt(client, expiry):
         if (qty < 0 and str(row.get("exchange")).upper() == EXCHANGE
                 and str(row.get("product")).upper() == PRODUCT and sym.startswith(f"{UNDERLYING}{expiry}")):
             shorts[sym] = (abs(qty), float(row.get("average_price") or 0))
+    for sym in shorts:
+        if sym[:-2] + ("PE" if sym.endswith("CE") else "CE") not in shorts:
+            log.error("A short %s is open at the broker without its other leg. This strategy "
+                      "does not manage a single leg: check it in your position book.", sym)
     for sym, (qty, px) in shorts.items():
         if sym.endswith("CE"):
             pe = sym[:-2] + "PE"
@@ -193,29 +197,65 @@ def _adopt(client, expiry):
     return None
 
 
+def _sell_leg(client, name, sym, qty, why_):
+    """Sell one leg. The fill, or None when the broker does not show it held.
+
+    An order that was not confirmed in time may still have filled, so the
+    broker's position decides, never the missing answer."""
+    fill = smart_order(client, name, sym, EXCHANGE, PRODUCT, "SELL", qty, -qty, why_)
+    if fill.status == "complete":
+        return fill
+    if fill.status in ("unconfirmed", "matched"):
+        held_now, average = broker_position(client, name, sym, EXCHANGE, PRODUCT)
+        if held_now == -qty:
+            return Fill("complete", average, fill.order_id)
+    if fill.status == "unconfirmed" and fill.order_id:
+        # Still working at the broker: it must not fill after the other leg is undone.
+        reply = client.cancelorder(order_id=fill.order_id, strategy=name)
+        if not ok(reply):
+            log.error("Order %s could not be cancelled: %s", fill.order_id, why(reply))
+    return None
+
+
+def _clear_leg(client, name, sym, why_):
+    """Buy back one leg. True only when the broker shows nothing held in it."""
+    flatten(client, name, sym, EXCHANGE, PRODUCT, why_, held_side="SELL")
+    left, _ = broker_position(client, name, sym, EXCHANGE, PRODUCT)
+    return left == 0
+
+
 def _sell_straddle(client, name, ce, pe, qty):
-    """Sell both legs. If the second fails, the first is bought back. Fill prices or None."""
-    a = smart_order(client, name, ce, EXCHANGE, PRODUCT, "SELL", qty, -qty, "Straddle call sell")
-    if a.status not in ("complete", "matched"):
-        log.error("The call sell did not fill, so nothing is held.")
-        flatten(client, name, ce, EXCHANGE, PRODUCT, "Call cancel", held_side="SELL")
-        return None
-    b = smart_order(client, name, pe, EXCHANGE, PRODUCT, "SELL", qty, -qty, "Straddle put sell")
-    if b.status not in ("complete", "matched"):
+    """Sell both legs, or end with neither.
+
+    Returns (fill prices or None, legs that may still be open). A leg that could
+    not be bought back is a naked short, so the caller keeps closing it."""
+    a = _sell_leg(client, name, ce, qty, "Straddle call sell")
+    if a is None:
+        log.error("The call sell did not fill, so no straddle is held.")
+        undo = [ce]
+    else:
+        b = _sell_leg(client, name, pe, qty, "Straddle put sell")
+        if b is not None:
+            return (a.price, b.price), []
         log.error("The put sell did not fill, so the call is being bought back.")
-        flatten(client, name, ce, EXCHANGE, PRODUCT, "Call buy-back", held_side="SELL")
-        return None
-    return a.price, b.price
+        undo = [ce, pe]
+    return None, [sym for sym in undo if not _clear_leg(client, name, sym, "Leg buy-back")]
 
 
-def _buy_back(client, name, ce, pe, why_):
+def _buy_back(client, name, ce, pe, why_, bought):
+    """Buy back both legs. `bought` keeps the legs already closed, so a retry
+    sends only the other one and the first fill price is not lost."""
     log.info("Buying back the straddle (%s): %s and %s.", why_, ce, pe)
-    a = flatten(client, name, ce, EXCHANGE, PRODUCT, "Call buy-back", held_side="SELL")
-    b = flatten(client, name, pe, EXCHANGE, PRODUCT, "Put buy-back", held_side="SELL")
-    if a.status not in ("complete", "matched") or b.status not in ("complete", "matched"):
-        log.error("A buy-back did not fill. Will try again next candle.")
+    for sym, label in ((ce, "Call buy-back"), (pe, "Put buy-back")):
+        if sym in bought:
+            continue
+        fill = flatten(client, name, sym, EXCHANGE, PRODUCT, label, held_side="SELL")
+        if fill.status in ("complete", "matched"):
+            bought[sym] = fill.price
+    if ce not in bought or pe not in bought:
+        log.error("A buy-back did not fill, so part of the straddle is still open.")
         return None
-    return a.price, b.price
+    return bought[ce], bought[pe]
 
 
 def run_live():
@@ -237,6 +277,9 @@ def run_live():
         rule.state = 1
     trades, realized = 0, 0.0
     halted = False
+    exit_why = None  # set when a close was decided; kept until both legs are bought back
+    bought = {}  # legs of the held straddle already bought back, with their prices
+    stray = []  # legs of a failed entry that may still be open
     limits = None
     if MAX_LOSS_PER_DAY is not None or MAX_PROFIT_PER_DAY is not None:
         limits = risk.AggregateRisk(combined_stoploss=MAX_LOSS_PER_DAY, combined_target=MAX_PROFIT_PER_DAY)
@@ -250,6 +293,12 @@ def run_live():
         close_minute = _minutes(bar_close)
         if close_minute <= 9 * 60 + 15:
             continue
+
+        if stray:
+            stray = [sym for sym in stray if not _clear_leg(client, name, sym, "Leg buy-back")]
+            if stray:
+                log.error("Still open from a failed entry: %s. Trying again next candle, and no new "
+                          "trade until it is closed.", ", ".join(stray))
 
         spot = _spot(client)
         strike = held[0] if held else (atm_strike(spot) if spot else None)
@@ -274,7 +323,7 @@ def run_live():
 
         def close(why_, ce=ce, pe=pe, ce_px=ce_px, pe_px=pe_px, open_pnl=open_pnl):
             nonlocal realized, held
-            fills = _buy_back(client, name, ce, pe, why_)
+            fills = _buy_back(client, name, ce, pe, why_, bought)
             if fills is None:
                 return False
             exit_px = (fills[0] or ce_px or 0) + (fills[1] or pe_px or 0)
@@ -282,6 +331,7 @@ def run_live():
             realized += pnl
             log.info("Straddle closed (%s) at %.2f: P&L %.0f. Realized today %.0f.", why_, exit_px, pnl, realized)
             held = None
+            bought.clear()
             return True
 
         if limits is not None and not halted:
@@ -289,18 +339,24 @@ def run_live():
             if decision.breached:
                 halted = True
                 log.warning("The day's loss or profit limit was reached. No more trades today.")
-                if held and close("day limit"):
-                    rule.state = 2
+                if held:
+                    exit_why = "day limit"
 
         action = rule.step(close_minute, straddle, vwap)
-        if action in ("EXIT", "SQUARE_OFF") and held:
-            if not close("square-off" if action == "SQUARE_OFF" else f"above VWAP {EXIT_MINUTES} minutes"):
-                rule.state = 1  # still held: keep trying
+        if action in ("EXIT", "SQUARE_OFF") and held and exit_why is None:
+            exit_why = "square-off" if action == "SQUARE_OFF" else f"above VWAP {EXIT_MINUTES} minutes"
+        if held and exit_why:
+            if close(exit_why):
+                exit_why = None
+                rule.state = 2 if halted or close_minute >= rule.square_off else 0
+            else:
+                log.error("Trying the buy-back again next candle.")
+                rule.state = 1
         elif action == "ENTER":
-            if halted or trades >= MAX_TRADES_PER_DAY:
+            if halted or stray or trades >= MAX_TRADES_PER_DAY:
                 rule.state = 0
             else:
-                fills = _sell_straddle(client, name, ce, pe, qty)
+                fills, stray = _sell_straddle(client, name, ce, pe, qty)
                 if fills is None:
                     rule.state = 0
                 else:
@@ -308,13 +364,17 @@ def run_live():
                     entry = (fills[0] or ce_px) + (fills[1] or pe_px)
                     held = (strike, qty, entry)
                     log.info("Sold the %s straddle at %.2f (VWAP %.2f), trade %d today.", strike, entry, vwap, trades)
-        if rule.state == 2 and not held:
+        if rule.state == 2 and not held and not stray:
             log.info("Square-off time. Done for the day.")
             break
 
-    if held and CLOSE_ON_STOP:
+    # A close already decided is finished: one leg may be bought back and the other not.
+    if held and (CLOSE_ON_STOP or exit_why):
         ce, pe = _symbols(expiry, held[0])
-        _buy_back(client, name, ce, pe, "strategy stopped")
+        _buy_back(client, name, ce, pe, "strategy stopped", bought)
+    if stray:
+        log.error("Stopped with %s possibly still open from a failed entry. Check your position "
+                  "book and close it by hand.", ", ".join(stray))
 
 
 # =============================================================================

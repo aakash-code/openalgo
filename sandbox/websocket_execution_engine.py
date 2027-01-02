@@ -166,7 +166,7 @@ class WebSocketExecutionEngine:
         self._position_refs: set[tuple[str, str]] = set()
 
         # Users whose last feed subscription was refused or skipped. The health
-        # monitor sends every symbol they still hold again until one is taken;
+        # monitor sends every symbol they still hold again until all are taken;
         # until then their orders fill only through the polling fallback and
         # their positions are valued with a broker quote call each time.
         # Guarded by self._lock.
@@ -812,10 +812,15 @@ class WebSocketExecutionEngine:
                         f"(status {status_code}); trying again every {RESUBSCRIBE_SECONDS}s"
                     )
             else:
+                sent = {f"{exchange}:{symbol}" for symbol, exchange in symbols}
                 with self._lock:
-                    was_refused = user_id in self._refused_users
-                    self._refused_users.discard(user_id)
-                if was_refused:
+                    # A new order's own symbol taken by the feed says nothing of
+                    # the ones refused before it: those stay to be sent again.
+                    held = self._user_symbol_refcounts.get(user_id) or {}
+                    taken = user_id in self._refused_users and sent.issuperset(held)
+                    if taken:
+                        self._refused_users.discard(user_id)
+                if taken:
                     logger.info(f"Sandbox engine: feed subscription for user {user_id} taken")
         except Exception as e:
             if self._mark_refused(user_id):

@@ -542,3 +542,60 @@ def test_a_contract_the_broker_does_not_know_is_left_out_of_the_chain(chain_book
         ["ce", "pe", "strike"],
         ["ce", "strike"],
     ]
+
+
+def test_contracts_the_feed_refused_are_sent_again_until_taken(book, monkeypatch):
+    """Started before the broker login, every subscription is refused."""
+    recorder = "services.oi_flow_recorder_service"
+    monkeypatch.setattr("database.auth_db.get_first_available_api_key", lambda: "k")
+    monkeypatch.setattr(f"{recorder}.configured_underlyings", lambda: [("NIFTY", "NSE_INDEX")])
+    monkeypatch.setattr(f"{recorder}.nearest_expiry", lambda *_: "01DEC26")
+    monkeypatch.setattr("services.option_symbol_service.near_month_futures", lambda *_, **__: [])
+    monkeypatch.setattr(book, "contracts", lambda *_: {"NIFTY01DEC2625900CE": (25900.0, "CE", 65)})
+    book._wanted = frozenset()
+    book._ticks = {"NSE_INDEX:NIFTY": {"ltp": 25900.0}}
+    answers = [{"status": "error", "message": "no broker login"}]
+    sent = []
+
+    class Feed:
+        def subscribe(self, symbols, mode):
+            sent.append(sorted(s["symbol"] for s in symbols))
+            return answers.pop(0) if answers else {"status": "success"}
+
+    monkeypatch.setattr(book, "_client", Feed)
+    for _ in range(3):
+        book._refresh()
+    everything = ["NIFTY", "NIFTY01DEC2625900CE"]
+    assert sent == [everything, everything]
+    book._on_auth({"status": "success"})
+    assert sent[2:] == [everything]
+
+
+def test_a_minute_without_an_expiry_keeps_the_window(book, monkeypatch):
+    recorder = "services.oi_flow_recorder_service"
+    monkeypatch.setattr("database.auth_db.get_first_available_api_key", lambda: "k")
+    monkeypatch.setattr(f"{recorder}.configured_underlyings", lambda: [("NIFTY", "NSE_INDEX")])
+    monkeypatch.setattr(f"{recorder}.nearest_expiry", lambda *_: None)
+    for meta in book._info.values():
+        meta["underlying"] = "NIFTY"
+    held, book._taken = book._wanted, book._wanted
+    dropped = []
+    monkeypatch.setattr(book, "_unsubscribe", dropped.extend)
+    book._refresh()
+    assert book._wanted == held
+    assert dropped == []
+
+
+def test_a_first_minute_without_a_price_still_asks_for_the_index(book, rest, monkeypatch):
+    """The price the window needs comes from the feed this asks for."""
+    recorder = "services.oi_flow_recorder_service"
+    monkeypatch.setattr(f"{recorder}.configured_underlyings", lambda: [("NIFTY", "NSE_INDEX")])
+    monkeypatch.setattr(f"{recorder}.nearest_expiry", lambda *_: "01DEC26")
+    monkeypatch.setattr("services.option_symbol_service.near_month_futures", lambda *_, **__: [])
+    monkeypatch.setattr(book, "contracts", lambda *_: {})
+    monkeypatch.setattr(book, "quotes", lambda *_, **__: lob.Quotes())
+    book._wanted, book._info = frozenset(), {}
+    sent = []
+    monkeypatch.setattr(book, "_subscribe", sent.extend)
+    book._refresh()
+    assert sent == ["NSE_INDEX:NIFTY"]

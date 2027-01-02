@@ -17,7 +17,7 @@ import re
 import threading
 import uuid
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from typing import Any
 
 import pandas as pd
@@ -1428,14 +1428,17 @@ def _weekly_expiries(expiries: list[str]) -> set[str]:
 
     Not told by the weekday, which the exchanges have moved: NIFTY's went from
     Thursday to Tuesday in September 2025. In the newest month the last one listed
-    may still be followed by another, so it is a monthly one only from the 24th on.
+    may still be followed by another, so it is a monthly one only when the same
+    weekday does not come again that month (23-Feb-2027 is February's last Tuesday).
     """
     last: dict[str, str] = {}
     for day in expiries:
         last[day[:7]] = max(last.get(day[:7], ""), day)
     newest = max(last, default="")
-    if newest and int(last[newest][8:10]) < 24:
-        last.pop(newest)
+    if newest:
+        week_on = date.fromisoformat(last[newest]) + timedelta(days=7)
+        if f"{week_on:%Y-%m}" == newest:
+            last.pop(newest)
     return set(expiries) - set(last.values())
 
 

@@ -18,27 +18,30 @@ last section lists those checks.
 
 | Feature | Its data comes from | Status |
 |---|---|---|
-| Writer Flow page and its three indicators | `oi_flow.duckdb` | Partly read |
-| Vega Analysis page, Vega window, Vega Difference | StockMojo, or stored and broker candles | Partly read; symbol names fixed |
+| Writer Flow page and its indicators | `oi_flow.duckdb` | Fixed: old symbol's data, MCX units and hours |
+| Vega Analysis page, Vega window, Vega Difference | StockMojo, or stored and broker candles | Fixed: refused contracts, symbol names |
 | Premium Decay page | StockMojo, or stored and broker candles | Read; screens checked |
 | Smart OI page and indicator | StockMojo, or `oi_flow.duckdb` | Read; phone layout fixed |
-| Option Simulator | Stored option days | Fixed: reasons and retry |
+| Option Simulator | Stored option days | Fixed: reasons and retry, use on a phone |
 | Delta Spreads panel, live and past days | Option chain, positions, Historify | Fixed |
 | TradeFinder panel, Boost Strikes, M Score | TradeFinder lists, the share pool | Fixed |
-| Market Read | `oi_flow.duckdb` | Partly read |
-| Option Levels, Confluence Levels, OI Profile on chart | Exchange files, live book | Partly read |
+| Market Read | `oi_flow.duckdb` | Read |
+| Option Levels, Confluence Levels, OI Profile on chart | Exchange files, live book | Fixed: repeated loads |
 | OI Change | Exchange files, `oi_expiries`, `oi_flow.duckdb` | Read; symbol names fixed |
 | ATM Straddle VWAP | The chart's own candles | Fixed: past expiries |
 | RSI Divergence | The chart's own candles | Read |
-| Synthetic futures, indicator Timeframe, second candles | Stored and broker candles | Server side read; page code to do |
-| OI Flow recorder, live book, tick capture | Broker quotes and feed | Partly read |
+| Synthetic futures, indicator Timeframe, second candles | Stored and broker candles | Server side fixed: tick volume; page code not read |
+| OI Flow recorder, live book, tick capture | Broker quotes and feed | Fixed: refused contracts |
 | Minute collector, stock OI, later expiries | Bulk one-minute candles | Fixed: old days dropped |
-| Options store, evening save | Broker history | Fixed: size limit |
+| Options store, evening save | Broker history | Fixed: size limit, whose day it is |
 | Expired F&O downloads | Upstox and Dhan expired data | Fixed: names, weekly mark |
 | Signals, signal summary | The platform's own orders | Read |
 | NSE events | NSE | Fixed: half answers |
-| Sandbox margins | Broker margin, underlying quote | Fixed: index price; rest partly read |
-| Owner Lock, feed repair, StockMojo services, straddle strategy | Various | To do |
+| Sandbox margins | Broker margin, underlying quote | Fixed: index price, feed resubscribe |
+| Owner Lock | Its own table | Fixed: too many tries |
+| Feed repair | The broker feed | Fixed: repeated rebuilds |
+| StockMojo services | StockMojo | Read |
+| Straddle VWAP strategy | Orders and quotes over the API | Fixed: single legs left open |
 
 ## Where each store lives
 
@@ -83,6 +86,23 @@ minute and the second the exchange's finished candles, so both stay.
 | 17 | NIFTY's and SENSEX's later-expiry files were never pruned | They grew for good | `test_oi_change.py` |
 | 18 | The Simulator showed "status code 404" in place of the server's reason, with no retry | The trader could not tell what to do | `simulator.test.ts` |
 | 19 | On a phone, Smart OI's legends covered half of its lower charts | Unreadable | seen in a browser |
+| 20 | The straddle strategy forgot a leg whose partner was not sold, or whose buy-back failed | A single short leg left open with nothing watching it | `test_straddle_vwap_strategy.py` |
+| 21 | When most of the feed was stale it was rebuilt every three minutes, for good | Every symbol dropped and taken again each time | `test_ws_stale_feed_recovery.py` |
+| 22 | The option book and tick capture counted a contract the feed refused as taken | It had no live price all day, and the book asked the broker for it instead | `test_live_option_book.py`, `test_tick_capture_subscriptions.py` |
+| 23 | One minute without an expiry, price or option chain dropped an underlying's whole window | A minute of every contract lost, and broker calls in its place | the same two files |
+| 24 | Tick capture kept the API key it started with | Nothing captured after a new key, until a restart | `test_tick_capture_subscriptions.py` |
+| 25 | A bar made from ticks left out the volume of its first tick | Second candles of a quiet contract showed no volume | `test_ticks_store.py` |
+| 26 | A trade after a quiet spell was missed by a later read of the ticks | Traded side of that minute wrong | `test_tick_trade_flow.py` |
+| 27 | Vega Analysis kept a past day although the broker had refused some contracts | That day drawn without them for good | `test_vega_basis.py` |
+| 28 | One stock with odd data stopped the evening's vega run | Every stock after it stayed without the day | `test_vega_history.py` |
+| 29 | The Sandbox took a user as subscribed once any new symbol was taken | Symbols refused before it had no live fills | `test_sandbox_feed_resubscribe.py` |
+| 30 | The nightly fill claimed a day the trader had downloaded | The store's limits could delete the trader's own candles | `test_options_store.py` |
+| 31 | Writer Flow indicators kept the old symbol's strikes after the chart moved | Another underlying's levels on the chart until the answer came | `writer_flow_live.test.mjs` |
+| 32 | Confluence Levels asked for the same past days again while they were loading | Repeated requests to our own server | `confluence_levels.test.mjs` |
+| 33 | The Writer Flow page used NSE's hours, lakh and 50-point strikes for every market | MCX not refreshed after 15:31, its moves almost colourless, "0.00L" under the pointer | `test_writer_flow_api.py`, `writerFlowUnits.test.ts` |
+| 34 | One failed refresh replaced the Writer Flow page with an error | The day vanished from the screen | seen in the code |
+| 35 | The Simulator's buy and sell buttons showed only under a mouse pointer, and its settings ran off a phone's screen | No trade could be placed from the chain on a phone | seen in a browser |
+| 36 | Too many wrong Owner Lock tries were answered with a web page | The screen could not say to wait | `test_owner_lock.py`, `api.test.ts` |
 
 Contracts already stored under a wrong name (row 11) are not renamed by the fix.
 Download those expiries again.
@@ -90,8 +110,10 @@ Download those expiries again.
 ## Left open
 
 - `db/ticks` and `db/tf_boost_snapshots.duckdb` keep every day and have no limit.
-- The nightly fill marks a contract's day as the store's own even when the trader
-  had already downloaded that day, so the store's limits can later delete it.
+- Days the nightly fill claimed before row 30 was fixed stay marked as the store's.
+- The straddle strategy's day P&L and trade count start again when it restarts.
+- A server that runs an uploaded copy of the straddle strategy needs the file
+  uploaded again: an update of OpenAlgo does not replace it.
 - The Simulator's 75-lot start date for NIFTY needs the NSE circular.
 - RSI Divergence counts a candle that touches both the target and the stop as a
   target hit, as the Pine study it came from does. Which came first is unknown, so
@@ -103,9 +125,11 @@ Download those expiries again.
 
 The fork's tests, the frontend's tests and the gthread suite pass, except ten
 deployment tests that start the eventlet web server: they fail the same way without
-these changes, on a machine where that server does not start. The five pages were
-opened in a browser with made-up prices, in light and dark, at desktop and phone
-width. Analyzer colours and the `/trading` panels were not.
+these changes, on a machine where that server does not start. The new tests were run
+on the old code and fail there. The five pages were opened in a browser with made-up
+prices, in light and dark, at desktop and phone width, and Vega Analysis, Writer Flow
+and the Simulator in Analyzer colours too. The `/trading` panels were not opened, and
+the eval suites were not run.
 
 ## To check on the live server
 
@@ -113,5 +137,7 @@ width. Analyzer colours and the `/trading` panels were not.
 2. 09:20 to 09:25: first-candle and direction badges fill within a minute or two.
 3. During the day: "Broker calls by our option tools" shows fewer history calls.
 4. After 15:45 with the TradeFinder panel open: no new history calls.
-5. Before the next nightly trim: the size of `db/historify.duckdb` against
+5. "the rest are sent again next minute" in the log stops within a few minutes of
+   the broker login.
+6. Before the next nightly trim: the size of `db/historify.duckdb` against
    `OPTIONS_STORE_MAX_MB`, and how many days the options store still holds.

@@ -6,6 +6,8 @@ export interface WriterFlowSession {
   expiry: string
   minutes: number
   last_sample: string
+  /** Its market is open now. */
+  live: boolean
 }
 
 export interface WriterFlowSessionsResponse {

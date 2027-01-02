@@ -21,3 +21,13 @@ export const ownerLockApi = {
     remove?: boolean
   }) => (await webClient.post('/owner-lock/passcode', body)).data,
 }
+
+/**
+ * The server's own sentence for a refused request. It names how long passcode
+ * entry is paused, which grows to hours, so it is never replaced by a fixed one.
+ */
+export function ownerLockError(err: unknown, fallback: string): string {
+  const response = (err as { response?: { data?: { message?: unknown } } })?.response
+  const message = response?.data?.message
+  return typeof message === 'string' && message ? message : fallback
+}

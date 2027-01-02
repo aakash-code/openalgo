@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { oiScale } from './writerFlowUnits'
+import { heatMax, oiScale, strikeTick } from './writerFlowUnits'
 
 describe('the unit Writer Flow shows open interest in', () => {
   it('shows NSE and BSE quantity in lakh, never as contracts', () => {
@@ -18,5 +18,25 @@ describe('the unit Writer Flow shows open interest in', () => {
 
   it('reads an older OpenAlgo that does not say as quantity', () => {
     expect(oiScale(undefined)).toEqual(oiScale('quantity'))
+  })
+})
+
+describe('the heatmap colour scale', () => {
+  it('reads MCX moves in lots, which scaled as lakh drew no colour', () => {
+    expect(heatMax([null, 12, -40, 30], 'lots')).toBe(40)
+  })
+
+  it('keeps a quiet NSE day pale', () => {
+    expect(heatMax([100, -200, null], 'quantity')).toBe(5e4)
+    expect(heatMax([], 'quantity')).toBe(5e4)
+  })
+})
+
+describe('the strike axis', () => {
+  it('follows the gap between the strikes, not NIFTY for every underlying', () => {
+    expect(strikeTick([240, 242.5, 245])).toBe(2.5)
+    expect(strikeTick([80000, 80100, 80200])).toBe(100)
+    expect(strikeTick(Array.from({ length: 21 }, (_, i) => 24000 + i * 50))).toBe(100)
+    expect(strikeTick([24000])).toBeUndefined()
   })
 })

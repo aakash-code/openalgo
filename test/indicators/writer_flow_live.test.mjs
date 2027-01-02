@@ -151,3 +151,32 @@ test('a closed chart stops listening, and an older OpenAlgo still polls', async 
   assert.equal(old.asked.length, 2, 'without server events the 60 s poll still runs')
   old.stop()
 })
+
+test("another symbol's totals go as soon as the chart moves", async () => {
+  const h = harness('NIFTY27OCT26FUT')
+  const held = [{ epoch: 1, ce_change: 1, pe_change: 2 }]
+  globalThis.fetch = async (url) =>
+    url.includes('underlying=NIFTY&')
+      ? { json: async () => ({ status: 'success', totals: held }) }
+      : new Promise(() => {}) // the next symbol has not answered yet
+  h.stop()
+  indicator.forgetFlowAnswers()
+  const descriptors = []
+  indicator.default({ registerIndicator: (d) => descriptors.push(d), nulls: (a) => a })
+  const chart = { symbol: 'NIFTY27OCT26FUT' }
+  const store = {}
+  const stop = descriptors.find((d) => d.id === 'writer-flow-totals').attach({
+    settings: () => ({}),
+    symbol: () => chart.symbol,
+    dataContext: () => ({ symbol: chart.symbol, exchange: 'NFO' }),
+    store,
+    requestRecompute() {},
+  })
+  await settle()
+  await settle()
+  assert.equal(store.writerFlowTotals, held)
+  chart.symbol = 'SBIN27OCT26FUT'
+  await advance(1_000)
+  assert.equal(store.writerFlowTotals, null)
+  stop()
+})

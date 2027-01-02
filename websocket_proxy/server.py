@@ -158,6 +158,9 @@ class WebSocketProxy:
         # Reuses _stale_recover_seconds as the sustain window before acting, so
         # a brief blip doesn't trigger a rebuild.
         self._majority_stale_since: dict[str, float] = {}
+        # user_id -> (rebuilds in this run, epoch of the last) for the
+        # majority-stale check alone. See _majority_rebuild_wait.
+        self._majority_rebuilds: dict[str, tuple[int, float]] = {}
         # Only instruments whose exchange is in session are judged: after the
         # NSE close the NSE contracts are silent by design.
         self._session_gate = SessionGate()
@@ -558,12 +561,15 @@ class WebSocketProxy:
 
         self._last_cleanup_time = current_time
         initial_count = len(self.last_message_time)
+        # The majority-stale check reads these times, and a missing one counts
+        # as silent: a contract that ticked 70 seconds ago must keep its entry.
+        max_age = max(self._throttle_entry_max_age, self._symbol_stale_seconds)
 
         # Find and remove stale entries
         stale_keys = [
             key
             for key, timestamp in self.last_message_time.items()
-            if current_time - timestamp > self._throttle_entry_max_age
+            if current_time - timestamp > max_age
         ]
 
         for key in stale_keys:
@@ -652,7 +658,10 @@ class WebSocketProxy:
                 if frac is not None and frac >= self._symbol_stale_fraction:
                     since = self._majority_stale_since.setdefault(user_id, current_time)
                     sustained_for = current_time - since
-                    if sustained_for >= self._stale_recover_seconds:
+                    if (
+                        sustained_for >= self._stale_recover_seconds
+                        and self._majority_rebuild_wait(user_id, current_time) <= 0
+                    ):
                         state = self._recover_state.get(
                             user_id, {"attempts": 0, "next_allowed": 0.0}
                         )
@@ -670,6 +679,7 @@ class WebSocketProxy:
                             self._recover_stale_adapter(
                                 user_id, broker, sustained_for, state, current_time
                             )
+                            self._note_majority_rebuild(user_id, current_time)
                             self._majority_stale_since.pop(user_id, None)
                             continue
                 else:
@@ -748,6 +758,50 @@ class WebSocketProxy:
             ):
                 broker = self.user_broker_mapping.get(user_id, "unknown")
                 self._recover_stale_adapter(user_id, broker, -1.0, state, current_time)
+
+    #: Wait after the first majority-stale rebuild before another, doubled each time.
+    MAJORITY_WAIT_SECONDS = 300
+    MAJORITY_WAIT_MAX_SECONDS = 3600
+
+    def _majority_rebuild_wait(self, user_id: str, current_time: float) -> float:
+        """Seconds before the majority-stale check may rebuild this feed again.
+
+        The ordinary backoff is cleared by the first tick, and a rebuilt feed
+        always delivers one: the broker sends a snapshot of every contract. So
+        a watchlist of mostly untraded contracts (far strikes, evening MCX
+        options) looked dead again three minutes later and was rebuilt all
+        session. A rebuild that did not make the contracts tick is not repeated
+        at the same pace.
+        """
+        count, last = self._majority_rebuilds.get(user_id, (0, 0.0))
+        if count == 0:
+            return 0.0
+        wait = min(self.MAJORITY_WAIT_SECONDS * 2 ** (count - 1), self.MAJORITY_WAIT_MAX_SECONDS)
+        return last + wait - current_time
+
+    def _note_majority_rebuild(self, user_id: str, current_time: float) -> None:
+        """Count a majority-stale rebuild; one long after the last starts a new run."""
+        count, _last = self._majority_rebuilds.get(user_id, (0, 0.0))
+        # Negative once the wait has passed: still stale soon after means the
+        # last rebuild changed nothing.
+        overdue = -self._majority_rebuild_wait(user_id, current_time)
+        fresh_run = count == 0 or overdue > 2 * self.MAJORITY_WAIT_SECONDS
+        self._majority_rebuilds[user_id] = (1 if fresh_run else count + 1, current_time)
+
+    def _other_client_holds_feed(self, user_id: str, client_id: str) -> bool:
+        """Whether another connected client of this user has subscriptions.
+
+        A client that left keeps its subscriptions through the linger window,
+        but it holds nothing: counting it made a page reload, the trader's own
+        remedy for a dead feed, keep the dead adapter.
+        """
+        return any(
+            cid != client_id
+            and cid in self.clients
+            and self.user_mapping.get(cid) == user_id
+            and self.subscriptions.get(cid)
+            for cid in list(self.user_mapping.keys())
+        )
 
     #: Failed rebuilds on one unchanged stored login before retries slow down.
     LOGIN_FAILS_BEFORE_SLOWDOWN = 3
@@ -1518,12 +1572,7 @@ class WebSocketProxy:
             # existing client's feed. Leave the rebuild to the stale-recovery
             # watchdog, which replays ALL clients' subscriptions. A genuine
             # broker change still forces the eviction.
-            other_clients_active = any(
-                cid != client_id
-                and self.user_mapping.get(cid) == user_id
-                and self.subscriptions.get(cid)
-                for cid in list(self.user_mapping.keys())
-            )
+            other_clients_active = self._other_client_holds_feed(user_id, client_id)
 
             if broker_changed or (not cached_connected and not other_clients_active):
                 reason = (

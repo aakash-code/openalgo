@@ -101,7 +101,9 @@ jobs:
             test/test_tf_momentum_setup.py \
             test/test_tf_rank_movement.py \
             test/test_tf_settings.py \
+            test/test_straddle_vwap_strategy.py \
             test/test_tf_shared_candles.py \
+            test/test_tick_capture_subscriptions.py \
             test/test_tf_today_candles.py \
             test/test_tick_trade_flow.py \
             test/test_ticks_store.py \

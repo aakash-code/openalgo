@@ -166,6 +166,22 @@ def _mark_owned(pairs: list[tuple[str, str]], days: list[date]) -> None:
         logger.exception("options store: recording stored days failed")
 
 
+def _without_day(pairs: list[tuple[str, str]], day: date) -> list[tuple[str, str]]:
+    """Those of `pairs` that Historify holds no one-minute candle of for `day`."""
+    from database import historify_db as hdb
+
+    lo, hi = _epoch_range(day, day)
+    with hdb.get_connection() as conn:
+        held = set(
+            conn.execute(
+                "SELECT DISTINCT symbol, exchange FROM market_data "
+                "WHERE interval = '1m' AND timestamp BETWEEN ? AND ?",
+                [lo, hi],
+            ).fetchall()
+        )
+    return [(s, e) for s, e in pairs if (s.upper(), e.upper()) not in held]
+
+
 def mark_traded_nothing(symbol: str, exchange: str, day: date) -> None:
     """Remember for good that a contract had no trade on a finished day."""
     from database import historify_db as hdb
@@ -712,7 +728,9 @@ def run_nightly(day: date | None = None, only_mcx: bool | None = None) -> str | 
         unique = [{"symbol": s["symbol"], "exchange": s["exchange"]} for s in unique]
         if not unique:
             return None
-        _mark_owned([(s["symbol"], s["exchange"]) for s in unique], [day])
+        # A day the trader downloaded already is theirs, and the limits never delete it.
+        pairs = [(s["symbol"], s["exchange"]) for s in unique]
+        _mark_owned(_without_day(pairs, day), [day])
         ok, body, _ = create_and_start_job(
             "option_chain",
             unique,

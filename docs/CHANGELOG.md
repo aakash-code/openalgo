@@ -27,6 +27,18 @@ each fix, live in [docs/releases](releases/).
   - The Simulator says why it cannot answer and offers Try again; Smart OI's lower
     charts are readable on a phone; NSE results and ex-dates missed in the morning
     are asked for again.
+  - The Straddle VWAP strategy no longer leaves one leg open and forgotten: a leg
+    that could not be sold or bought back is closed again on every candle, and no new
+    trade starts until it is. If you uploaded it at `/python`, upload the file again.
+  - Contracts the feed refuses, as it does before the broker login, are asked for
+    again every minute by tick capture and the live option book. A feed that stays
+    stale is rebuilt less and less often, not every three minutes.
+  - Writer Flow shows MCX in lots and keeps refreshing through the MCX evening. Its
+    chart indicators clear the old symbol's strikes when the chart moves.
+  - The Simulator can be traded from a phone: its B and S buttons show on a touch
+    screen. Second candles count the volume of their first trade.
+  - The nightly save leaves a day you downloaded yourself as yours, so its limits
+    never delete it. Days it claimed before this stay claimed.
 - **Synthetic future charts on `/charts`.** Type `NIFTY` in the symbol search and
   choose NIFTY SYNTHETIC to chart call minus put plus strike, as live candles. Also
   for BANKNIFTY, MIDCPNIFTY and SENSEX. Each past day is drawn from that day's own

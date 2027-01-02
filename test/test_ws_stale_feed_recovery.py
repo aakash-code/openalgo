@@ -63,6 +63,8 @@ def proxy():
     p._symbol_stale_fraction = 0.5
     p._symbol_stale_min_symbols = 10
     p._majority_stale_since = {}
+    p._majority_rebuilds = {}
+    p.clients = {}
     p._session_gate = SessionGate(is_open=lambda exchange: True)
     p.last_message_time = {}
     p.broker_adapters = {}
@@ -357,3 +359,61 @@ def test_silence_before_the_open_does_not_count_at_the_open(proxy):
     proxy._last_closed["admin"] = time.time() - 400  # five minutes on, still not one tick
     run_stale_check(proxy)
     assert adapter.disconnected
+
+
+def test_a_rebuild_that_did_not_help_is_not_repeated_every_three_minutes(proxy):
+    # Mostly untraded contracts: each rebuild brings a snapshot tick (which clears
+    # the ordinary backoff) and then the same silence.
+    adapter = wire_mixed(proxy)
+    first, _ = run_stale_check(proxy)
+    assert adapter.disconnected and proxy.broker_adapters["admin"] is first
+
+    proxy._recover_state.clear()
+    proxy.last_tick_time["admin"] = time.time()
+    proxy._majority_stale_since["admin"] = time.time() - 400
+    run_stale_check(proxy)
+    assert proxy.broker_adapters["admin"] is first, "rebuilt again at once"
+
+    # A feed still dead once the wait is over is rebuilt again.
+    count, last = proxy._majority_rebuilds["admin"]
+    proxy._majority_rebuilds["admin"] = (count, last - proxy.MAJORITY_WAIT_SECONDS - 1)
+    second, _ = run_stale_check(proxy)
+    assert proxy.broker_adapters["admin"] is second
+    assert proxy._majority_rebuilds["admin"][0] == 2
+
+
+@pytest.mark.parametrize(
+    ("since_last", "count", "expected"), [(301, 1, 2), (900, 1, 2), (901, 1, 1), (601, 2, 3)]
+)
+def test_majority_rebuilds_count_as_one_run_only_when_close_together(
+    proxy, since_last, count, expected
+):
+    proxy._majority_rebuilds["admin"] = (count, 1000.0)
+    proxy._note_majority_rebuild("admin", 1000.0 + since_last)
+    assert proxy._majority_rebuilds["admin"][0] == expected
+
+
+def test_majority_wait_doubles_up_to_an_hour(proxy):
+    waits = []
+    for count in (1, 2, 3, 4, 5, 9):
+        proxy._majority_rebuilds["admin"] = (count, 0.0)
+        waits.append(proxy._majority_rebuild_wait("admin", 0.0))
+    assert waits == [300, 600, 1200, 2400, 3600, 3600]
+
+
+def test_a_recent_contract_keeps_its_last_tick_through_the_cleanup(proxy):
+    proxy._last_cleanup_time = 0.0
+    proxy._cleanup_interval = 300
+    proxy._throttle_entry_max_age = 60
+    now = time.time()
+    proxy.last_message_time = {("A", "NFO", 2): now - 90, ("B", "NFO", 2): now - 200}
+    proxy._cleanup_stale_throttle_entries()
+    assert list(proxy.last_message_time) == [("A", "NFO", 2)]
+
+
+def test_a_client_that_left_does_not_hold_the_feed(proxy):
+    wire_user(proxy)
+    assert not proxy._other_client_holds_feed("admin", "new")
+    proxy.clients[111] = object()
+    assert proxy._other_client_holds_feed("admin", "new")
+    assert not proxy._other_client_holds_feed("admin", 111)

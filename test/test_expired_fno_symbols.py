@@ -33,6 +33,8 @@ def test_weekly_expiries_are_told_by_their_month_not_by_the_weekday():
     assert svc._weekly_expiries(tuesdays) == set(tuesdays) - {"2026-11-24"}
     assert svc._weekly_expiries(["2026-10-27", "2026-11-24"]) == set()
     assert svc._weekly_expiries([]) == set()
+    assert svc._weekly_expiries(["2027-02-16", "2027-02-23"]) == {"2027-02-16"}
+    assert svc._weekly_expiries(["2027-02-09", "2027-02-16"]) == {"2027-02-09", "2027-02-16"}
 
 
 @pytest.mark.parametrize("name", ["NIFTY", "NIFTYNXT50", "360ONE", "BAJAJ-AUTO"])

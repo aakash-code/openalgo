@@ -48,8 +48,10 @@ IST = pytz.timezone("Asia/Kolkata")
 MINUTE_MS = 60_000
 # Read again each refresh: the capture flushes in batches, so these may still fill.
 REREAD_MINUTES = 2
-# Ticks before the first minute read, only to know the quote standing then.
-SEED_MINUTES = 2
+# Ticks before the first minute read, to know the volume and the quote standing
+# then. A contract quiet for longer loses its next trade: its volume has nothing
+# to be compared with. At 2 minutes quiet strikes read less than they traded.
+SEED_MINUTES = 30
 DAYS_KEPT = 8
 
 Minutes = dict[datetime, tuple[int, int, int]]

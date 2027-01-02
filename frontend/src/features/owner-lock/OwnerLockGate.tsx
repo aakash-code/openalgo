@@ -3,14 +3,8 @@ import { type FormEvent, type ReactNode, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
-import { ownerLockApi } from './api'
+import { ownerLockApi, ownerLockError } from './api'
 import { useOwnerLock } from './useOwnerLock'
-
-function errorText(err: unknown): string {
-  const data = (err as { response?: { status?: number; data?: { message?: string } } })?.response
-  if (data?.status === 429) return 'Too many tries. Wait 15 minutes and try again.'
-  return data?.data?.message || 'Could not check the passcode. Try again.'
-}
 
 /** The blue locked card with a passcode box. */
 export function OwnerLockCard({
@@ -34,7 +28,7 @@ export function OwnerLockCard({
       setCode('')
       await refresh()
     } catch (err) {
-      setError(errorText(err))
+      setError(ownerLockError(err, 'Could not check the passcode. Try again.'))
     } finally {
       setBusy(false)
     }

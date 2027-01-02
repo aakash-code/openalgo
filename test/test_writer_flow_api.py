@@ -13,6 +13,7 @@ from flask import Flask
 
 import database.oi_flow_db as db
 import fork_features
+import services.oi_flow_recorder_service as recorder
 import services.writer_flow_service as svc
 from blueprints.writer_flow import writer_flow_bp
 
@@ -108,8 +109,29 @@ def test_sessions_list_what_is_recorded(client):
             "expiry": "19OCT26",
             "minutes": 21,
             "last_sample": "09:35",
+            "live": False,
         }
     ]
+
+
+@pytest.mark.parametrize("underlying, live", [("NIFTY", False), ("CRUDEOIL", True)])
+def test_a_session_is_live_by_its_own_markets_hours(client, monkeypatch, underlying, live):
+    # 20:00 on the recorded day: MCX trades, NSE has closed.
+    class Evening(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 10, 16, 20, 0, tzinfo=tz)
+
+    monkeypatch.setattr("blueprints.writer_flow.datetime", Evening)
+    monkeypatch.setattr(recorder, "_calendar_window", recorder._default_window)
+    monkeypatch.setattr(recorder, "_sessions", {})
+    monkeypatch.setattr(
+        "blueprints.writer_flow.recorded_underlyings",
+        lambda: [("NIFTY", "NSE_INDEX"), ("CRUDEOIL", "MCX")],
+    )
+    db.insert_samples([{**sample(1, 6000.0, "CE", 10, 5.0, 6000.0), "underlying": "CRUDEOIL"}])
+    sessions = client.get("/writerflow/api/sessions").get_json()["sessions"]
+    assert [s["live"] for s in sessions if s["underlying"] == underlying] == [live]
 
 
 def test_an_install_that_never_recorded_is_empty_not_broken(client, tmp_path, monkeypatch):

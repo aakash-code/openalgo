@@ -314,11 +314,12 @@ function fetchFlowDay(underlying, step, read, date, exchange = '') {
     `&step=${encodeURIComponent(step)}&all_strikes=1&read=${read}&date=${date}` +
     `&rebuild=1${exchange ? `&exchange=${encodeURIComponent(exchange)}` : ''}`
   const promise = fetch(url, { credentials: 'same-origin' })
-    .then((res) => res.json().catch(() => null))
-    .then((body) => {
+    .then(async (res) => [res, await res.json().catch(() => null)])
+    .then(([res, body]) => {
       if (body && body.status === 'success') return { body }
       // Not cached while it is being rebuilt, so the next look asks again.
-      if (body?.rebuilding) pastAnswers.delete(key)
+      // Nor is a day the server failed to read: that says nothing of the day.
+      if (body?.rebuilding || !body || res.status >= 500) pastAnswers.delete(key)
       return { body: null, rebuilding: Boolean(body?.rebuilding), message: body?.message || '', closed: /No session/.test(body?.message || '') }
     })
     .catch(() => {
@@ -369,9 +370,12 @@ function watchPastDays(ctx, max, apply) {
     const underlying = resolveUnderlying(settings, ctx.symbol?.())
     const want = sessionsOf(settings, max) - 1
     const exchange = String(ctx.dataContext?.()?.exchange ?? '').toUpperCase().replace(/[^A-Z_]/g, '')
-    const key = `${underlying}|${stepOf(settings)}|${readOf(settings)}|${want}`
+    // With the day: a chart left open overnight has one more past session.
+    const key = `${underlying}|${stepOf(settings)}|${readOf(settings)}|${want}|${weekdaysBefore(1)[0]}`
     // A day still being rebuilt is asked again every 30 seconds.
     if (key === watched && !(retryAt && Date.now() >= retryAt)) return
+    // Another underlying's days go at once, not when the first of these arrives.
+    if (watched && watched.split('|')[0] !== underlying) apply([])
     watched = key
     retryAt = 0
     if (!underlying || want <= 0) {
@@ -419,9 +423,11 @@ function pastNote(past) {
 /**
  * The poll loop both indicators share in shape: ask now, ask again every beat
  * while the tab is in front, start over when the underlying or step changes.
- * `apply(body)` receives each answer; `fail(message)` a reason in words.
+ * `apply(body)` receives each answer; `fail(message)` a reason in words;
+ * `clear()` is called when the chart moves to another underlying, whose strikes
+ * the answer in hand does not describe.
  */
-function startPolling(ctx, apply, fail, fetcher = fetchFlow) {
+function startPolling(ctx, apply, fail, clear, fetcher = fetchFlow) {
   let cancelled = false
   let timer = null
   let watchedKey = ''
@@ -438,6 +444,7 @@ function startPolling(ctx, apply, fail, fetcher = fetchFlow) {
     const key = keyOf()
     if (key !== watchedKey) {
       keySince = Date.now()
+      if (watchedKey && watchedKey.split('|')[0] !== key.split('|')[0]) clear()
       if (startTimer) clearTimeout(startTimer)
       // Ask once more when the wait is over, so a recording starts then
       // rather than at the next minute's beat.
@@ -1144,6 +1151,11 @@ export default function ({ registerIndicator, nulls, onServerEvent: listen }) {
           state.problem = message
           ctx.requestRecompute()
         },
+        () => {
+          state.body = null
+          state.problem = null
+          ctx.requestRecompute()
+        },
       )
       const stopPast = watchPastDays(ctx, 5, (past) => {
         state.past = past
@@ -1228,6 +1240,10 @@ export default function ({ registerIndicator, nulls, onServerEvent: listen }) {
         (body) => {
           ctx.store.writerFlowTotals = body.totals
           ctx.store.writerFlowUnit = body.oi_unit
+          ctx.requestRecompute()
+        },
+        () => {
+          ctx.store.writerFlowTotals = null
           ctx.requestRecompute()
         },
         () => {
@@ -1536,6 +1552,10 @@ function trendIndicator(underlyingInput, stepInput, readInput, historyInput, ses
         ctx,
         (body) => {
           ctx.store.writerTrend = body
+          ctx.requestRecompute()
+        },
+        () => {
+          ctx.store.writerTrend = null
           ctx.requestRecompute()
         },
         () => {
@@ -1987,6 +2007,12 @@ function levelsIndicator(underlyingInput, nulls) {
         },
         (message) => {
           state.problem = message
+          ctx.requestRecompute()
+        },
+        () => {
+          state.body = null
+          state.cells = []
+          state.problem = null
           ctx.requestRecompute()
         },
         fetchLevels,

@@ -333,7 +333,7 @@ test("today's option record is asked for first, then the past days one at a time
 })
 
 test('a server that could not read the record is asked again, and its words are shown', async (t) => {
-  t.mock.timers.enable({ apis: ['setInterval'] })
+  t.mock.timers.enable({ apis: ['setInterval', 'Date'] })
   globalThis.document = { hidden: false }
   let calls = 0
   globalThis.fetch = async () => {
@@ -389,4 +389,39 @@ test('a problem or a record from another day is said instead', () => {
     "Confluence levels: option record is from 2026-12-08, not the chart's day, so not used",
   )
   assert.equal(statusNote({ levels: null }), '')
+})
+
+test('past days are asked for once while a load runs, and one that failed waits for the minute', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval', 'Date'] })
+  const asked = []
+  let release
+  globalThis.document = { hidden: false }
+  globalThis.fetch = async (url) => {
+    asked.push(url.split('date=')[1] ?? 'today')
+    if (url.includes('date=')) await new Promise((r) => (release = r))
+    return url.includes('date=') ? { status: 500, json: async () => ({ status: 'error' }) } : { status: 200, json: async () => ({ status: 'success', walls: [] }) }
+  }
+  const ctx = {
+    settings: () => ({ ...defaults(indicator()), underlying: 'NIFTY' }),
+    symbol: () => 'NIFTY',
+    store: { wanted: ['2026-11-26'] },
+    requestRecompute() {},
+    addPrimitive() {},
+    removePrimitive() {},
+  }
+  const settle = async () => { for (let k = 0; k < 8; k++) await new Promise((r) => setImmediate(r)) }
+  const stop = indicator().attach(ctx)
+  await settle()
+  t.mock.timers.tick(20000) // the past day is still being built
+  await settle()
+  assert.deepEqual(asked, ['today', '2026-11-26'])
+  release()
+  await settle()
+  t.mock.timers.tick(20000) // it failed: not asked every five seconds
+  await settle()
+  assert.equal(asked.length, 2)
+  t.mock.timers.tick(20000)
+  await settle()
+  assert.deepEqual(asked.slice(2), ['today', '2026-11-26'])
+  stop()
 })

@@ -222,7 +222,7 @@ export default function Simulator() {
           NIFTY, replayed from history. Practice trades only: nothing is sent to a broker or to
           Sandbox.
         </span>
-        <span className="ml-auto flex items-center gap-2 text-xs">
+        <span className="flex flex-wrap items-center gap-2 text-xs sm:ml-auto">
           <label className="flex items-center gap-1">
             Lots
             <Input
@@ -357,7 +357,7 @@ export default function Simulator() {
                   />
                 </div>
                 <Tabs defaultValue="payoff">
-                  <TabsList>
+                  <TabsList className="max-w-full overflow-x-auto">
                     <TabsTrigger value="payoff">Payoff</TabsTrigger>
                     <TabsTrigger value="mtm">P&amp;L by minute</TabsTrigger>
                     <TabsTrigger value="straddle">Rolling straddle</TabsTrigger>

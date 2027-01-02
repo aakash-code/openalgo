@@ -311,6 +311,22 @@ def test_a_whole_day_is_added_once(collected):
     assert builder.add_stocks(DAY, DAY, "key") == (0, 0)
 
 
+def test_one_stock_with_broken_data_does_not_keep_the_rest_out(collected, monkeypatch):
+    others = {symbol.replace("ABC", "AAA", 1): held for symbol, held in collected.items()}
+    collected.update(others)
+    real = listed_strikes.of_expiry
+
+    def of_expiry(name, *rest):
+        if name == "AAA":
+            raise ValueError("a strike that is not a number")
+        return real(name, *rest)
+
+    monkeypatch.setattr(listed_strikes, "of_expiry", of_expiry)
+    monkeypatch.setattr(candle_lake, "minutes_of", lambda _: dict.fromkeys(collected, MINUTES))
+    assert builder.add_stocks(DAY, DAY, "key") == (1, 1)
+    assert "missing" not in store.day_notes("ABC")[DAY.isoformat()]
+
+
 def test_a_contract_with_a_gap_waits_and_is_added_later(collected):
     held = collected.pop("ABC29DEC261000CE")
     assert builder.add_stocks(DAY, DAY, "key") == (0, 1)

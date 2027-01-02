@@ -17,7 +17,7 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import Plot from '@/lib/PlotFlow'
-import { oiScale } from '@/lib/writerFlowUnits'
+import { heatMax, oiScale, strikeTick } from '@/lib/writerFlowUnits'
 import { useThemeStore } from '@/stores/themeStore'
 
 /**
@@ -64,13 +64,6 @@ function lakh(n: number): string {
   return `${sign}${Math.round(a)}`
 }
 
-function marketOpenNow(): boolean {
-  const now = new Date(new Date().toLocaleString('en-US', { timeZone: 'Asia/Kolkata' }))
-  const day = now.getDay()
-  const mins = now.getHours() * 60 + now.getMinutes()
-  return day >= 1 && day <= 5 && mins >= 9 * 60 + 15 && mins <= 15 * 60 + 31
-}
-
 export default function WriterFlow() {
   const { mode, appMode } = useThemeStore()
   const isAnalyzer = appMode === 'analyzer'
@@ -109,12 +102,13 @@ export default function WriterFlow() {
       setUnderlying(underlyings.includes('NIFTY') ? 'NIFTY' : underlyings[0])
   }, [underlying, underlyings])
 
-  const live = marketOpenNow()
+  const live = sessions.some((s) => s.underlying === underlying && s.live)
   const flowQuery = useQuery({
     queryKey: ['writerflow', underlying, step],
     queryFn: () => writerFlowApi.flow({ underlying, step }),
     enabled: !!underlying,
-    refetchInterval: live ? 60_000 : false,
+    // A failed read is tried again even when the market is shut, as the line says.
+    refetchInterval: (query) => (live || query.state.status === 'error' ? 60_000 : false),
   })
   const flow = flowQuery.data
 
@@ -163,7 +157,7 @@ export default function WriterFlow() {
           <span className="ml-auto text-xs text-muted-foreground">
             {flow.underlying} {flow.expiry} | spot {flow.spot?.toFixed(1)} | step{' '}
             {(flow.step_seconds ?? 60) / 60} min | updated {flow.times?.at(-1)}
-            {live ? ' | live' : ''}
+            {flowQuery.isError ? ' | could not refresh, trying again' : live ? ' | live' : ''}
           </span>
         )}
       </div>
@@ -171,7 +165,7 @@ export default function WriterFlow() {
       <FlowBody
         flow={flow}
         loading={sessionsQuery.isLoading || flowQuery.isLoading}
-        failed={sessionsQuery.isError || flowQuery.isError}
+        failed={sessionsQuery.isLoadingError || flowQuery.isLoadingError}
         noSessions={sessionsQuery.isSuccess && sessions.length === 0}
         recorderOn={sessionsQuery.data?.recorder_enabled ?? false}
         colors={colors}
@@ -288,7 +282,7 @@ function sideHover(name: string, row: WriterFlowRow, side: WriterFlowSide | null
     side.cls === 'steady'
       ? `Steady for ${side.steady_minutes.toFixed(0)} min`
       : `${LABEL[side.cls]} for ${side.streak_minutes.toFixed(0)} min (${lakh(side.streak_oi_change)})`
-  return `<b>${row.strike} ${name}</b><br>${head}<br>OI ${lakh(side.oi)}${win ? `<br>${win}` : ''}`
+  return `<b>${row.strike} ${name}</b><br>${head}<br>OI ${lakh(side.oi).replace('+', '')}${win ? `<br>${win}` : ''}`
 }
 
 /** The current streak at every strike: calls to the left, puts to the right. */
@@ -345,6 +339,7 @@ function Ladder({
     ...baseLayout,
     title: { text: 'Who is acting at each strike now', font: { size: 13 } },
     barmode: 'overlay',
+    margin: { ...baseLayout.margin, t: 46 },
     height: Math.max(420, rows.length * 18 + 80),
     xaxis: {
       title: { text: `${unit.word} moved in the current streak` },
@@ -352,25 +347,27 @@ function Ladder({
       zerolinecolor: colors.grid,
       gridcolor: colors.grid,
       // Room past the longest bar for its label, which sits outside it.
-      range: [-maxSize * 1.6, maxSize * 1.6],
+      range: [-maxSize * 1.8, maxSize * 1.8],
       tickvals: [-maxSize, -maxSize / 2, 0, maxSize / 2, maxSize],
       ticktext: [maxSize, maxSize / 2, 0, maxSize / 2, maxSize].map((v) => v.toFixed(1)),
     },
-    yaxis: { gridcolor: colors.grid, dtick: rows.length > 20 ? 100 : 50, autorange: true },
+    yaxis: { gridcolor: colors.grid, dtick: strikeTick(y), tickformat: '~f', autorange: true },
     annotations: [
       {
         text: 'CALLS',
         x: -maxSize * 0.6,
-        y: 1.02,
+        y: 1,
         yref: 'paper',
+        yanchor: 'bottom',
         showarrow: false,
         font: { size: 11 },
       },
       {
         text: 'PUTS',
         x: maxSize * 0.6,
-        y: 1.02,
+        y: 1,
         yref: 'paper',
+        yanchor: 'bottom',
         showarrow: false,
         font: { size: 11 },
       },
@@ -413,16 +410,9 @@ function Heatmap({
 }) {
   const times = flow.times ?? []
   const strikes = flow.strikes ?? []
-  const toLakh = (m: (number | null)[][]) =>
-    m.map((row) => row.map((v) => (v == null ? null : v / 1e5)))
-  const ce = toLakh(flow.heat?.ce ?? [])
-  const pe = toLakh(flow.heat?.pe ?? [])
-  // Scale to the 95th percentile, so one huge minute does not wash the rest out.
-  const mags = [...ce.flat(), ...pe.flat()]
-    .filter((v): v is number => v != null)
-    .map(Math.abs)
-    .sort((a, b) => a - b)
-  const zmax = Math.max(0.5, mags[Math.floor(mags.length * 0.95)] ?? 1)
+  const ce = flow.heat?.ce ?? []
+  const pe = flow.heat?.pe ?? []
+  const zmax = heatMax([...ce.flat(), ...pe.flat()], flow.oi_unit)
   const scale: [number, string][] = [
     [0, colors.bear],
     [0.5, colors.neutral],
@@ -492,7 +482,7 @@ function Heatmap({
       hoverinfo: 'text',
     } as unknown as Partial<PlotlyTypes.PlotData>
   }
-  const tickEvery = Math.max(1, Math.round(times.length / 8))
+  const tickEvery = Math.max(1, Math.round(times.length / 4))
   const xaxisCommon = {
     type: 'category' as const,
     tickvals: times.filter((_, i) => i % tickEvery === 0),
@@ -505,7 +495,7 @@ function Heatmap({
     height: Math.max(420, strikes.length * 18 + 80),
     xaxis: { ...xaxisCommon, domain: [0, 0.49], title: { text: 'Calls' } },
     xaxis2: { ...xaxisCommon, domain: [0.51, 1], title: { text: 'Puts' } },
-    yaxis: { gridcolor: colors.grid },
+    yaxis: { gridcolor: colors.grid, tickformat: '~f' },
   } as Partial<PlotlyTypes.Layout>
   return (
     <Plot
@@ -541,19 +531,19 @@ function Totals({
   const data: Partial<PlotlyTypes.PlotData>[] = [
     {
       type: 'bar',
-      name: 'Call OI change',
+      name: 'Calls',
       x,
       y: totals.map((t) => t.ce_change / unit.divisor),
       marker: { color: colors.bear },
-      hovertemplate: '%{x}<br>Calls %{y:.2f}L<extra></extra>',
+      hovertemplate: `%{x}<br>Calls %{y:.2f} ${unit.word}<extra></extra>`,
     },
     {
       type: 'bar',
-      name: 'Put OI change',
+      name: 'Puts',
       x,
       y: totals.map((t) => t.pe_change / unit.divisor),
       marker: { color: colors.bull },
-      hovertemplate: '%{x}<br>Puts %{y:.2f}L<extra></extra>',
+      hovertemplate: `%{x}<br>Puts %{y:.2f} ${unit.word}<extra></extra>`,
     },
     {
       type: 'scatter',
@@ -573,7 +563,7 @@ function Totals({
     height: 280,
     barmode: 'group',
     showlegend: true,
-    legend: { orientation: 'h', y: 1.15, x: 1, xanchor: 'right' },
+    legend: { orientation: 'h', y: -0.25, x: 0.5, xanchor: 'center' },
     xaxis: {
       type: 'category',
       tickvals: x.filter((_, i) => i % tickEvery === 0),

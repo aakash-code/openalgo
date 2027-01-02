@@ -408,6 +408,44 @@ def broker(monkeypatch):
     )
 
 
+def test_a_refusal_that_is_allowed_is_named(broker, monkeypatch):
+    monkeypatch.setattr(vas.vega_basis, "never_listed", lambda *_: False)
+    broker(["TRADED"], False)  # sets nothing aside
+    refused: set[str] = set()
+    got = vas._history_many(
+        [(n, n, "NFO") for n in ("TRADED", "QUIET", "REFUSED")],
+        "1m",
+        "2026-12-14",
+        "2026-12-14",
+        "k",
+        unanswered=refused,
+    )
+    assert got["REFUSED"] is None and got["QUIET"] is None
+    assert refused == {"REFUSED"}
+
+
+def test_an_expired_contract_gone_from_the_list_is_not_waited_for(monkeypatch):
+    listed = {"ABC15DEC26100CE"}
+    monkeypatch.setattr("database.token_db.get_token", lambda s, _: s in listed or None)
+    asked = {"ABC15DEC26100CE", "ABC15DEC26110CE"}
+    assert vas._may_answer_later(asked, "NFO", "15DEC26") == ["ABC15DEC26100CE"]
+    assert vas._may_answer_later(asked, "NFO", "29DEC39") == sorted(asked)
+
+
+def test_a_past_day_with_a_refused_contract_is_not_kept(tmp_path, monkeypatch):
+    monkeypatch.setattr(vas, "RESULTS_DIR", str(tmp_path))
+    refused = [["NIFTY15DEC2624000CE"], []]
+
+    def build(**_):
+        return True, {"status": "success", "data": {"refused_legs": refused.pop(0)}}, 200
+
+    monkeypatch.setattr(vas, "_build_vega_analysis", build)
+    for _ in range(3):  # the third is the kept one
+        answer = vas.get_vega_analysis("NIFTY", "NFO", "15DEC26", "1m", "k", date="2026-12-14")
+        assert answer[0]
+    assert answer[1]["data"]["refused_legs"] == [] and not refused
+
+
 def test_a_quiet_contract_is_not_a_refusal(broker):
     got = broker(["TRADED", "QUIET"], True)
     assert got["QUIET"] is None

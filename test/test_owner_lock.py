@@ -252,3 +252,23 @@ def test_a_body_that_is_not_an_object_is_refused(client, state, path):
     state["code"] = "secret1"
     assert client.post(path, json=["secret1"]).status_code == 400
     assert state["code"] == "secret1"
+
+
+def test_the_rate_limit_answers_as_json_not_as_a_page(client, state):
+    """The app redirects a 429 to a page, which the settings form read as success."""
+    from werkzeug.exceptions import TooManyRequests
+
+    def limited(_code):
+        raise TooManyRequests()
+
+    state["code"] = "123456"
+    original = bp_mod._check_passcode
+    bp_mod._check_passcode = limited
+    client.application.register_error_handler(429, lambda e: ("<html>", 302))
+    try:
+        r = client.post("/owner-lock/unlock", json={"passcode": "123456"})
+    finally:
+        bp_mod._check_passcode = original
+    assert r.status_code == 429
+    assert r.get_json()["status"] == "error"
+    assert "Wait 15 minutes" in r.get_json()["message"]

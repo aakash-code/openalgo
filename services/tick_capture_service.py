@@ -35,6 +35,7 @@ import threading
 import time
 from datetime import date, datetime
 
+from services.feed_answers import accepted_keys
 from utils import real_threading as _rt
 from utils import stream_registry
 from utils.logging import get_logger
@@ -143,6 +144,11 @@ class TickCapture:
         self._active: frozenset[str] = frozenset()
         # key -> underlying, read by the writer thread (atomic dict reads).
         self._underlying_of: dict[str, str] = {}
+        # What the feed accepted. A key that is active but not here is sent
+        # again at the next refresh. Guarded by _lock.
+        self._taken: set[str] = set()
+        # What it refused last time, so the same refusal is logged once.
+        self._refused: set[str] = set()
 
         self._queue = _rt.Queue(maxsize=queue_max())
         self._dropped = 0
@@ -150,7 +156,6 @@ class TickCapture:
 
         self._ws = None
         self._ws_lock = threading.Lock()
-        self._api_key: str | None = None
 
         self._running = False
         self._writer_thread = None
@@ -335,18 +340,26 @@ class TickCapture:
             new_active: set[str] = set()
             new_under: dict[str, str] = {}
 
-            api_key = self._resolve_api_key()
-            if api_key:
-                for underlying, quote_exchange in configured_underlyings():
-                    if not within_session(now, quote_exchange):
-                        continue
-                    self._collect_symbols(
-                        underlying, quote_exchange, api_key, new_active, new_under
-                    )
-
             with self._lock:
-                old_active = self._active
-            to_add = [k for k in new_active if k not in old_active]
+                old_active, old_under = self._active, self._underlying_of
+                taken = set(self._taken)
+            api_key = self._resolve_api_key()
+            for underlying, quote_exchange in configured_underlyings():
+                if not within_session(now, quote_exchange):
+                    continue
+                if api_key and self._collect_symbols(
+                    underlying, quote_exchange, api_key, new_active, new_under
+                ):
+                    continue
+                # Not known this minute is not the same as nothing to capture:
+                # dropping the window here lost a minute of every contract.
+                for key, name in old_under.items():
+                    if name == underlying:
+                        new_active.add(key)
+                        new_under[key] = name
+
+            to_add = [k for k in new_active if k not in taken]
+            changed = [k for k in new_active if k not in old_active]
             to_remove = [k for k in old_active if k not in new_active]
 
             # Publish the new set BEFORE unsubscribing, so the producer keeps
@@ -355,16 +368,17 @@ class TickCapture:
             with self._lock:
                 self._active = frozenset(new_active)
                 self._underlying_of = new_under
+                self._taken.difference_update(to_remove)
 
             if to_add:
                 self._subscribe([self._split(k) for k in to_add])
             if to_remove:
                 self._unsubscribe([self._split(k) for k in to_remove])
-            if to_add or to_remove:
+            if changed or to_remove:
                 logger.info(
                     "tick_capture: active set %d symbols (+%d/-%d), dropped=%d written=%d",
                     len(new_active),
-                    len(to_add),
+                    len(changed),
                     len(to_remove),
                     self._dropped,
                     self._written,
@@ -372,14 +386,22 @@ class TickCapture:
         except Exception:
             logger.exception("tick_capture: symbol refresh failed")
 
-    def _collect_symbols(self, underlying, quote_exchange, api_key, out_active, out_under) -> None:
+    def _collect_symbols(
+        self,
+        underlying: str,
+        quote_exchange: str,
+        api_key: str,
+        out_active: set[str],
+        out_under: dict[str, str],
+    ) -> bool:
+        """Add one underlying's window to both. False when it could not be read."""
         from services.option_chain_service import get_option_chain
 
         today = datetime.now(IST).date()
         expiry = nearest_expiry(underlying, quote_exchange, api_key, today)
         if not expiry:
             logger.warning("tick_capture: no expiry for %s this minute", underlying)
-            return
+            return False
         chain = None
         try:
             # The live option book answers the window from the symbol master
@@ -409,7 +431,7 @@ class TickCapture:
             ok = True
         if not ok or not isinstance(chain, dict):
             logger.warning("tick_capture: option chain for %s unavailable this minute", underlying)
-            return
+            return False
         opt_exchange = options_exchange(quote_exchange)
         for row in chain.get("chain") or []:
             for side in ("ce", "pe"):
@@ -434,6 +456,7 @@ class TickCapture:
                     key = f"{opt_exchange}:{sym}"
                     out_active.add(key)
                     out_under[key] = underlying
+        return True
 
     @staticmethod
     def _split(key: str) -> tuple[str, str]:
@@ -452,9 +475,24 @@ class TickCapture:
                 )
                 return
             try:
-                client.subscribe(symbols, mode=subscribe_mode())
+                answer = client.subscribe(symbols, mode=subscribe_mode())
             except Exception:
                 logger.exception("tick_capture: subscribe raised for %d symbols", len(symbols))
+                return
+        asked = {f"{exchange}:{symbol}" for symbol, exchange in pairs}
+        accepted = accepted_keys(answer, asked)
+        refused = asked - accepted
+        with self._lock:
+            self._taken.update(accepted)
+            said = refused <= self._refused
+            self._refused = refused
+        if refused and not said:
+            # The feed refuses while it has no broker login; the next refresh asks again.
+            logger.warning(
+                "tick_capture: the feed took %d of %d symbols; the rest are sent again next minute",
+                len(accepted),
+                len(pairs),
+            )
 
     def _unsubscribe(self, pairs: list[tuple[str, str]]) -> None:
         symbols = [{"symbol": s, "exchange": e} for s, e in pairs]
@@ -472,6 +510,7 @@ class TickCapture:
             pairs = [self._split(k) for k in self._active]
             self._active = frozenset()
             self._underlying_of = {}
+            self._taken.clear()
         if pairs:
             self._unsubscribe(pairs)
 
@@ -509,6 +548,7 @@ class TickCapture:
             return
         with self._lock:
             pairs = [self._split(k) for k in self._active]
+            self._taken.clear()  # a new connection holds no subscription yet
         if pairs:
             self._subscribe(pairs)
 
@@ -524,16 +564,14 @@ class TickCapture:
             logger.debug("tick_capture: could not unregister callbacks")
 
     def _resolve_api_key(self) -> str | None:
-        if self._api_key:
-            return self._api_key
+        # Read each time: a key kept here outlived its replacement on the API Key page.
         try:
             from database.auth_db import get_first_available_api_key
 
-            self._api_key = get_first_available_api_key()
+            return get_first_available_api_key()
         except Exception:
             logger.exception("tick_capture: could not resolve an API key")
-            self._api_key = None
-        return self._api_key
+            return None
 
     # ------------------------------------------------------------ compaction
 

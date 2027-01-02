@@ -30,8 +30,9 @@ function daysTo(block: DayBlock, ts: number) {
 }
 
 function TradeButtons({ onTrade, disabled }: { onTrade: (a: Action) => void; disabled: boolean }) {
+  // A touch screen has no pointer to hover with, so there the buttons always show.
   return (
-    <span className="invisible inline-flex gap-0.5 group-hover:visible">
+    <span className="invisible inline-flex gap-0.5 group-hover:visible [@media(hover:none)]:visible">
       {(['BUY', 'SELL'] as Action[]).map((a) => (
         <button
           key={a}
@@ -42,10 +43,8 @@ function TradeButtons({ onTrade, disabled }: { onTrade: (a: Action) => void; dis
             disabled ? 'No trade in the last 5 minutes: not fillable' : a === 'BUY' ? 'Buy' : 'Sell'
           }
           className={cn(
-            'h-5 w-5 rounded border text-[10px] font-semibold disabled:opacity-30',
-            a === 'BUY'
-              ? 'border-green-500 text-green-500'
-              : 'border-red-500 text-red-500'
+            'h-5 w-5 rounded border text-[10px] font-semibold disabled:opacity-30 [@media(hover:none)]:h-7 [@media(hover:none)]:w-7',
+            a === 'BUY' ? 'border-green-500 text-green-500' : 'border-red-500 text-red-500'
           )}
         >
           {a === 'BUY' ? 'B' : 'S'}

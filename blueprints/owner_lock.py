@@ -46,6 +46,16 @@ def _error(message: str, status: int = 400):
     return jsonify({"status": "error", "message": message}), status
 
 
+@owner_lock_bp.errorhandler(429)
+def _too_many_tries(_error_raised: Exception):
+    """Answer the rate limit as JSON.
+
+    The app's own handler redirects to a page, which a form request follows to
+    a 200: the settings page then said the passcode was on when nothing was saved.
+    """
+    return _error("Too many tries from this device. Wait 15 minutes and try again.", 429)
+
+
 def _check_passcode(code: str):
     """Verify against the stored passcode, counting wrong ones across all IPs.
 

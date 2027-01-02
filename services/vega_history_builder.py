@@ -144,6 +144,32 @@ def _closes_before(symbols: list[str], day: date, today: date, key: str) -> dict
     return {s: None if c is None else float(c["close"].iloc[-1]) for s, c in earlier.items()}
 
 
+def _add_stock(
+    name: str, expiry: date, symbols: list[str], day: date, today: date, api_key: str
+) -> bool:
+    """Keep one stock's finished day. False when it has to wait."""
+    strikes = None
+    now: Candles = {}
+    try:
+        strikes = listed_strikes.of_expiry(name, "NFO", expiry, day)
+        if strikes is None:
+            raise Incomplete("The exchange's list of strikes is not available for this day.")
+        now = minute_collector.day_candles(symbols, day)
+        future = f"{name}{expiry:%d%b%y}FUT".upper()
+        closes = _closes_before(untraded_at_open(now, future), day, today, api_key)
+        lines, note = day_lines(stock_prices(name, day, expiry, strikes, now, closes))
+    except Incomplete as why:
+        # Every contract followed is whole, so waiting for the gap fill brings nothing: the
+        # price left the strikes followed, or a strike was listed during the day.
+        settled = strikes is not None and len(now) == len(symbols)
+        if settled and broker_allowance.spare(broker_allowance.KEEP_FROM_FILLS, "history"):
+            return add_from_page(name, day, api_key)
+        store.save(name, {}, {day: {"missing": str(why)}})
+        return False
+    store.save(name, {day: lines}, {day: note})
+    return True
+
+
 def add_stocks(day: date, today: date, api_key: str) -> tuple[int, int]:
     """(stocks added, stocks still waiting) for a finished day."""
     kept = by_underlying(candle_lake.minutes_of(day))
@@ -155,28 +181,13 @@ def add_stocks(day: date, today: date, api_key: str) -> tuple[int, int]:
         if expiry is None:
             continue
         try:
-            strikes = listed_strikes.of_expiry(name, "NFO", expiry, day)
-            if strikes is None:
-                raise Incomplete("The exchange's list of strikes is not available for this day.")
-            symbols = expiries[expiry]
-            now = minute_collector.day_candles(symbols, day)
-            future = f"{name}{expiry:%d%b%y}FUT".upper()
-            closes = _closes_before(untraded_at_open(now, future), day, today, api_key)
-            lines, note = day_lines(stock_prices(name, day, expiry, strikes, now, closes))
-        except Incomplete as why:
-            # Every contract followed is whole, so waiting for the gap fill brings nothing: the
-            # price left the strikes followed, or a strike was listed during the day.
-            settled = strikes is not None and len(now) == len(expiries[expiry])
-            if settled and broker_allowance.spare(broker_allowance.KEEP_FROM_FILLS, "history"):
-                kept_now = add_from_page(name, day, api_key)
-            else:
-                store.save(name, {}, {day: {"missing": str(why)}})
-                kept_now = False
-            added += kept_now
-            waiting += not kept_now
-        else:
-            store.save(name, {day: lines}, {day: note})
-            added += 1
+            done = _add_stock(name, expiry, expiries[expiry], day, today, api_key)
+        except Exception:
+            # One stock with odd data must not keep every later one out, night after night.
+            logger.exception(f"vega history: {name} {day} could not be added; the rest go on")
+            done = False
+        added += done
+        waiting += not done
         time.sleep(_BREATHE_S)
     return added, waiting
 

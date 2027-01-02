@@ -643,11 +643,13 @@ def _read_together(requests, day, out):
             out[key] = None if df is None else df.copy()
 
 
-def _history_many(requests, interval, start, end, api_key, strict=False):
+def _history_many(requests, interval, start, end, api_key, strict=False, unanswered=None):
     """{key: frame or None} for [(key, symbol, exchange)], fetched side by side.
 
     With `strict`, prices the broker refused raise vega_basis.PricesRefused
-    naming them, instead of reading as contracts that never traded.
+    naming them, instead of reading as contracts that never traded. Without it
+    their frames are None, and their symbols are added to the set `unanswered`
+    when one is given.
     """
     from_record = _record_frames(requests, interval, start, end)
     out = {}
@@ -661,25 +663,29 @@ def _history_many(requests, interval, start, end, api_key, strict=False):
     futures = {
         key: _FETCH_POOL.submit(_filled, from_record[key], sym, exch, start, end, api_key)
         if key in from_record
-        else _FETCH_POOL.submit(_history_df, sym, exch, interval, start, end, api_key, strict)
+        else _FETCH_POOL.submit(_history_df, sym, exch, interval, start, end, api_key, True)
         for key, sym, exch in requests
         if key not in out
     }
-    refused = []
+    refused: list[str] = []
     held_back = False
     for key, fut in futures.items():
         try:
             out[key] = fut.result()
-        except vega_basis.PricesRefused as unanswered:
-            refused.extend(unanswered.symbols)
-            held_back = held_back or unanswered.held_back
+        except vega_basis.PricesRefused as refusal:
+            refused.extend(refusal.symbols)
+            held_back = held_back or refusal.held_back
+            out[key] = None
         except Exception:
             logger.exception("Vega analysis: a price history request failed")
             if strict:
                 raise
+            refused.extend(sym for k, sym, _ in requests if k == key)
             out[key] = None
-    if refused:
+    if refused and strict:
         raise vega_basis.PricesRefused(refused, held_back=held_back)
+    if unanswered is not None:
+        unanswered.update(refused)
     return {k: _folded(df, interval) if k in from_record else df for k, df in out.items()}
 
 
@@ -801,6 +807,18 @@ def _fetch_history(symbol, exchange, interval, start, end, api_key):
     return _convert_timestamp_to_ist(df)
 
 
+def _may_answer_later(symbols: set[str], exchange: str, expiry: str) -> list[str]:
+    """Those of the refused contracts worth asking for again.
+
+    Once an expiry has passed and its contracts have left the contract list, the
+    broker refuses them for good: the day is as whole as it will ever be.
+    """
+    from database.token_db import get_token
+
+    over = datetime.strptime(expiry, vega_basis.EXPIRY_FORMAT).date() < datetime.now(IST).date()
+    return sorted(s for s in symbols if not over or get_token(s, exchange))
+
+
 def _one_day(df, day):
     if df is None:
         return None
@@ -912,7 +930,9 @@ def get_vega_analysis(
         if kept is not None:
             return True, _with_source(kept), 200
     ok, body, status = _build_vega_analysis(api_key=api_key, **args)
-    if path and ok and status == 200:
+    # A contract the broker did not answer for is not one that never traded: kept,
+    # the day would be drawn without it for good.
+    if path and ok and status == 200 and not (body.get("data") or {}).get("refused_legs"):
         _keep_result(path, body)
     if ok and status == 200:
         body = _with_source(body)
@@ -1212,8 +1232,9 @@ def _build_vega_analysis(
         ]
         if want_future:
             requests.append((("FUT", ""), fut_symbol, options_exchange))
+        unanswered: set[str] = set()
         fetched = _history_many(
-            requests, interval, day_str, day_str, api_key, method == "stockmojo"
+            requests, interval, day_str, day_str, api_key, method == "stockmojo", unanswered
         )
         steps.done("options")
         if want_future:
@@ -1373,6 +1394,7 @@ def _build_vega_analysis(
                     "avg_pe_vega": avg(averages["pe"]),
                     "strike_table": series["strikes"],
                     "missing_legs": [sym for (sym, d) in legs_df.values() if d is None],
+                    "refused_legs": _may_answer_later(unanswered, options_exchange, expiry),
                 },
             },
             200,

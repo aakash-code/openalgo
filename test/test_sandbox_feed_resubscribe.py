@@ -90,3 +90,15 @@ def test_a_feed_that_keeps_refusing_is_reported_once(engine, caplog):
     engine._retry_refused_subscriptions(force=True)
     warnings = [r for r in caplog.records if "subscribe failed" in r.getMessage()]
     assert len(warnings) == 1
+
+
+def test_a_new_symbol_taken_does_not_hide_the_ones_refused_before_it(engine):
+    """Positions refused before the login, then an order placed once the feed is up."""
+    refused = _hold(engine, "NSE:SBIN", "NSE:INFY")
+    engine.answers.append(False)
+    engine._subscribe_ws_symbols(USER, refused)
+    engine._subscribe_ws_symbols(USER, _hold(engine, "NSE:TCS"))  # taken
+    engine._retry_refused_subscriptions(force=True)
+    assert engine.calls[-1] == [("INFY", "NSE"), ("SBIN", "NSE"), ("TCS", "NSE")]
+    engine._retry_refused_subscriptions(force=True)
+    assert len(engine.calls) == 3, "everything held is taken, so nothing is sent again"

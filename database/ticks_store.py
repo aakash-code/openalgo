@@ -412,6 +412,8 @@ _INTERVAL_SECONDS = {
 
 
 _INTERVAL_RE = re.compile(r"^(\d+)\s*([smhd])$")
+_DAY_MS = 86_400_000
+_IST_MS = 19_800_000
 _UNIT_SECONDS = {"s": 1, "m": 60, "h": 3600, "d": 86400}
 
 
@@ -442,6 +444,10 @@ def get_ohlcv(
     ``timestamp`` is the bar-start epoch seconds — the same shape Historify's
     ``get_ohlcv`` returns, so ``source="db"`` consumers work unchanged.
     Bars are UTC-interval aligned (1-minute bars coincide with Historify's).
+
+    A bar's volume is what each of its ticks added to the day's volume so far,
+    so a trade that arrives as the bar's first tick counts. The first tick of a
+    day adds nothing: what came before it was not recorded.
     """
     import pandas as pd
 
@@ -476,8 +482,13 @@ def get_ohlcv(
 
     sql = f"""
         WITH t AS (
-            SELECT ts_exch, ltp, volume, oi,
-                   to_timestamp(ts_exch / 1000.0) AS tsutc
+            SELECT ts_exch, ltp, oi,
+                   to_timestamp(ts_exch / 1000.0) AS tsutc,
+                   greatest(volume - max(volume) OVER (
+                       PARTITION BY (ts_exch + {_IST_MS}) // {_DAY_MS}
+                       ORDER BY ts_exch, ts_recv, volume
+                       ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING
+                   ), 0) AS added
             FROM read_parquet({_ql(_lake_glob())}, hive_partitioning=true, union_by_name=true)
             WHERE {" AND ".join(where)}
         )
@@ -487,7 +498,7 @@ def get_ohlcv(
             max(ltp) AS high,
             min(ltp) AS low,
             arg_max(ltp, ts_exch) AS close,
-            COALESCE(arg_max(volume, ts_exch) - arg_min(volume, ts_exch), 0) AS volume,
+            COALESCE(sum(added), 0) AS volume,
             COALESCE(arg_max(oi, ts_exch), 0) AS oi
         FROM t
         GROUP BY 1

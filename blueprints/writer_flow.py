@@ -22,7 +22,13 @@ from zoneinfo import ZoneInfo
 from flask import Blueprint, Response, jsonify, request
 
 from database.oi_flow_db import EXPIRY_RE, UNDERLYING_RE, available_sessions
-from services.oi_flow_recorder_service import on_demand_state, request_recording
+from services.oi_flow_recorder_service import (
+    IST,
+    on_demand_state,
+    recorded_underlyings,
+    request_recording,
+    within_session,
+)
 from services.tick_trade_flow import read_trades_default
 from services.writer_flow_service import STEPS, FlowView, flow_answer, recorder_enabled
 from utils.logging import get_logger
@@ -74,6 +80,8 @@ def _hhmm(t: datetime) -> str:
 def sessions():
     try:
         rows = available_sessions()
+        now = datetime.now(IST)
+        trading = {name for name, venue in recorded_underlyings() if within_session(now, venue)}
         return jsonify(
             {
                 "status": "success",
@@ -83,6 +91,8 @@ def sessions():
                         **r,
                         "trade_date": r["trade_date"].isoformat(),
                         "last_sample": _hhmm(r["last_sample"]),
+                        # Whether its market is open now: MCX trades long after NSE.
+                        "live": r["trade_date"] == now.date() and r["underlying"] in trading,
                     }
                     for r in rows
                 ],

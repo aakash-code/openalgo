@@ -22,7 +22,8 @@ function Pnl({ value, money }: { value: number; money: (n: number) => string }) 
   return (
     <span
       style={{
-        color: value > 0 ? 'var(--color-green-500)' : value < 0 ? 'var(--color-red-500)' : undefined,
+        color:
+          value > 0 ? 'var(--color-green-500)' : value < 0 ? 'var(--color-red-500)' : undefined,
       }}
     >
       {money(value)}
@@ -119,8 +120,8 @@ export function PositionsTable({
   if (!legs.length) {
     return (
       <div className="rounded-lg border bg-card p-6 text-center text-sm text-muted-foreground">
-        No practice trades yet. Hover a strike in the chain and press B or S, or pick a ready-made
-        strategy.
+        No practice trades yet. Press B or S beside a price in the chain (with a mouse, point at the
+        price first), or pick a ready-made strategy.
       </div>
     )
   }
@@ -153,7 +154,8 @@ export function PositionsTable({
                     <span
                       className="rounded px-1 text-[10px] font-semibold"
                       style={{
-                        color: leg.action === 'BUY' ? 'var(--color-green-500)' : 'var(--color-red-500)',
+                        color:
+                          leg.action === 'BUY' ? 'var(--color-green-500)' : 'var(--color-red-500)',
                         border: '1px solid currentColor',
                       }}
                     >

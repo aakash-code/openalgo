@@ -282,7 +282,6 @@ export function holdRate(bars, price, role, band) {
   return { n, held }
 }
 
-/** The zones worth drawing: the best `count` on each side of the price, scored at least `min`. */
 /**
  * How often any level held on the same bars, by the same test: a ladder of
  * `count` prices spread evenly over `center` plus or minus `span`, each a
@@ -322,6 +321,7 @@ function anyLevelOn(before, center, band) {
 /** "89%" from a hold count, or '' when nothing was touched. */
 export const rateText = (r) => (r && r.n ? `${Math.round((100 * r.held) / r.n)}%` : '')
 
+/** The zones worth drawing: the best `count` on each side of the price, scored at least `min`. */
 export function strongest(zones, count, min) {
   const pick = (role) =>
     zones
@@ -594,21 +594,34 @@ export default function ({ registerIndicator, nulls }) {
     },
 
     attach(ctx) {
-      const state = { problem: null, timer: null, key: '' }
+      const state = { problem: null, timer: null, key: '', loading: '' }
+      const failed = new Set() // past days the server could not read
       const yOf = (rc, p) => {
         const y = rc.priceScale.priceToY(p)
         return y == null || Number.isNaN(y) ? null : y
       }
 
+      // One load at a time for an underlying: the past days alone can take longer
+      // than the wait to the next look, and a second load asks for them all again.
       const load = async () => {
         const settings = ctx.settings()
         if (settings.options === false) return
         const u = resolveUnderlying(settings, ctx.symbol?.())
-        if (!u) return
+        if (!u || state.loading === u) return
+        state.loading = u
+        try {
+          await loadAll(settings, u)
+        } finally {
+          if (state.loading === u) state.loading = ''
+        }
+      }
+
+      const loadAll = async (settings, u) => {
         if (u !== state.key) {
           state.key = u
           ctx.store.levels = null
           ctx.store.records = {}
+          failed.clear()
         }
         try {
           const res = await fetch(`/writerflow/api/levels?underlying=${encodeURIComponent(u)}`, {
@@ -651,8 +664,9 @@ export default function ({ registerIndicator, nulls }) {
             if (state.key !== u) return
             if (b && b.status === 'success') records[d] = b
             else if (r.status < 500) records[d] = null // nothing recorded that day
+            else failed.add(d)
           } catch {
-            // unreachable: asked again next time
+            failed.add(d)
           }
           ctx.requestRecompute()
         }
@@ -826,8 +840,10 @@ export default function ({ registerIndicator, nulls }) {
         if (document.hidden) return
         const settings = ctx.settings()
         const changed = resolveUnderlying(settings, ctx.symbol?.()) !== state.key
+        if (!changed && state.loading) return
         const records = ctx.store.records || {}
-        const pending = (ctx.store.wanted || []).some((d) => !(d in records))
+        // A day the server could not read waits for the minute's reload.
+        const pending = (ctx.store.wanted || []).some((d) => !(d in records) && !failed.has(d))
         if (changed || pending || Date.now() - lastLoad >= REFRESH_MS) {
           lastLoad = Date.now()
           load()

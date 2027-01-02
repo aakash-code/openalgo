@@ -263,6 +263,21 @@ def test_the_nightly_fill_is_capped_nearest_the_money_first(monkeypatch):
     assert sorted(sent["symbols"][2:]) == sorted(["N0", "B0", "N1", "B1", "N2", "B2", "N3", "B3"])
 
 
+def test_the_nightly_fill_does_not_claim_a_day_the_trader_downloaded(monkeypatch):
+    import services.historify_service as hsvc
+
+    monkeypatch.setattr("database.auth_db.get_first_available_api_key", lambda: "key")
+    monkeypatch.setattr(store, "_underlyings", lambda: [("BHEL", "NSE")])
+    both = [{"symbol": "BHEL", "exchange": "NSE"}, {"symbol": "PNB", "exchange": "NSE"}]
+    monkeypatch.setattr(store, "_contracts", lambda *_: both)
+    monkeypatch.setattr(hsvc, "create_and_start_job", lambda *_, **__: (True, {"job_id": "j"}, 200))
+    _put("BHEL", "NSE", DAY)
+    assert store.run_nightly(DAY) == "j"
+    with hdb.get_connection() as conn:
+        owned = conn.execute("SELECT symbol FROM options_store_days").fetchall()
+    assert owned == [("PNB",)]
+
+
 # ------------------------------------------------------ answer first, write later
 
 
