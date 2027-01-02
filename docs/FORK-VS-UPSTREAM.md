@@ -542,6 +542,13 @@ routes added to `App.tsx` are listed under "New routes in App.tsx".
 - **Desktop port notes:** Small additive block inside merge-sensitive upstream file.
 - **Commits:** within terminal.ts fork changes (9c15e5082 range).
 
+### Synthetic future charts
+- **What it is (trader-facing):** NIFTY SYNTHETIC (and five other indices) in the `/charts` symbol search: call minus put plus strike as live candles, nearest expiry, at-the-money strike.
+- **Status vs upstream:** MODIFIES upstream `SymbolSearchDialog.tsx` (`offerSynthetic`), `ChartPane.tsx` (passes it), `terminal.ts` (`loadSyntheticFuture`) and `expressionFeed.ts` (minute wicks).
+- **Backend it depends on:** None of its own; `/api/v1/expiry`, `/optionchain` and `/history`.
+- **Frontend:** `lib/trading/syntheticFuture.ts`. Tests: `syntheticFuture.test.ts`, `terminalSyntheticFuture.test.ts`, `e2e/synthetic-future.spec.ts`.
+- **Desktop port notes:** Small additive blocks inside shared upstream files; needs `deltaSpread.ts` (`addMinuteWicks`, `expired`).
+
 ### OI Profile overlay toolbar toggle
 - **What it is (trader-facing):** A one-click toolbar button (with a settings gear) toggling the "OI Profile" overlay — open interest and its change per strike, drawn on the price. Button only appears when the `oi_profile_live.js` custom indicator is installed on the server.
 - **Status vs upstream:** MODIFIES upstream `ChartPane.tsx` (adds OI Profile toggle, install-detection fetch of `/custom-indicators/index.json`, instance lookup by `indicatorId`). Also MODIFIES `IndicatorSettingsDialog.tsx` (passes `symbol`, renders `expiries` input).

@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SearchRow } from '@/lib/trading/terminal'
 import { useBrokerStore } from '@/stores/brokerStore'
 import { render, screen, userEvent, waitFor } from '@/test/test-utils'
@@ -538,5 +538,64 @@ describe('an instrument whose name contains an operator character', () => {
     )
     await user.type(await focusedBox(), 'BAJAJHLDNG/BAJAJ')
     await waitFor(() => expect(spy.asked).toContain('BAJAJ'))
+  })
+
+  describe('synthetic futures', () => {
+    const INDEX: SearchRow = { symbol: 'NIFTY', exchange: 'NSE_INDEX', name: 'NIFTY 50' }
+    const open = (onPick: (row: SearchRow) => void, offerSynthetic = true) =>
+      render(
+        <SymbolSearchDialog
+          open
+          offerSynthetic={offerSynthetic}
+          onOpenChange={() => {}}
+          search={async () => [...ROWS, INDEX]}
+          onPick={onPick}
+        />
+      )
+    const listed = () =>
+      Array.from(document.body.querySelectorAll('button[data-idx] > span:first-child')).map(
+        (el) => el.textContent
+      )
+
+    it('are offered under the index, and load by name when chosen', async () => {
+      const picked: SearchRow[] = []
+      open((row) => picked.push(row))
+      await userEvent.type(await focusedBox(), 'NIFTY')
+      await waitFor(() => expect(listed().slice(0, 2)).toEqual(['NIFTY', 'NIFTY SYNTHETIC']))
+      await userEvent.click(screen.getByText('NIFTY SYNTHETIC'))
+      expect(picked).toMatchObject([{ syntheticOf: 'NIFTY' }])
+    })
+
+    it('leave Enter on the index that was typed', async () => {
+      const picked: SearchRow[] = []
+      open((row) => picked.push(row))
+      await userEvent.type(await focusedBox(), 'NIFTY')
+      await waitFor(() => expect(listed()[0]).toBe('NIFTY'))
+      await userEvent.keyboard('{Enter}')
+      expect(picked).toEqual([INDEX])
+    })
+
+    it('wait for the index itself, so a quick Enter never loads one instead', async () => {
+      const onPick = vi.fn()
+      render(
+        <SymbolSearchDialog
+          open
+          offerSynthetic
+          onOpenChange={() => {}}
+          search={() => new Promise(() => {})}
+          onPick={onPick}
+        />
+      )
+      await userEvent.type(await focusedBox(), 'NIFTY{Enter}')
+      expect(listed()).toEqual([])
+      expect(onPick).not.toHaveBeenCalled()
+    })
+
+    it('are not offered where a chart cannot load them', async () => {
+      open(() => {}, false)
+      await userEvent.type(await focusedBox(), 'NIFTY')
+      await waitFor(() => expect(listed()).toContain('NIFTY'))
+      expect(listed()).not.toContain('NIFTY SYNTHETIC')
+    })
   })
 })

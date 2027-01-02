@@ -8,6 +8,15 @@ each fix, live in [docs/releases](releases/).
 
 ## Fork changes since 2.0.4.4
 
+- **Synthetic future charts on `/charts`.** Type `NIFTY` in the symbol search and
+  choose NIFTY SYNTHETIC to chart call minus put plus strike, as live candles, from
+  the options of the nearest expiry at the strike nearest the index. Also for
+  BANKNIFTY, FINNIFTY, MIDCPNIFTY, SENSEX and BANKEX. Above 1 minute, the high and low
+  of the last week come from the 1 minute prices; older candles show open and close
+  only. The strike stays the same for the whole chart: choose it from the search again
+  after a large move or on a new expiry. A saved layout keeps the contracts it was
+  saved with, so it stops loading once they expire. It is a chart only and cannot be
+  traded.
 - **New indicator on `/trading`: OI Change.** Two bars side by side on every
   candle, call open interest added or closed in it (red) and put open interest
   (green), with the price as a dashed line and a box of the numbers under the

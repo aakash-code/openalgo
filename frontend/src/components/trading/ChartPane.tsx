@@ -2642,6 +2642,7 @@ export function ChartPane({
             }}
             initialQuery={searchSeed ? searchSeed.text : sym?.symbol}
             selectInitial={searchSeed === null}
+            offerSynthetic
           />
         </Suspense>
       )}

@@ -139,6 +139,7 @@ import {
   sessionCalendar,
   sessionCalendarRevision,
 } from './sessionHours'
+import { syntheticFormula } from './syntheticFuture'
 import { TerminalComparisons } from './terminalComparisons'
 import { createTradingTimeframes } from './timeframeFeed'
 import { chartTimeframePreferences } from './timeframePreferences'
@@ -7277,6 +7278,26 @@ export class TradingTerminal {
     return true
   }
 
+  /** Chart an index's synthetic future, choosing its contracts from the price now. */
+  private async loadSyntheticFuture(
+    underlying: string,
+    title: string,
+    ticket: number,
+    opts: LoadOptions
+  ): Promise<boolean> {
+    let formula: string
+    try {
+      formula = await syntheticFormula(underlying, (path, body) => this.api(path, body))
+    } catch (e) {
+      if (this.destroyed || ticket !== this.loadTicket) return false
+      this.rawBars = []
+      if (!opts.silent) this.loadOutcome = chartLoadFailed(title, this.interval, this.cleanError(e))
+      return false
+    }
+    if (this.destroyed || ticket !== this.loadTicket) return false
+    return await this.loadExpression(formula, ticket, opts)
+  }
+
   loadSymbol(pick: SearchRow, opts: LoadOptions = {}): Promise<boolean> {
     const run = this.runLoadSymbol(pick, opts)
     this.loading = run
@@ -7367,6 +7388,9 @@ export class TradingTerminal {
       } catch {
         /* not subscribed */
       }
+    }
+    if (typeof pick.syntheticOf === 'string') {
+      return await this.loadSyntheticFuture(pick.syntheticOf, pick.symbol, ticket, opts)
     }
     // An expression is not an instrument: there is no master record to look up,
     // no lot size, no tick and nothing to subscribe to. It takes its own path

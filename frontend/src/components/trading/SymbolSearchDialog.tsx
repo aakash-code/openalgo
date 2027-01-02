@@ -6,6 +6,7 @@ import { useSupportedExchanges } from '@/hooks/useSupportedExchanges'
 import { MICRO, RULE_LINE as RULE } from '@/lib/classes'
 import { ChromeIcon } from '@/lib/trading/glyphs'
 import { SEARCH_INPUT_ATTR } from '@/lib/trading/quickEntry'
+import { syntheticRows } from '@/lib/trading/syntheticFuture'
 import type { SearchRow } from '@/lib/trading/terminal'
 import { cn } from '@/lib/utils'
 import { CloseButton } from './dialogs/DialogParts'
@@ -258,6 +259,8 @@ interface Props {
    */
   selectInitial?: boolean
   mode?: 'symbol' | 'comparison'
+  /** Also offer synthetic futures, which only a chart can load. */
+  offerSynthetic?: boolean
   title?: string
   container?: HTMLElement | null
 }
@@ -270,6 +273,7 @@ export function SymbolSearchDialog({
   initialQuery,
   selectInitial = true,
   mode = 'symbol',
+  offerSynthetic = false,
   title = 'Symbol Search',
   container,
 }: Props) {
@@ -335,8 +339,18 @@ export function SymbolSearchDialog({
     const named = whole !== '' && rows.some((r) => String(r.symbol).toUpperCase().startsWith(whole))
     const q = named ? whole : leg.trim().toUpperCase()
     const base = chip === 'ALL' ? rows : rows.filter((r) => categoryOf(String(r.exchange)) === chip)
-    return [...base].sort((a, b) => compareRows(a, b, q)).slice(0, MAX_ROWS)
-  }, [rows, chip, leg, query])
+    const ranked = [...base].sort((a, b) => compareRows(a, b, q)).slice(0, MAX_ROWS)
+    if (!offerSynthetic || (chip !== 'ALL' && chip !== 'F&O')) return ranked
+    const isNamed = (r?: SearchRow) => String(r?.symbol).toUpperCase() === whole
+    // Under an index that was named in full, and not before it is listed, so
+    // Enter loads the index however quickly it is pressed.
+    const offered = syntheticRows(
+      query,
+      allExchanges.map((e) => e.value)
+    ).filter((r) => r.syntheticOf !== whole || rows.some(isNamed))
+    const top = isNamed(ranked[0]) ? 1 : 0
+    return [...ranked.slice(0, top), ...offered, ...ranked.slice(top)]
+  }, [rows, chip, leg, query, offerSynthetic, allExchanges])
 
   // On open: seed query with the current symbol, select it, focus, reset chip.
   useEffect(() => {
