@@ -413,6 +413,11 @@ _INTERVAL_SECONDS = {
 
 _INTERVAL_RE = re.compile(r"^(\d+)\s*([smhd])$")
 _DAY_MS = 86_400_000
+# A contract the feed sends nothing of for this long was not being recorded: one
+# that does not trade still sends its order book every few seconds. On
+# 30-Dec-2026 to 1-Jan-2027, the minutes after a longer wait read 2 to 43 times
+# the exchange's volume, and those after a shorter one about all of it.
+RECORDING_BREAK_MS = 45_000
 _IST_MS = 19_800_000
 _UNIT_SECONDS = {"s": 1, "m": 60, "h": 3600, "d": 86400}
 
@@ -447,7 +452,8 @@ def get_ohlcv(
 
     A bar's volume is what each of its ticks added to the day's volume so far,
     so a trade that arrives as the bar's first tick counts. The first tick of a
-    day adds nothing: what came before it was not recorded.
+    day, or after a break in recording, adds nothing: what traded before it was
+    not recorded, and belongs to other bars.
     """
     import pandas as pd
 
@@ -484,11 +490,13 @@ def get_ohlcv(
         WITH t AS (
             SELECT ts_exch, ltp, oi,
                    to_timestamp(ts_exch / 1000.0) AS tsutc,
-                   greatest(volume - max(volume) OVER (
+                   CASE WHEN ts_recv - lag(ts_recv) OVER (ORDER BY ts_recv, volume)
+                             > {RECORDING_BREAK_MS} THEN 0
+                   ELSE greatest(volume - max(volume) OVER (
                        PARTITION BY (ts_exch + {_IST_MS}) // {_DAY_MS}
                        ORDER BY ts_exch, ts_recv, volume
                        ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING
-                   ), 0) AS added
+                   ), 0) END AS added
             FROM read_parquet({_ql(_lake_glob())}, hive_partitioning=true, union_by_name=true)
             WHERE {" AND ".join(where)}
         )

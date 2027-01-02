@@ -11,8 +11,9 @@ does not check the same thing twice. Started January 2027.
 - **Partly read**: some of it has not been read yet.
 - **To do**: not looked at yet.
 
-Nothing here has been checked against the live server or live Upstox data. The
-last section lists those checks.
+The section "Checked on the server's own data" says what was compared with real
+recorded prices. Nothing has run on a live market yet: the last section lists
+those checks.
 
 ## Features
 
@@ -92,7 +93,7 @@ minute and the second the exchange's finished candles, so both stay.
 | 23 | One minute without an expiry, price or option chain dropped an underlying's whole window | A minute of every contract lost, and broker calls in its place | the same two files |
 | 24 | Tick capture kept the API key it started with | Nothing captured after a new key, until a restart | `test_tick_capture_subscriptions.py` |
 | 25 | A bar made from ticks left out the volume of its first tick | Second candles of a quiet contract showed no volume | `test_ticks_store.py` |
-| 26 | A trade after a quiet spell was missed by a later read of the ticks | Traded side of that minute wrong | `test_tick_trade_flow.py` |
+| 26 | Volume traded while a strike was outside the recorded window was read as one trade when it came back | One minute with up to hours of volume, in second candles and in Writer Flow's traded side | `test_ticks_store.py`, `test_tick_trade_flow.py` |
 | 27 | Vega Analysis kept a past day although the broker had refused some contracts | That day drawn without them for good | `test_vega_basis.py` |
 | 28 | One stock with odd data stopped the evening's vega run | Every stock after it stayed without the day | `test_vega_history.py` |
 | 29 | The Sandbox took a user as subscribed once any new symbol was taken | Symbols refused before it had no live fills | `test_sandbox_feed_resubscribe.py` |
@@ -130,6 +131,23 @@ on the old code and fail there. The five pages were opened in a browser with mad
 prices, in light and dark, at desktop and phone width, and Vega Analysis, Writer Flow
 and the Simulator in Analyzer colours too. The `/trading` panels were not opened, and
 the eval suites were not run.
+
+## Checked on the server's own data
+
+On 2-Jan-2027, with the market shut, on copies of the server's databases and its
+recorded ticks. Nothing on the server was changed.
+
+- One-minute volume made from ticks, against the exchange's candles for about 120 to
+  150 option contracts a day: the old code read 52% to 99% of it. The first version of
+  fix 25 found every trade but put volume missed in a recording break (row 26) in one
+  bar. Waiting time between arrivals tells the two apart; time between trades does not.
+- Prices from ticks agree with the exchange's closes.
+- The recorder's open interest on 1-Jan-2027, 478,622 readings of seven underlyings: a
+  median 0.00% to 0.28% from the exchange's candles, no reading stored twice.
+- Writer Flow answered for all seven, Market Read for three days, both the same as the
+  old code. No broken candle in the options store.
+- The feed was rebuilt every 30 minutes after the last market shut, 13 times that
+  evening. Harmless, but noise in the log.
 
 ## To check on the live server
 

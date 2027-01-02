@@ -348,3 +348,30 @@ def test_yesterdays_volume_repeated_before_the_open_hides_nothing(lake):
     assert [int(v) for v in bars["volume"]] == [30]
     whole = lake.get_ohlcv("X", "NFO", "1m")
     assert [int(v) for v in whole["volume"]] == [0, 30]
+
+
+def test_volume_missed_in_a_recording_break_is_not_put_in_one_bar(lake):
+    """A strike leaves the recorded window and comes back with an hour's volume."""
+    base = int(datetime(2026, 11, 18, 4, 0, tzinfo=UTC).timestamp() * 1000)
+    hour = base + 3_600_000
+    ticks = [(base, 100), (base + 45_000, 150), (hour, 90_000), (hour + 1000, 90_030)]
+    lake.write_batch(
+        [
+            lake.row_from_tick("X", "NFO", "NIFTY", _tick(at, 100.0, vol, 1), date(2026, 11, 18))
+            for at, vol in ticks
+        ]
+    )
+    bars = lake.get_ohlcv("X", "NFO", "1m")
+    assert [int(v) for v in bars["volume"]] == [50, 30]
+
+
+def test_a_trade_after_minutes_without_one_still_counts(lake):
+    """Only the order book moved for three minutes, so the contract was being recorded."""
+    base = int(datetime(2026, 11, 18, 4, 0, tzinfo=UTC).timestamp() * 1000)
+    book = [{**_tick(base, 100.0, 500, 1), "timestamp": base + 10_000 * i} for i in range(19)]
+    trade = _tick(base + 185_000, 100.0, 575, 1)
+    lake.write_batch(
+        [lake.row_from_tick("X", "NFO", "NIFTY", t, date(2026, 11, 18)) for t in [*book, trade]]
+    )
+    bars = lake.get_ohlcv("X", "NFO", "1m")
+    assert [int(v) for v in bars["volume"]] == [0, 75]

@@ -23,7 +23,8 @@ DuckDB runs on one thread so the trading path keeps the other core.
 What the ticks hold, measured on 18-20 Nov 2026 (Upstox, NIFTY):
 - Half the rows carry no bid or offer (price-only packets), so the quote
   standing before a trade is the last one any row carried.
-- Volume is cumulative for the day; a trade is a rise in it.
+- Volume is cumulative for the day; a trade is a rise in it. A rise after a break
+  in recording (RECORDING_BREAK_MS) is many trades nobody saw, and is left out.
 - ts_recv (arrival) is used, not ts_exch: a quiet strike can carry an
   exchange time from an earlier day, and arrival trails the exchange by a
   median 123 ms, well inside a minute.
@@ -37,7 +38,7 @@ from datetime import date, datetime
 
 import pytz
 
-from database.ticks_store import _duck, _ql, data_dir
+from database.ticks_store import RECORDING_BREAK_MS, _duck, _ql, data_dir
 from utils import real_threading
 from utils.logging import get_logger
 from utils.thread_safe_cache import LockedTTLCache
@@ -48,10 +49,8 @@ IST = pytz.timezone("Asia/Kolkata")
 MINUTE_MS = 60_000
 # Read again each refresh: the capture flushes in batches, so these may still fill.
 REREAD_MINUTES = 2
-# Ticks before the first minute read, to know the volume and the quote standing
-# then. A contract quiet for longer loses its next trade: its volume has nothing
-# to be compared with. At 2 minutes quiet strikes read less than they traded.
-SEED_MINUTES = 30
+# Ticks before the first minute read, only to know the quote standing then.
+SEED_MINUTES = 2
 DAYS_KEPT = 8
 
 Minutes = dict[datetime, tuple[int, int, int]]
@@ -80,7 +79,8 @@ def _sql(path_glob: str, from_ms: int) -> str:
     return f"""
     WITH t AS (
         SELECT symbol, ts_recv, ltp,
-            volume - lag(volume) OVER w1 AS dv,
+            CASE WHEN ts_recv - lag(ts_recv) OVER w1 <= {RECORDING_BREAK_MS}
+                 THEN volume - lag(volume) OVER w1 END AS dv,
             last_value(nullif(bid_px_1, 0) IGNORE NULLS) OVER w0 AS b,
             last_value(nullif(ask_px_1, 0) IGNORE NULLS) OVER w0 AS a
         FROM read_parquet({_ql(path_glob)}, union_by_name=true)

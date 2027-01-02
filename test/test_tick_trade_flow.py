@@ -155,6 +155,7 @@ def test_minute_trades_reads_the_side_from_the_quote_before(lake):
                 m0 + timedelta(seconds=3), 99.5, 1500, bid=99.5, ask=100.0
             ),  # at the bid: 200 sold
             _tick(m0 + timedelta(seconds=4), 99.75, 1550),  # inside: 50 unplaced
+            _tick(m0 + timedelta(seconds=40), 99.75, 1550),  # only its book moved
             _tick(
                 m1 + timedelta(seconds=5), 99.0, 1650, bid=99.0, ask=99.5
             ),  # quote was 99.5/100: sold 100
@@ -182,25 +183,19 @@ def test_incremental_read_matches_a_full_read(lake):
     assert len(full[SYM]) == 10
 
 
-def test_a_trade_after_a_quiet_spell_counts_in_a_later_read(lake):
-    """Its volume is compared with the contract's last tick, ten minutes before."""
-    _write([_tick(T0, 100.0, 1000, bid=99.5, ask=100.0)])
-    other = [
-        ticks_store.row_from_tick(
-            "NIFTY24NOV2625600PE",
-            "NFO",
-            "NIFTY",
-            {"ltp": 50.0, "volume": 100 + i, "timestamp": _ms(T0 + timedelta(minutes=i))},
-            T0.date(),
-        )
-        for i in range(10)
-    ]
-    _write(other)
-    tick_trade_flow.minute_trades("NIFTY", T0.date())
-    late = T0 + timedelta(minutes=10)
-    _write([_tick(late + timedelta(seconds=5), 100.0, 1300)])
+def test_volume_missed_while_a_contract_was_not_recorded_is_no_trade(lake):
+    """Its strike left the recorded window for an hour; the rise since is many trades."""
+    back = T0 + timedelta(hours=1)
+    _write(
+        [
+            _tick(T0, 100.0, 1000, bid=99.5, ask=100.0),
+            _tick(T0 + timedelta(seconds=45), 100.0, 1100),
+            _tick(back, 100.0, 90_000, bid=99.5, ask=100.0),
+            _tick(back + timedelta(seconds=1), 100.0, 90_300),
+        ]
+    )
     got = tick_trade_flow.minute_trades("NIFTY", T0.date())
-    assert got[SYM][late] == (300, 0, 0)
+    assert got[SYM] == {T0: (100, 0, 0), back: (300, 0, 0)}
 
 
 def test_no_ticks_for_the_day_is_none(lake):
