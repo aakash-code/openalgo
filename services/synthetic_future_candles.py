@@ -27,6 +27,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from database.market_calendar_db import get_special_session
 from services import listed_strikes
 from services.history_service import get_history
 from services.options_store_service import IST, today_ist
@@ -35,7 +36,7 @@ from services.vega_analysis_service import automatic_expiry
 from utils.keyed_locks import KeyedLocks
 from utils.logging import get_logger
 from utils.thread_safe_cache import LockedTTLCache
-from utils.trading_calendar import is_trading_day
+from utils.trading_calendar import is_trading_day, special_sessions
 
 logger = get_logger(__name__)
 
@@ -136,7 +137,8 @@ def candles(name: str, interval: str, first: date, last: date, api_key: str) -> 
             parts.append(live)
     parts = [one for one in parts if len(one)]
     minutes = pd.concat(parts, ignore_index=True) if parts else pd.DataFrame(columns=COLUMNS)
-    return {"data": _resampled(minutes, seconds).to_dict("records"), "contracts": now}
+    drawn = _resampled(minutes, seconds, index.options)
+    return {"data": drawn.to_dict("records"), "contracts": now}
 
 
 def _interval_seconds(interval: str) -> int:
@@ -149,8 +151,19 @@ def _interval_seconds(interval: str) -> int:
     return seconds
 
 
-def _resampled(minutes: pd.DataFrame, seconds: int) -> pd.DataFrame:
-    """Candles of `seconds`, starting at 09:15; a day is stamped as history stamps it."""
+def _opening(exchange: str, day: date) -> int:
+    """When a day's candles begin: 09:15, or a special session's own start.
+
+    The Muhurat session of 8-Nov-2026 opened at 14:20. Counted from 09:15 its first
+    15-minute candle is 14:15, before the session, and the chart then refuses every
+    timeframe it builds from those candles.
+    """
+    special = get_special_session(day, exchange) if day in special_sessions(day.year) else None
+    return int(special["start_ms"]) // 1000 if special else _epoch(day) + OPENS
+
+
+def _resampled(minutes: pd.DataFrame, seconds: int, exchange: str) -> pd.DataFrame:
+    """Candles of `seconds` from each day's opening; a day is stamped as history stamps it."""
     if minutes.empty:
         return minutes
     stamp = minutes["timestamp"]
@@ -158,7 +171,10 @@ def _resampled(minutes: pd.DataFrame, seconds: int) -> pd.DataFrame:
     if seconds == DAY_SECONDS:
         starts = day
     else:
-        opened = day - IST_OFFSET + OPENS
+        first = date(1970, 1, 1)
+        opened = day.map(
+            {d: _opening(exchange, first + timedelta(seconds=int(d))) for d in day.unique()}
+        )
         starts = opened + (stamp - opened) // seconds * seconds
     return (
         minutes.groupby(starts.rename("start"))

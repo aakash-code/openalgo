@@ -175,6 +175,28 @@ def test_hourly_candles_start_at_the_market_open(broker):
     ]
 
 
+def test_candles_of_a_special_session_start_when_it_opened(broker, monkeypatch):
+    """The Muhurat session of 8-Nov-2026 opened at 14:20. A candle from 14:15 is before the
+    session, and the chart refuses every timeframe built from candles it cannot place."""
+    muhurat = date(2026, 11, 8)
+    start = 14 * 60 + 20 - OPEN
+    special = {"start_ms": at(muhurat, start) * 1000, "end_ms": 0, "description": "Muhurat"}
+    monkeypatch.setattr(sfc, "special_sessions", lambda _year: frozenset({muhurat}))
+    monkeypatch.setattr(sfc, "get_special_session", lambda *_: special)
+    monkeypatch.setattr(sfc, "is_trading_day", lambda _day: True)
+
+    def later(prices):
+        return [r | {"timestamp": r["timestamp"] + start * 60} for r in rows(muhurat, prices)]
+
+    keep("NIFTY", "NSE_INDEX", later([(25700, 25700)]))
+    keep("NIFTY10NOV2625700CE", "NFO", later([(100, 100)] * 20))
+    keep("NIFTY10NOV2625700PE", "NFO", later([(100, 100)] * 20))
+    assert [c["timestamp"] for c in drawn(muhurat, muhurat, "15m")] == [
+        at(muhurat, start),
+        at(muhurat, start + 15),
+    ]
+
+
 def test_the_strike_that_traded_most_near_the_money_is_drawn(broker):
     keep("NIFTY", "NSE_INDEX", rows(WEDNESDAY, [(25702, 25702)]))
     keep_pair(WEDNESDAY, "22DEC26", 25700, [(100, 100)], [(100, 100)])
